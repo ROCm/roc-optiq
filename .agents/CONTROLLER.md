@@ -1179,6 +1179,13 @@ corresponding `std::optional` unset. Their UInt64 getters return
 `kRocProfVisResultNotLoaded` for an unset value, while a measured zero returns
 success with zero; `total_count` remains a required UInt64 value.
 
+Instruction-sample counts follow the same optional-value convention: SQL NULL
+or a missing `compute_instruction_sample.count` column returns
+`kRocProfVisResultNotLoaded` without overwriting the caller's output; a measured
+zero returns success. Replacing instruction-sample rows resets their counts.
+If either instruction-sample table is absent, the model returns successful empty
+sample and lookup results, preserving the completed sample-state and stall groups.
+
 Property bank: `rocprofvis_controller_pc_sampling_data_properties_t`
 (guarded by `__kRPVControllerPCSamplingPropertiesFirst` and
 `__kRPVControllerPCSamplingPropertiesLast`). Its three groups have fixed high
@@ -1568,6 +1575,9 @@ controller loading and verify that sample counts, stall details, and any remaini
 metric are still loaded successfully. Workload scenarios cover schema-2.5
 source-line ownership, lookup failure and retry, cached line reuse across
 kernels, and successful file discovery on an older schema.
+Instruction-sample scenarios use the default full fetch and cover missing tables,
+empty results, samples belonging to another state, missing/NULL counts, measured
+zero, populated counts, row replacement, and genuine query failures.
 
 `rocprofvis_controller_test_database.h` provides the shared `TemporaryDatabase`
 utility for PC-sampling and summary fixtures. It owns a copied database file,

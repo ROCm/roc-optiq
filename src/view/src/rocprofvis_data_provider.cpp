@@ -5882,6 +5882,59 @@ DataProvider::LoadPcSamplingStallReasonLookups(
     }
 }
 
+inline void
+DataProvider::LoadPcSamplingInstructionSamples(KernelInfo&          kernel,
+                                               rocprofvis_handle_t* pc_handle)
+{
+    uint64_t num_samples = 0;
+    rocprofvis_controller_get_uint64(
+        pc_handle, kRPVControllerPCSamplingNumInstructionSamples, 0, &num_samples);
+
+    std::vector<InstructionSample>& samples = kernel.pc_sampling_data.instruction_samples;
+    samples.clear();
+    samples.resize(num_samples);
+    for(uint64_t i = 0; i < num_samples; i++)
+    {
+        InstructionSample& sample = samples[i];
+        rocprofvis_controller_get_uint64(
+            pc_handle, kRPVControllerPCSamplingInstructionSampleStateUuid, i,
+            &sample.pc_sample_state_uuid);
+        rocprofvis_controller_get_uint64(
+            pc_handle, kRPVControllerPCSamplingInstructionSampleLookupUuid, i,
+            &sample.instruction_sample_lookup_uuid);
+        uint64_t count = 0;
+        if(rocprofvis_controller_get_uint64(
+               pc_handle, kRPVControllerPCSamplingInstructionSampleCount, i, &count) ==
+           kRocProfVisResultSuccess)
+        {
+            sample.count = count;
+        }
+    }
+}
+
+inline void
+DataProvider::LoadPcSamplingInstructionSampleLookups(KernelInfo&          kernel,
+                                                     rocprofvis_handle_t* pc_handle)
+{
+    uint64_t num_lookups = 0;
+    rocprofvis_controller_get_uint64(
+        pc_handle, kRPVControllerPCSamplingNumInstructionSampleLookups, 0, &num_lookups);
+
+    std::vector<InstructionSampleLookup>& lookups =
+        kernel.pc_sampling_data.instruction_sample_lookups;
+    lookups.clear();
+    lookups.resize(num_lookups);
+    for(uint64_t i = 0; i < num_lookups; i++)
+    {
+        InstructionSampleLookup& lookup = lookups[i];
+        rocprofvis_controller_get_uint64(
+            pc_handle, kRPVControllerPCSamplingInstructionSampleLookupRecordUuid, i,
+            &lookup.instruction_sample_lookup_uuid);
+        lookup.text =
+            GetString(pc_handle, kRPVControllerPCSamplingInstructionSampleLookupText, i);
+    }
+}
+
 inline std::optional<uint64_t>
 DataProvider::MergePcSamplingSourceFileMetadata(std::vector<SourceFile>& files,
                                                 rocprofvis_handle_t*     pc_handle)
@@ -6531,6 +6584,12 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                         pc_handle, kRPVControllerPCSamplingSampleStatesLoaded);
                     data.stall_details_loaded = data.sample_states_loaded && pc_sampling_group_loaded(
                         pc_handle, kRPVControllerPCSamplingStallDetailsLoaded);
+                    uint64_t instruction_samples_loaded = 0;
+                    data.instruction_samples_loaded =
+                        rocprofvis_controller_get_uint64(
+                            pc_handle, kRPVControllerPCSamplingInstructionSamplesLoaded, 0,
+                            &instruction_samples_loaded) == kRocProfVisResultSuccess &&
+                        instruction_samples_loaded != 0;
                     if(data.sample_states_loaded)
                     {
                         LoadPcSamplingStates(data.pc_sample_states, pc_handle);
@@ -6548,6 +6607,16 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     {
                         data.pc_sample_stall_reasons.clear();
                         data.pc_sample_stall_reason_lookups.clear();
+                    }
+                    if(data.instruction_samples_loaded)
+                    {
+                        LoadPcSamplingInstructionSamples(*kernel, pc_handle);
+                        LoadPcSamplingInstructionSampleLookups(*kernel, pc_handle);
+                    }
+                    else
+                    {
+                        data.instruction_samples.clear();
+                        data.instruction_sample_lookups.clear();
                     }
                     break;
                 }

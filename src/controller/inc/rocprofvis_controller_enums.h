@@ -1076,6 +1076,7 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
     // Source line that owns a sample state, or 0 when an instruction owns it.
     // Appended to preserve the numeric values of the properties above.
     kRPVControllerPCSamplingPcSampleStateSourceLineUuid,
+    kRPVControllerPCSamplingInstructionSamplesLoaded,
 
     __kRPVControllerPCSamplingPropertiesLast
 

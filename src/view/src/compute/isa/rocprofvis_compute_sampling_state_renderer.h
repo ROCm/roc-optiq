@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "rocprofvis_compute_isa_data.h"
+#include "rocprofvis_compute_sampling_load_state.h"
 #include "rocprofvis_settings_manager.h"
 
 namespace RocProfVis
@@ -50,15 +51,6 @@ public:
         kCount
     };
 
-    enum class LoadState : uint32_t
-    {
-        kReady,
-        kLoading,
-        kLoadingDetails,
-        kTotalsOnly,
-        kFailed
-    };
-
     explicit SamplingStateRenderer(SettingsManager& settings);
 
     static void RenderHeaderWithTooltip(int column, const char* label,
@@ -68,10 +60,11 @@ public:
                                   size_t count);
 
     void SetupColumns();
-    void SetLoadState(LoadState state, bool can_retry)
+    using LoadState = SamplingLoadState;
+    void SetLoadStates(const SamplingLoadStates& states, bool can_retry)
     {
-        m_load_state = state;
-        m_can_retry  = can_retry;
+        m_load_states = states;
+        m_can_retry   = can_retry;
     }
     // Extends the native column menu; returns whether sampling should be retried.
     [[nodiscard]] bool RenderTableContextMenu();
@@ -123,7 +116,7 @@ private:
                                const ImVec2& cell_size);
     void               DrawBarValue(const BarPresentation& bar, const ImVec2& cell_start,
                                     const ImVec2& cell_size, float bar_width);
-    [[nodiscard]] bool IsDisabled() const;
+    [[nodiscard]] bool IsDisabled(Metric metric = Metric::kSamplingState) const;
     static TooltipRows BuildTooltipRows(const SamplingRow& row);
     TooltipTableLayout CalculateTooltipLayout(const TooltipRows& rows,
                                               Metric metric = Metric::kSamplingState);
@@ -145,8 +138,8 @@ private:
                                  const ImVec2& end);
 
     SettingsManager& m_settings;
-    LoadState        m_load_state = LoadState::kReady;
-    bool             m_can_retry  = false;
+    SamplingLoadStates m_load_states;
+    bool               m_can_retry = false;
 };
 
 }  // namespace View

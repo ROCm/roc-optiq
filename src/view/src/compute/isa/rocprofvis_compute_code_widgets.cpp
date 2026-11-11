@@ -136,9 +136,9 @@ BaseCodeWidget::SetLoadState(CodeLoadState state)
 }
 
 void
-BaseCodeWidget::SetSamplingLoadState(SamplingStateRenderer::LoadState state, bool can_retry)
+BaseCodeWidget::SetSamplingLoadStates(const SamplingLoadStates& states, bool can_retry)
 {
-    m_sampling_renderer.SetLoadState(state, can_retry);
+    m_sampling_renderer.SetLoadStates(states, can_retry);
     if(!can_retry)
     {
         m_retry_sampling = false;

@@ -158,6 +158,32 @@ public:
         kKernel
     };
 
+    struct IssueStateCounts
+    {
+        std::unordered_map<uint64_t, uint64_t> by_lookup;
+        uint64_t                               total_count  = 0;
+        uint64_t                               sample_count = 0;  // Expected PC samples.
+        bool                                   missing      = false;
+        bool                                   invalid      = false;
+    };
+    using GroupedIssueStateCounts = std::unordered_map<uint64_t, IssueStateCounts>;
+
+    struct IssueState
+    {
+        uint64_t    lookup_uuid = 0;
+        std::string text;
+        uint64_t    count = 0;
+        std::string count_text;
+        double      percent = 0.0;  // Share of all samples, independently of issued count.
+    };
+
+    struct IssueStateSummary
+    {
+        SamplingAvailability    availability = SamplingAvailability::kMissing;
+        uint64_t                total_count  = 0;
+        std::vector<IssueState> states;
+    };
+
     // Owns normalized sampling independently of source/ISA layer arrival.
     struct PreparedSamplingData
     {
@@ -166,6 +192,8 @@ public:
         GroupedStallReasonCounts                    reasons_by_instruction;
         std::unordered_map<uint64_t, std::string>    reason_text;
         std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling;
+        GroupedIssueStateCounts                   issue_states_by_instruction;
+        std::unordered_map<uint64_t, std::string>  issue_state_text;
     };
 
     struct SamplingRow
@@ -175,6 +203,7 @@ public:
         SamplingSummary          sampling;
         PercentageSummary        wave_occupancy;
         PercentageSummary        active_threads;
+        IssueStateSummary        issue_states;
         uint64_t                 unclassified_stall_count = 0;
         std::string              unclassified_stall_count_text;
         uint64_t                 stall_reason_sample_count    = 0;
@@ -281,6 +310,7 @@ private:
         SampleCounts      counts{ 0, 0, 0 };
         SampleMetrics     metrics;
         StallReasonCounts reasons;
+        IssueStateCounts  issues;
         bool              has_samples = false;
     };
     using SourceSamplingByLine = std::unordered_map<uint64_t, SourceSampling>;
@@ -298,11 +328,22 @@ private:
                                     uint64_t count);
     static void MergeStallReasonCounts(StallReasonCounts&       total,
                                        const StallReasonCounts& counts);
+    static void AddIssueStateCount(IssueStateCounts& counts, uint64_t lookup_uuid,
+                                   uint64_t count);
+    static void MergeIssueStateCounts(IssueStateCounts&       total,
+                                      const IssueStateCounts& counts);
+    static GroupedIssueStateCounts BuildIssueStateCounts(
+        const PcSamplingData& data, const SampleAggregation& aggregation);
+    static IssueStateSummary SummarizeIssueStates(
+        const IssueStateCounts&                          counts,
+        const std::unordered_map<uint64_t, std::string>& text_by_lookup);
 
-    static void UpdateSamplingRow(
-        SamplingRow& row, const SampleCounts& counts, const SampleMetrics& metrics,
-        const StallReasonCounts&                         reasons,
-        const std::unordered_map<uint64_t, std::string>& reason_text);
+    static void UpdateSamplingRow(SamplingRow& row, const SampleCounts& counts,
+                                  const SampleMetrics& metrics,
+                                  const StallReasonCounts& reasons,
+                                  const IssueStateCounts& issues,
+                                  const std::unordered_map<uint64_t, std::string>& reason_text,
+                                  const std::unordered_map<uint64_t, std::string>& issue_state_text);
 
     static const CodeObjectStore* FindCodeObject(const PcSamplingData& data,
                                                  uint64_t              code_object_uuid);
@@ -339,7 +380,8 @@ private:
         const PreparedSamplingData& prepared);
     static uint64_t ApplySourceSampling(
         std::vector<SourceRow>& rows, const SourceSamplingByLine& sampling_by_line,
-        const std::unordered_map<uint64_t, std::string>& reason_text);
+        const std::unordered_map<uint64_t, std::string>& reason_text,
+        const std::unordered_map<uint64_t, std::string>& issue_state_text);
     static std::vector<StallReason> BuildStallReasons(
         const StallReasonCounts&                         reason_counts,
         const std::unordered_map<uint64_t, std::string>& reason_text);

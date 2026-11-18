@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <spdlog/spdlog.h>
 
 #if defined(_WIN32)
@@ -28,14 +29,6 @@ namespace
 constexpr int SSH_DEFAULT_PORT = 22;
 // Port argument that makes libssh2_knownhost_checkp look up only the name given.
 constexpr int KNOWNHOST_NO_PORT = -1;
-
-// The name OpenSSH files a key under: the bare host for port 22 and
-// "[host]:port" for any other port.
-std::string
-KnownHostName(const std::string& host, int port)
-{
-    return port == SSH_DEFAULT_PORT ? host : "[" + host + "]:" + std::to_string(port);
-}
 
 std::string DefaultHomePath()
 {
@@ -102,6 +95,47 @@ CheckName(LIBSSH2_KNOWNHOSTS* known_hosts, const std::string& name, const char* 
 }
 }  // namespace
 
+std::string KnownHostName(const std::string& host, int port)
+{
+    return port == SSH_DEFAULT_PORT ? host : "[" + host + "]:" + std::to_string(port);
+}
+
+bool AppendKnownHostLine(const std::string& path, const std::string& line)
+{
+    std::error_code       ec;
+    std::filesystem::path folder = std::filesystem::path(path).parent_path();
+    if(!folder.empty() && std::filesystem::create_directories(folder, ec))
+    {
+        // A new ~/.ssh is private to the user, as OpenSSH creates it.
+        std::filesystem::permissions(folder, std::filesystem::perms::owner_all, ec);
+    }
+
+    // An entry appended to a file whose last line has no newline would run on
+    // from that line and corrupt both.
+    bool needs_newline = false;
+    {
+        std::ifstream existing(path, std::ios::binary | std::ios::ate);
+        if(existing.is_open() && existing.tellg() > 0)
+        {
+            existing.seekg(-1, std::ios::end);
+            needs_newline = existing.get() != '\n';
+        }
+    }
+
+    std::ofstream file(path, std::ios::binary | std::ios::app);
+    if(!file.is_open())
+    {
+        return false;
+    }
+    if(needs_newline)
+    {
+        file.put('\n');
+    }
+    file.write(line.data(), static_cast<std::streamsize>(line.size()));
+    file.flush();
+    return file.good();
+}
+
 KnownHosts::KnownHosts(LIBSSH2_SESSION* session)
     : m_session(session), m_path(DefaultKnownHostsPath())
 {
@@ -116,9 +150,28 @@ KnownHosts::~KnownHosts()
 bool KnownHosts::Load()
 {
     if(!m_kh || m_path.empty()) return false;
-    int rc = libssh2_knownhost_readfile(m_kh, m_path.c_str(),
-        LIBSSH2_KNOWNHOST_FILE_OPENSSH);
-    return rc >= 0;
+
+    std::ifstream file(m_path, std::ios::binary);
+    if(!file.is_open()) return false;
+
+    // Line by line rather than libssh2_knownhost_readfile, which stops at the
+    // first line it cannot parse. Every entry after such a line would then be
+    // unknown: a host the user already trusts is asked about again, and a
+    // changed key there shows up as a first connection instead of a mismatch.
+    std::string line;
+    while(std::getline(file, line))
+    {
+        if(!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        if(libssh2_knownhost_readline(m_kh, line.c_str(), line.size(),
+                                      LIBSSH2_KNOWNHOST_FILE_OPENSSH) != 0)
+        {
+            spdlog::debug("[ssh] known_hosts: skipped a line that could not be parsed");
+        }
+    }
+    return true;
 }
 
 KnownHostMatch KnownHosts::Check(const std::string& host, int port) const
@@ -161,6 +214,7 @@ KnownHostMatch KnownHosts::Check(const std::string& host, int port) const
 
 bool KnownHosts::Add(const std::string& host, int port)
 {
+    m_added = nullptr;
     if(!m_kh) return false;
     size_t      key_len  = 0;
     int         key_type = 0;
@@ -187,9 +241,10 @@ bool KnownHosts::Add(const std::string& host, int port)
     const std::string name = KnownHostName(host, port);
     rc = libssh2_knownhost_addc(m_kh, name.c_str(), nullptr, key, key_len,
                                 "added by roc-optiq", strlen("added by roc-optiq"),
-                                type_mask, nullptr);
+                                type_mask, &m_added);
     if (rc != 0) {
         spdlog::error("failed adding new host: {}", rc);
+        m_added = nullptr;
         return false;
     }
     return true;
@@ -198,13 +253,22 @@ bool KnownHosts::Add(const std::string& host, int port)
 
 bool KnownHosts::Save() const
 {
-    if (!m_kh) return false;
+    if (!m_kh || !m_added || m_path.empty()) return false;
 
-    return libssh2_knownhost_writefile(
-        m_kh,
-        m_path.c_str(),
-        LIBSSH2_KNOWNHOST_FILE_OPENSSH
-    ) == 0;
+    // libssh2 writes nothing into a buffer that is too small but still reports
+    // the length it needs, so the first call only sizes the line.
+    size_t length = 0;
+    libssh2_knownhost_writeline(m_kh, m_added, nullptr, 0, &length,
+                                LIBSSH2_KNOWNHOST_FILE_OPENSSH);
+    std::string line(length + 1, '\0');
+    if (libssh2_knownhost_writeline(m_kh, m_added, line.data(), line.size(), &length,
+                                    LIBSSH2_KNOWNHOST_FILE_OPENSSH) != 0)
+    {
+        return false;
+    }
+    line.resize(length);
+
+    return AppendKnownHostLine(m_path, line);
 }
 
 std::string FormatHostKeyFingerprint(LIBSSH2_SESSION* session)

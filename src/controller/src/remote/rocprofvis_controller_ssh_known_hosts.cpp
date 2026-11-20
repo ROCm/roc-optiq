@@ -152,7 +152,10 @@ bool KnownHosts::Load()
     if(!m_kh || m_path.empty()) return false;
 
     std::ifstream file(m_path, std::ios::binary);
-    if(!file.is_open()) return false;
+    if(!file.is_open())
+    {
+        return false;
+    }
 
     // Line by line rather than libssh2_knownhost_readfile, which stops at the
     // first line it cannot parse. Every entry after such a line would then be
@@ -253,7 +256,10 @@ bool KnownHosts::Add(const std::string& host, int port)
 
 bool KnownHosts::Save() const
 {
-    if (!m_kh || !m_added || m_path.empty()) return false;
+    if (!m_kh || !m_added || m_path.empty())
+    {
+        return false;
+    }
 
     // libssh2 writes nothing into a buffer that is too small but still reports
     // the length it needs, so the first call only sizes the line.

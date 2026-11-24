@@ -1048,8 +1048,9 @@ source-line property writes make a private copy for the edited handle.
 A line with a missing line number is transferred as line 0.
 
 The kernel stall fetch loads instruction-owned states and stall details. It
-also loads instruction-sample metadata by default. ISA View opts out with
-`kRPVControllerPcSamplingArgsIncludeInstructionSamples` set to zero.
+also loads instruction-sample metadata by default. ISA View sets
+`kRPVControllerPcSamplingArgsIncludeInstructionSamples` to include that group
+in developer builds and skip it in other builds.
 `kRPVControllerPCSamplingPcSampleStateInstructionUuid` identifies the
 instruction on a kernel state. The workload's stored source-line states carry
 `kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0.

@@ -32,17 +32,19 @@ namespace View
 
     SshSession::SshSession(std::shared_ptr<RemoteUri> uri)
     : m_uri(std::move(uri))
+    , m_connection_config(m_uri ? m_uri->GetConnection() : SshConnectionConfig())
     , m_connection(nullptr)
     , m_active_operation(SshOperation::None)
     , m_active_operation_id(0)
     , m_last_result(kRocProfVisResultSuccess)
+    , m_last_status(kRPVControllerSshIdle)
     , m_auth_request_built(false)
     , m_authenticated(false)
     {
         s_active_sessions.push_back(this);
         if (m_uri)
         {
-            AllocateConnection(m_uri->GetRemoteHostString().c_str(), m_uri->GetRemotePortInt());
+            AllocateConnection(m_connection_config.HostTrimmed().c_str(), m_connection_config.PortInt());
         }
        
     }
@@ -124,6 +126,9 @@ namespace View
                 // the old blocking path's post-loop FinalizeExecution().
                 FinalizeExecution();
             }
+            // Kept so the session's owners can tell an unrecoverable failure
+            // from a failed operation once the phase has ended.
+            m_last_status = static_cast<rocprofvis_controller_remote_status_t>(remote_status);
             // The monitor will remove this op (it waits on then frees the
             // future). Clear our in-flight markers so the next phase can start;
             // the monitor-owned future and operation id are no longer ours to
@@ -136,8 +141,8 @@ namespace View
 
     bool SshSession::IsTerminalStatus(uint64_t status)
     {
-        return status == kRPVControllerSshCompleted || status == kRPVControllerSshFailed ||
-               status == kRPVControllerSshCancelled;
+        return status == kRPVControllerSshCompleted || status == kRPVControllerSshFailedRecoverable ||
+               status == kRPVControllerSshCancelled || status == kRPVControllerSshFailedUnrecoverable;
     }
 
     uint64_t SshSession::BeginOperation(SshOperation operation, MonitorOperationType monitor_type,
@@ -287,8 +292,8 @@ namespace View
                     uint64_t status = kRPVControllerSshIdle;
                     if (rocprofvis_controller_get_uint64(connection, kRPVControllerRemoteStatus, 0, &status) ==
                             kRocProfVisResultSuccess &&
-                        (status == kRPVControllerSshCancelled || status == kRPVControllerSshFailed ||
-                         status == kRPVControllerSshIdle))
+                        (status == kRPVControllerSshCancelled || status == kRPVControllerSshFailedRecoverable ||
+                         status == kRPVControllerSshFailedUnrecoverable || status == kRPVControllerSshIdle))
                     {
                         // remove() only deletes a directory that is empty.
                         std::error_code ec;
@@ -408,7 +413,7 @@ namespace View
                 {
                     result = kRocProfVisResultSuccess;
                 }
-                else if (remote_status == kRPVControllerSshFailed)
+                else if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 }
@@ -422,10 +427,10 @@ namespace View
         if (m_connection && m_uri && future)
         {
             return StartAuthentication(
-                m_uri->GetRemoteUserString().c_str(),
-                m_uri->GetRemotePasswordString().c_str(),
-                m_uri->GetRemoteIdentityFileString().c_str(),
-                m_uri->GetPassphraseString().c_str(),
+                m_connection_config.UserTrimmed().c_str(),
+                m_connection_config.PasswordTrimmed().c_str(),
+                m_connection_config.IdentityFileTrimmed().c_str(),
+                m_connection_config.PassphraseTrimmed().c_str(),
                 future);
         }
         else
@@ -477,7 +482,7 @@ namespace View
             {
                 return kRocProfVisResultSuccess;
             }
-            else if (remote_status == kRPVControllerSshFailed)
+            else if (remote_status == kRPVControllerSshFailedRecoverable)
             {
                 return kRocProfVisResultFailedSshCommunication;
             } else
@@ -634,7 +639,7 @@ namespace View
                 {
                     result = kRocProfVisResultSuccess;
                 }
-                else if (remote_status == kRPVControllerSshFailed)
+                else if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 } else
@@ -716,7 +721,7 @@ namespace View
                     }
                     result = kRocProfVisResultSuccess;
                 }
-                else if (remote_status == kRPVControllerSshFailed)
+                else if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 }
@@ -795,7 +800,7 @@ namespace View
             rocprofvis_result_t remote_result = rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteStatus, 0, &remote_status);
             if (kRocProfVisResultSuccess == remote_result)
             {
-                if (remote_status == kRPVControllerSshFailed)
+                if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 }
@@ -866,6 +871,24 @@ namespace View
     bool SshSession::IsConnected()
     {
         return m_connection != nullptr;
+    }
+
+    bool SshSession::UsesConnection(const SshConnectionConfig& connection) const
+    {
+        return m_connection_config.HostTrimmed() == connection.HostTrimmed() &&
+               m_connection_config.PortTrimmed() == connection.PortTrimmed() &&
+               m_connection_config.UserTrimmed() == connection.UserTrimmed();
+    }
+
+    void SshSession::CheckRunResult()
+    {
+        uint64_t remote_status = kRPVControllerSshIdle;
+        if (m_connection &&
+            rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteStatus, 0, &remote_status) ==
+                kRocProfVisResultSuccess)
+        {
+            m_last_status = static_cast<rocprofvis_controller_remote_status_t>(remote_status);
+        }
     }
 
     bool SshSession::IsIdle() const

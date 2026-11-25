@@ -59,9 +59,10 @@ public:
     RemoteProfilerSession(std::shared_ptr<RemoteUri> uri, bool produces_trace);
     ~RemoteProfilerSession() override;
 
-    // Begins the workflow (connect phase). Profiler parameters mirror the local
+    // Begins the workflow (connect phase, or the profiler launch itself on a
+    // session set through SetSession). Profiler parameters mirror the local
     // ProfilerSession::Launch. Returns false if the session/connection could not
-    // be created.
+    // be created or the profiler could not be started.
     bool Launch(const ProfilerLaunchSpec& spec) override;
 
     /*
@@ -88,12 +89,30 @@ public:
     SshSession* GetSession() { return m_session.get(); }
 
     /*
-     * Hands over the run's authenticated SshSession once the run is Done (the
-     * profiler's worker has finished with it), freeing the profiler objects
-     * first. Returns null otherwise, keeping the session for this run's own
-     * teardown.
+     * Hands over the run's authenticated SshSession once the run has ended -
+     * completed, failed or cancelled - and the profiler's worker has finished
+     * with it, freeing the profiler objects first, or a session set through
+     * SetSession before Launch. Returns null while the run is going, when the
+     * session never authenticated or is not reusable, keeping the session for
+     * this run's own teardown.
      */
     std::unique_ptr<SshSession> TakeSession();
+
+    /*
+     * Takes over a session that has already authenticated on the URI's
+     * connection, so Launch() starts the profiler on it without connecting
+     * again. Returns false, and keeps nothing, once Launch() has been called or
+     * when session is null, busy, has not authenticated, is not reusable, or
+     * is for another connection.
+     * @param session: an idle, authenticated session for the URI.
+     */
+    bool SetSession(std::unique_ptr<SshSession> session);
+
+    /*
+     * True after a failed or cancelled run until its worker has let go of the
+     * session, which TakeSession() is then able to hand over.
+     */
+    bool IsReleasingSession() const;
 
 private:
     void OnRemoteStatus(uint64_t operation_id, uint64_t status, rocprofvis_result_t result);

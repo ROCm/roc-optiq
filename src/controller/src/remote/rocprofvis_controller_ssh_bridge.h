@@ -58,6 +58,12 @@ public:
     // Actions (called by SSH layer)
     void AddStdOut(const char* buffer, uint64_t count);
     void SaveError(const std::string& err);
+    // As SaveError, but latches kRPVControllerSshFailedUnrecoverable: the connection
+    // itself failed, not just the operation.
+    void SaveUnrecoverableError(const std::string& err);
+    // False once SaveUnrecoverableError() has been called (until Reset()).
+    // Unlike the status, later progress or output does not overwrite it.
+    bool IsReusable();
     void SetFileStat(std::string name, uint64_t size, uint64_t time, uint64_t downloaded);
     void SetDownloaded(uint64_t size);
     void SetFileInfo(std::string name, uint64_t size, uint64_t time, uint64_t attrs);
@@ -91,6 +97,7 @@ private:
     std::mutex                                           m_mutex;
     std::condition_variable                              m_worker_cv;
     bool                                                 m_cancelled = false;
+    bool                                                 m_reusable = true;
     std::optional<std::vector<std::string>>              m_prompt_responses;
     std::optional<HostKeyDecision>                       m_hostkey_decision;
 };

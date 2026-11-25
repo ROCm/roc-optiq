@@ -269,13 +269,21 @@ RenderSshAuthModals()
     // persists until the user submits/cancels), so render at most one session's
     // modal per frame; other pending sessions are serviced on later frames once
     // this one resolves. This also keeps the shared popup IDs / kbdint input
-    // buffer owned by a single session at a time.
+    // buffer owned by a single session at a time. Only a session with a pending
+    // request is rendered, since rendering an idle one clears that buffer.
+    bool shown = false;
     for (SshSession* session : SshSession::ActiveSessions())
     {
-        if (RenderSshAuthModal(session))
+        if (session->GetPromptRequest()->ConsumeIfUpdated() ||
+            session->GetHostKeyRequest()->ConsumeIfUpdated())
         {
+            shown = RenderSshAuthModal(session);
             break;
         }
+    }
+    if (!shown)
+    {
+        KbdintForFrame() = {};
     }
 }
 

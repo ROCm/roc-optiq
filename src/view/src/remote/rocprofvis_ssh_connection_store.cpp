@@ -5,6 +5,7 @@
 #include "rocprofvis_profiles_document.h"
 #include "rocprofvis_secret_store.h"
 #include "rocprofvis_settings_manager.h"
+#include "spdlog/spdlog.h"
 
 namespace RocProfVis
 {
@@ -32,6 +33,7 @@ bool store_secrets(const SshConnectionConfig& config)
 {
     if(!SecretStore::IsAvailable())
     {
+        spdlog::warn("store_secrets: SecretStore unavailable");
         return false;
     }
 

@@ -46,7 +46,21 @@ void SshBridge::SaveError(const std::string& err)
     std::lock_guard<std::mutex> lock(m_mutex);
     m_error_str = err;
     // Latch the terminal failure status so it cannot be missed.
-    m_ssh_status = kRPVControllerSshFailed;
+    m_ssh_status = kRPVControllerSshFailedRecoverable;
+}
+
+void SshBridge::SaveUnrecoverableError(const std::string& err)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_error_str  = err;
+    m_reusable   = false;
+    m_ssh_status = kRPVControllerSshFailedUnrecoverable;
+}
+
+bool SshBridge::IsReusable()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_reusable;
 }
 
 void SshBridge::Clear()
@@ -393,6 +407,7 @@ void SshBridge::Reset()
     std::lock_guard<std::mutex> lk(m_mutex);
     m_pending = std::monostate{};
     m_cancelled = false;
+    m_reusable = true;
     m_prompt_responses.reset();
     m_hostkey_decision.reset();
     // Clear any latched terminal status so a reused connection starts clean.

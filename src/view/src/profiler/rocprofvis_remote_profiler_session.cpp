@@ -126,6 +126,16 @@ RemoteProfilerSession::Launch(const ProfilerLaunchSpec& spec)
         return false;
     }
 
+    // A session handed in through SetSession is already connected and
+    // authenticated, so the profiler launches on it straight away.
+    if(m_session)
+    {
+        m_running        = true;
+        m_profiler_state = kRPVProfilerStateIdle;
+        StartProfiler();
+        return m_phase != Phase::Failed;
+    }
+
     // Create the SSH session and start the connect phase. The profiler launch
     // happens after authentication completes (the connection must be live).
     m_session = std::make_unique<SshSession>(m_uri);
@@ -163,7 +173,13 @@ RemoteProfilerSession::OnRemoteStatus(uint64_t operation_id, uint64_t status,
         return;
     }
 
-    if(status == kRPVControllerSshFailed)
+    if(status == kRPVControllerSshFailedUnrecoverable)
+    {
+        Fail("Connection to the remote host was lost.");
+        return;
+    }
+
+    if(status == kRPVControllerSshFailedRecoverable)
     {
         switch(m_phase)
         {
@@ -213,6 +229,10 @@ RemoteProfilerSession::StartProfiler()
         Fail("Failed to allocate profiler future.");
         return;
     }
+
+    // A reused session's connection still holds the previous run's outcome,
+    // including a latched cancel that would stop this run at once.
+    rocprofvis_controller_remote_reset(m_session->GetConnectionHandle());
 
     rocprofvis_result_t result = rocprofvis_profiler_launch_remote_async(
         m_profiler, m_config, m_session->GetConnectionHandle(), m_future);
@@ -272,14 +292,46 @@ std::unique_ptr<SshSession>
 RemoteProfilerSession::TakeSession()
 {
     std::unique_ptr<SshSession> session;
-    if(m_session && m_phase == Phase::Done)
+    // A failed or cancelled run waits for its worker to let go of the
+    // connection.
+    if(m_session &&
+       (m_phase == Phase::Done || m_phase == Phase::Idle ||
+        (m_phase == Phase::Failed && !IsReleasingSession())))
     {
-        // The worker has finished with the connection; free the profiler objects
-        // before it changes hands so nothing else refers to it.
-        Close();
-        session = std::move(m_session);
+        // Only an unrecoverable failure ends the session with the run; a
+        // profiler error or a cancel leaves it reusable.
+        m_session->CheckRunResult();
+        if(m_session->IsAuthenticated() &&
+           m_session->IsReusable())
+        {
+            // Free the profiler objects before the session changes hands so
+            // nothing else refers to it.
+            Close();
+            session = std::move(m_session);
+        }
     }
     return session;
+}
+
+bool
+RemoteProfilerSession::IsReleasingSession() const
+{
+    return m_session && m_phase == Phase::Failed && m_future != nullptr &&
+           rocprofvis_controller_future_wait(m_future, 0) == kRocProfVisResultTimeout;
+}
+
+bool
+RemoteProfilerSession::SetSession(std::unique_ptr<SshSession> session)
+{
+    bool adopted = false;
+    if(m_phase == Phase::Idle && session && session->IsAuthenticated() && session->IsIdle() &&
+       session->IsReusable() && m_uri &&
+       session->UsesConnection(m_uri->GetConnection()))
+    {
+        m_session = std::move(session);
+        adopted   = true;
+    }
+    return adopted;
 }
 
 void

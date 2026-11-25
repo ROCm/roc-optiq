@@ -62,10 +62,17 @@ public:
      * Takes over a session that has already authenticated on m_uri's connection,
      * so the next DownloadPath() or BrowsePath() reuses it instead of connecting
      * again. Returns false, and keeps nothing, while a phase is running or when
-     * session is null or has not authenticated.
+     * session is null, busy, has not authenticated, is not reusable, or is for
+     * another connection.
      * @param session: an idle, authenticated session for m_uri.
      */
     bool SetSession(std::unique_ptr<SshSession> session);
+    /*
+     * Hands over the authenticated session so another workflow can reuse its
+     * connection. Returns null while a phase is running or when there is no
+     * idle, authenticated session for m_uri's connection.
+     */
+    std::unique_ptr<SshSession> TakeSession();
     // Replaces on_open_file, e.g. once a session has been taken over from the
     // remote file browser.
     void SetOnOpenFile(std::function<void(const std::string&)> on_open_file)
@@ -82,8 +89,8 @@ public:
     // True once the workflow ended in failure; GetStatusMessage() says why.
     bool HasFailed() const { return m_phase == Phase::Failed; }
 
-    // True once the session has authenticated, until a failure other than a
-    // directory listing drops it.
+    // True once the session has authenticated, until it fails unrecoverably or
+    // the session is handed over through TakeSession().
     bool IsAuthenticated() const { return m_authenticated; }
 
     // True once the session's last phase is done with the connection. A failed

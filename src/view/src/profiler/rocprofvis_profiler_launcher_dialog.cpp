@@ -4,6 +4,7 @@
 #include "rocprofvis_profiler_launcher_dialog.h"
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_font_manager.h"
+#include "rocprofvis_render_scheduler.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_utils.h"
 #include "rocprofvis_launch_shared_tabs.h"
@@ -68,6 +69,7 @@ ProfilerLauncherDialog::ProfilerLauncherDialog(AppWindow* app_window)
     , m_ssh_settings_dialog(nullptr)
 , m_download_orchestrator(nullptr)
     , m_download_failure_reported(false)
+    , m_parked_session(nullptr)
     , m_remote_show_progress_popup(false)
     , m_remote_last_progress()
 #endif
@@ -393,13 +395,21 @@ ProfilerLauncherDialog::RenderStatusBar()
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     bool                        is_running = m_profile_orchestrator.IsRunning();
     bool download_busy = false;
+    bool run_releasing = false;
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     download_busy = m_download_orchestrator && (m_download_orchestrator->IsRunning() ||
                                                 !m_download_orchestrator->IsSessionIdle());
+    run_releasing = m_profile_orchestrator.IsReleasingSession();
+    if(run_releasing)
+    {
+        // Nothing else keeps frames coming until the worker lets go of the
+        // session, which re-enables launching.
+        RenderScheduler::GetInstance().RequestRender();
+    }
 #endif
     rocprofvis_profiler_state_t state      = m_profile_orchestrator.GetState();
     bool                        state_ready =
-        !is_running && !download_busy &&
+        !is_running && !download_busy && !run_releasing &&
         (state == kRPVProfilerStateIdle || state == kRPVProfilerStateCompleted ||
          state == kRPVProfilerStateFailed || state == kRPVProfilerStateCancelled);
 
@@ -423,12 +433,14 @@ ProfilerLauncherDialog::RenderStatusBar()
     if(!m_show_run_view)
     {
         StatusPill(is_running      ? "Profiling"
+                   : run_releasing ? "Stopping"
                    : download_busy ? "Downloading"
                    : can_launch    ? "Ready to launch"
                                    : "Configuration error",
-                   m_settings.GetColor(is_running || download_busy ? Colors::kAccent
-                                       : can_launch                ? Colors::kTextSuccess
-                                                                   : Colors::kTextError));
+                   m_settings.GetColor(is_running || run_releasing || download_busy
+                                           ? Colors::kAccent
+                                       : can_launch ? Colors::kTextSuccess
+                                                    : Colors::kTextError));
     }
 
     ImGui::SameLine(
@@ -465,8 +477,18 @@ ProfilerLauncherDialog::RenderStatusBar()
             {
                 if(m_download_orchestrator)
                 {
+                    std::shared_ptr<RemoteUri> run_uri = m_profile_orchestrator.GetRemoteUri();
+                    if(run_uri)
+                    {
+                        ParkSessions(run_uri->GetConnection());
+                        if(m_parked_session &&
+                           m_parked_session->UsesConnection(run_uri->GetConnection()))
+                        {
+                            m_download_orchestrator->SetSession(TakeParkedSession());
+                        }
+                    }
                     m_download_orchestrator->DownloadPath();
-                }                
+                }
             }
             else
 #endif
@@ -476,7 +498,7 @@ ProfilerLauncherDialog::RenderStatusBar()
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(!is_running && download_busy);
+        ImGui::BeginDisabled(!is_running && (download_busy || run_releasing));
         if(AccentButton(is_running ? "Cancel" : "Run Again",
                         ImVec2(ImGui::CalcTextSize("Launch Profiler").x +
                                    2.0f * m_settings.GetDefaultStyle().FramePadding.x,
@@ -1509,9 +1531,15 @@ void ProfilerLauncherDialog::OnLaunchClicked()
 
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     m_remote_show_progress_popup = false;
+    ParkSessions(m_remote_uri->GetConnection());
     // Bound to the previous run's URI and connection.
     m_download_orchestrator.reset();
     m_download_failure_reported = false;
+    // A local run leaves the parked session for the next remote one.
+    if(is_remote)
+    {
+        request.session = TakeParkedSession();
+    }
 #endif
     m_last_seen_state            = kRPVProfilerStateIdle;
 
@@ -1549,8 +1577,9 @@ void ProfilerLauncherDialog::OnLaunchClicked()
 
 void ProfilerLauncherDialog::OnCancelClicked()
 {
-    // Cancelling sets the orchestrator state to Cancelled; the epilogue line is
-    // appended on the next Update() transition (HandleStateTransition). A
+    // Cancelling moves the orchestrator state to Cancelled, at once or, for a
+    // remote profiler that is already running, on a later Update(); the
+    // epilogue line is appended on that transition (HandleStateTransition). A
     // failed cancel is not an outcome: the run keeps going and settles later.
     if (!m_profile_orchestrator.Cancel())
     {
@@ -2032,6 +2061,36 @@ void ProfilerLauncherDialog::EnsureRemoteFileBrowser()
         m_remote_file_browser = std::make_unique<RemoteFileBrowser>(m_remote_uri);
     }
 }
+
+void
+ProfilerLauncherDialog::ParkSessions(const SshConnectionConfig& connection)
+{
+    if(!m_parked_session || !m_parked_session->UsesConnection(connection))
+    {
+        ParkSession(m_profile_orchestrator.TakeSession());
+    }
+    if(m_remote_file_browser && !m_remote_file_browser->IsOpen() &&
+       (!m_parked_session || !m_parked_session->UsesConnection(connection)))
+    {
+        ParkSession(m_remote_file_browser->TakeSession());
+    }
+}
+
+std::unique_ptr<SshSession>
+ProfilerLauncherDialog::TakeParkedSession()
+{
+    return std::move(m_parked_session);
+}
+
+void
+ProfilerLauncherDialog::ParkSession(std::unique_ptr<SshSession> session)
+{
+    if(session && session->IsAuthenticated() && session->IsIdle() &&
+       session->IsReusable())
+    {
+        m_parked_session = std::move(session);
+    }
+}
 #endif  // ROCPROFVIS_ENABLE_REMOTE
 
 TargetBrowseFn
@@ -2070,6 +2129,12 @@ ProfilerLauncherDialog::MakeBrowseFn()
         on_browse = [this](std::string& field, BrowseKind kind, const char* title) {
             ApplySelectedConnection();
             EnsureRemoteFileBrowser();
+            ParkSessions(m_remote_uri->GetConnection());
+            if(m_parked_session &&
+               m_parked_session->UsesConnection(m_remote_uri->GetConnection()))
+            {
+                m_remote_file_browser->SetSession(TakeParkedSession());
+            }
             m_remote_file_browser->SetTitle(title);
             m_remote_file_browser->Open(field,
                                         kind == File

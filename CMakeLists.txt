@@ -241,6 +241,8 @@ set(VIEW_FILES
     src/view/src/widgets/rocprofvis_query_builder.cpp
     src/view/src/widgets/rocprofvis_markdown.cpp
     src/view/src/widgets/rocprofvis_markdown.h
+    src/view/src/widgets/rocprofvis_markdown_parser.cpp
+    src/view/src/widgets/rocprofvis_markdown_parser.h
 )
 
 # TEMPORARY (trace compare): compare-files dialog. Remove this guard when the
@@ -514,13 +516,15 @@ if(BUILD_TESTING)
     target_link_libraries(${ISA_DATA_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
     add_test(NAME ${ISA_DATA_TEST_NAME} COMMAND ${ISA_DATA_TEST_NAME})
 
-    # Markdown parsing has no ImGui calls on SetText, but the widget is one
-    # translation unit, so the test links Dear ImGui for the draw code.
+    # Parsing is its own translation unit and does not call ImGui. The tests
+    # also read the text through MarkdownView, so they still link Dear ImGui.
     set(MARKDOWN_TEST_NAME ${TARGET_NAME}-markdown-tests)
     add_executable(${MARKDOWN_TEST_NAME}
         src/view/test/rocprofvis_markdown_tests.cpp
         src/view/src/widgets/rocprofvis_markdown.cpp
-        src/view/src/widgets/rocprofvis_markdown.h)
+        src/view/src/widgets/rocprofvis_markdown.h
+        src/view/src/widgets/rocprofvis_markdown_parser.cpp
+        src/view/src/widgets/rocprofvis_markdown_parser.h)
     target_compile_options(${MARKDOWN_TEST_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_include_directories(${MARKDOWN_TEST_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets)

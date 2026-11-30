@@ -86,9 +86,10 @@ When humans and `CODING.md` disagree with this file, `CODING.md` wins.
   only under `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` (default OFF).
 - **Markdown and selectable text:** `MarkdownView`
   (`src/view/src/widgets/rocprofvis_markdown.h`). It is app code, not a
-  third-party library: parsing, layout, drawing, and copy/paste live in that
-  one widget and depend only on Dear ImGui. It draws Markdown or plain text
-  wrapped to the window. Selection can be turned off per view
+  third-party library. Parsing lives in `rocprofvis_markdown_parser`,
+  beside the widget. Layout, drawing, and copy/paste stay in the widget
+  and depend only on Dear ImGui. It draws Markdown or plain text wrapped
+  to the window. Selection can be turned off per view
   (`MARKDOWN_SELECTABLE`) or app-wide
   (`MarkdownView::SetSelectionEnabled`). Compiled into the app in every
   build; Ask Optiq messages are its first user.
@@ -4013,8 +4014,8 @@ All under `agenticprofiling/`, compiled only with
 - `MarkdownView`, `render_markdown`, `markdown_style_t`,
   `MarkdownView::SetSelectionEnabled` ->
   `widgets/rocprofvis_markdown.h` -> Markdown and plain text with selection
-  and copy, for any ImGui window. Copy stays in the same widget as the
-  parser.
+  and copy, for any ImGui window. Parsing ->
+  `widgets/rocprofvis_markdown_parser.h`. Copy stays in the widget.
 
 ---
 

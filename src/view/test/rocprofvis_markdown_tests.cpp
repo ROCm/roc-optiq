@@ -2,25 +2,116 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_markdown.h"
+#include "rocprofvis_markdown_parser.h"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
-
-namespace RocProfVis
-{
-namespace View
-{
-std::string
-markdown_marked_text(std::string_view text);
-}
-}  // namespace RocProfVis
+#include <vector>
 
 using namespace RocProfVis::View;
 
 namespace
 {
+
+// {b}, {i}, {s}, {c}, and @ around a styled run, so a test can see emphasis.
+std::string
+mark_tag(uint32_t flags, int32_t link)
+{
+    std::string tag;
+    if((flags & kBold) != 0)
+    {
+        tag += 'b';
+    }
+    if((flags & kItalic) != 0)
+    {
+        tag += 'i';
+    }
+    if((flags & kStrike) != 0)
+    {
+        tag += 's';
+    }
+    if((flags & kCode) != 0)
+    {
+        tag += 'c';
+    }
+    if(link >= 0)
+    {
+        tag += '@';
+    }
+    return tag;
+}
+
+// The drawn text with those tags around each styled run.
+std::string
+markdown_marked_text(std::string_view text)
+{
+    document_t document;
+    if(!Parser(document).Parse(text))
+    {
+        document = document_t();
+        Parser::BuildPlain(document, text);
+    }
+
+    std::vector<span_t> spans;
+    for(const block_t& block : document.blocks)
+    {
+        if(block.marker_span.end > block.marker_span.begin)
+        {
+            spans.push_back(block.marker_span);
+        }
+        spans.insert(spans.end(), block.spans.begin(), block.spans.end());
+        for(const std::vector<cell_t>& row : block.rows)
+        {
+            for(const cell_t& cell : row)
+            {
+                spans.insert(spans.end(), cell.spans.begin(), cell.spans.end());
+            }
+        }
+    }
+    std::sort(spans.begin(), spans.end(), [](const span_t& left, const span_t& right) {
+        return left.begin < right.begin;
+    });
+
+    std::string out;
+    uint32_t    cursor = 0;
+    for(const span_t& span : spans)
+    {
+        if(span.end <= cursor || span.begin >= document.text.size())
+        {
+            continue;
+        }
+        const uint32_t from = std::max(span.begin, cursor);
+        if(from > cursor)
+        {
+            out.append(document.text, cursor, from - cursor);
+        }
+        const uint32_t to =
+            std::min(span.end, static_cast<uint32_t>(document.text.size()));
+        const std::string body = document.text.substr(from, to - from);
+        const std::string tag  = mark_tag(span.flags, span.link);
+        if(tag.empty())
+        {
+            out += body;
+        }
+        else
+        {
+            out += '{';
+            out += tag;
+            out += '}';
+            out += body;
+            out += "{/}";
+        }
+        cursor = to;
+    }
+    if(cursor < document.text.size())
+    {
+        out.append(document.text, cursor, std::string::npos);
+    }
+    return out;
+}
 
 std::string
 plain(std::string_view text, uint32_t flags = MARKDOWN_SELECTABLE)

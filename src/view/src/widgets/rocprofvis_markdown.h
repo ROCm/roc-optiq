@@ -2,17 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // Markdown, or plain text, drawn in any Dear ImGui window and wrapped to the
-// available width. Parsing, layout, drawing, and copy/paste selection live in
-// this one widget. Selection is not a separate layer: the view that parses the
-// text also owns the selection and the clipboard copy.
-//
-// Covered: ATX and setext headings, paragraphs, soft and hard breaks, bullet,
-// numbered, and task lists (nested; a tab counts as indent), block quotes,
-// fenced code, code indented by four spaces, thematic breaks, tables,
-// emphasis, strikethrough, inline code, links, autolinks, and bare URLs. An
-// image is drawn as a link whose text is the alt text, or the image URL when
-// the alt text is empty. Backslash escapes and the common HTML entities are
-// expanded. Other HTML is shown as text.
+// available width. Layout, drawing, and copy/paste selection live in this
+// widget. Parsing lives in rocprofvis_markdown_parser and fills the document
+// this view lays out and copies. Selection is not a separate layer: the view
+// owns the selection and the clipboard copy.
 
 #pragma once
 

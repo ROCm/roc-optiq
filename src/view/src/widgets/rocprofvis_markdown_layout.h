@@ -20,61 +20,6 @@ namespace RocProfVis
 namespace View
 {
 
-// The block a fragment came from, which picks its color.
-enum class MarkdownRole : uint8_t
-{
-    kText,
-    kHeading,
-    kQuote,
-    kCodeBlock
-};
-
-enum class MarkdownShapeKind : uint8_t
-{
-    kRect,
-    kDisc,
-    kCircle,
-    kBox,
-    kCheckedBox
-};
-
-enum class MarkdownPaint : uint8_t
-{
-    kText,
-    kQuote,
-    kLine,
-    kCodeBackground,
-    kHeaderBackground
-};
-
-// A run of text in one font and style on one line.
-struct MarkdownFragment
-{
-    // Top left of the glyphs and the line box, relative to the layout.
-    float        x      = 0.0f;
-    float        y      = 0.0f;
-    float        top    = 0.0f;
-    float        bottom = 0.0f;
-    float        width  = 0.0f;
-    float        ascent = 0.0f;
-    float        size   = 0.0f;
-    ImFont*      font   = nullptr;
-    uint32_t     begin  = 0;  // the range of MarkdownDocument::text drawn
-    uint32_t     end    = 0;
-    uint32_t     flags  = 0;
-    int32_t      link   = -1;
-    MarkdownRole role   = MarkdownRole::kText;
-};
-
-// A bullet, task box, quote bar, rule, table border, or background.
-struct MarkdownShape
-{
-    MarkdownShapeKind kind  = MarkdownShapeKind::kRect;
-    MarkdownPaint     paint = MarkdownPaint::kLine;
-    ImVec2            min;
-    ImVec2            max;
-};
-
 // Null bold or italic fonts are drawn by thickening or slanting the regular one.
 struct MarkdownFonts
 {
@@ -121,14 +66,74 @@ public:
               const std::vector<bool>& link_opens) const;
 
 private:
+    // The block a fragment came from, which picks its color.
+    enum class Role : uint8_t
+    {
+        kText,
+        kHeading,
+        kQuote,
+        kCodeBlock
+    };
+
+    enum class ShapeKind : uint8_t
+    {
+        kRect,
+        kDisc,
+        kCircle,
+        kBox,
+        kCheckedBox
+    };
+
+    enum class Paint : uint8_t
+    {
+        kText,
+        kQuote,
+        kLine,
+        kCodeBackground,
+        kHeaderBackground
+    };
+
+    // A run of text in one font and style on one line.
+    struct Fragment
+    {
+        // Top left of the glyphs and the line box, relative to the layout.
+        float    x      = 0.0f;
+        float    y      = 0.0f;
+        float    top    = 0.0f;
+        float    bottom = 0.0f;
+        float    width  = 0.0f;
+        float    ascent = 0.0f;
+        float    size   = 0.0f;
+        ImFont*  font   = nullptr;
+        uint32_t begin  = 0;  // the range of MarkdownDocument::text drawn
+        uint32_t end    = 0;
+        uint32_t flags  = 0;
+        int32_t  link   = -1;
+        Role     role   = Role::kText;
+    };
+
+    // A bullet, task box, quote bar, rule, table border, or background.
+    struct Shape
+    {
+        ShapeKind kind  = ShapeKind::kRect;
+        Paint     paint = Paint::kLine;
+        ImVec2    min;
+        ImVec2    max;
+    };
+
+    static ImU32 PaintColor(const MarkdownPalette& palette, Paint paint);
+    static ImU32 FragmentColor(const MarkdownPalette& palette, const Fragment& fragment,
+                               bool linked);
+    static bool  IsBackground(Paint paint);
+
     class Builder;
 
-    std::vector<MarkdownFragment> m_fragments;
-    std::vector<MarkdownShape>    m_shapes;
-    float                         m_height = 0.0f;
-    MarkdownFonts                 m_fonts;
-    float                         m_width = -1.0f;
-    bool                          m_valid = false;
+    std::vector<Fragment> m_fragments;
+    std::vector<Shape>    m_shapes;
+    float                 m_height = 0.0f;
+    MarkdownFonts         m_fonts;
+    float                 m_width = -1.0f;
+    bool                  m_valid = false;
 };
 
 }  // namespace View

@@ -160,7 +160,9 @@ RocprofV3Settings::ToJson() const
 
     for(size_t i = 0; i < kTracingLast; ++i)
     {
-        p[TRACING_PROPS[i].json_key] = collection_tracing[i];
+        // libc++ returns a proxy from a const bitset's operator[], which
+        // jt::Json does not convert from, so the bit is read as a bool.
+        p[TRACING_PROPS[i].json_key] = static_cast<bool>(collection_tracing[i]);
     }
     p["collection_counters"] = collection_counters;
 

@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // Markdown, or plain text, drawn in any Dear ImGui window and wrapped to the
-// available width. Layout, drawing, and copy/paste selection live in this
-// widget. Parsing lives in rocprofvis_markdown_parser and fills the document
-// this view lays out and copies. Selection is not a separate layer: the view
-// owns the selection and the clipboard copy.
+// available width. Parsing lives in rocprofvis_markdown_parser, and layout and
+// drawing in rocprofvis_markdown_layout. This view owns one of each per text
+// and handles the mouse, the selection, and the clipboard copy.
 
 #pragma once
 

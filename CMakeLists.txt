@@ -241,6 +241,8 @@ set(VIEW_FILES
     src/view/src/widgets/rocprofvis_query_builder.cpp
     src/view/src/widgets/rocprofvis_markdown.cpp
     src/view/src/widgets/rocprofvis_markdown.h
+    src/view/src/widgets/rocprofvis_markdown_layout.cpp
+    src/view/src/widgets/rocprofvis_markdown_layout.h
     src/view/src/widgets/rocprofvis_markdown_parser.cpp
     src/view/src/widgets/rocprofvis_markdown_parser.h
 )
@@ -523,6 +525,8 @@ if(BUILD_TESTING)
         src/view/test/rocprofvis_markdown_tests.cpp
         src/view/src/widgets/rocprofvis_markdown.cpp
         src/view/src/widgets/rocprofvis_markdown.h
+        src/view/src/widgets/rocprofvis_markdown_layout.cpp
+        src/view/src/widgets/rocprofvis_markdown_layout.h
         src/view/src/widgets/rocprofvis_markdown_parser.cpp
         src/view/src/widgets/rocprofvis_markdown_parser.h)
     target_compile_options(${MARKDOWN_TEST_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

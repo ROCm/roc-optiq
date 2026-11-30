@@ -31,6 +31,8 @@ Learn how to work with tracks, events, and time ranges in ROCm Optiq.
 Tables, search, annotations, and settings
 =========================================
 
+Explore tools for working with tables, searching profiling data, adding annotations, and configuring settings.
+
 .. raw:: html
 
    <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/vzrfSeQNeZI?modestbranding=1" title="ROCm Optiq video tutorial: Tables, search, annotations, and settings" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>

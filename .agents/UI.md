@@ -3504,7 +3504,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Render a vertical separator                   | `VerticalSeparator(settings)`                                                                  |
 | Get a themed color                            | `settings.GetColor(Colors::kSomething)` / `ThemeColor(settings, Colors::..., alpha)`           |
 | Add a copyable text cell                      | `CopyableTextUnformatted(text, unique_id, COPY_DATA_NOTIFICATION)`                             |
-| Draw Markdown or selectable wrapped text      | `render_markdown(id, text, flags, style)`, or an owned `MarkdownView` for a context menu       |
+| Draw Markdown or selectable wrapped text      | an owned `MarkdownView`                                                                        |
 | Add consistent table cell/row copy menus      | `CellMenuTarget` + `RenderRowHitbox` + `BeginCellContextMenu` helpers                          |
 | Bind an ImGui input to `std::string`          | `InputTextString` / `InputTextStringWithHint`                                                  |
 | Truncate text with tooltip                    | `ElidedText(text, available_width, tooltip_width, alignment)`                                  |
@@ -4011,7 +4011,7 @@ All under `agenticprofiling/`, compiled only with
   `rocprofvis_utils.h`.
 - Icon constants and `icon_ranges[]` ->
   `icons/rocprovfis_icon_defines.h`, `icons/rocprofvis_icon_data.h`.
-- `MarkdownView`, `render_markdown`, `markdown_style_t`,
+- `MarkdownView`, `MarkdownStyle`,
   `MarkdownView::SetSelectionEnabled` ->
   `widgets/rocprofvis_markdown.h` -> Markdown and plain text with selection
   and copy, for any ImGui window. Parsing ->

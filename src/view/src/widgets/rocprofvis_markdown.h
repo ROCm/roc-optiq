@@ -112,12 +112,5 @@ private:
     static uint64_t s_view_count;
 };
 
-// Render for text that has no owner. The view lives in a cache keyed by `id`
-// on the current ID stack and is dropped once it stops being drawn.
-bool
-render_markdown(const char* id, std::string_view text,
-                uint32_t             flags = MARKDOWN_SELECTABLE,
-                const MarkdownStyle& style = MarkdownStyle());
-
 }  // namespace View
 }  // namespace RocProfVis

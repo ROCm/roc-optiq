@@ -9,8 +9,6 @@
 #include <cctype>
 #include <cfloat>
 #include <cstdint>
-#include <iterator>
-#include <unordered_map>
 #include <vector>
 
 #include "imgui_internal.h"
@@ -762,21 +760,6 @@ is_background(Paint paint)
     return paint == Paint::kCodeBackground || paint == Paint::kHeaderBackground;
 }
 
-struct cached_view_t
-{
-    std::unique_ptr<MarkdownView> view;
-    int                           frame = 0;
-};
-
-std::unordered_map<ImGuiID, cached_view_t>&
-view_cache()
-{
-    static std::unordered_map<ImGuiID, cached_view_t> cache;
-    return cache;
-}
-
-int g_cache_frame = -1;
-
 }  // namespace
 
 bool     MarkdownView::s_selection_enabled = true;
@@ -1236,32 +1219,6 @@ MarkdownView::Copy() const
     {
         ImGui::SetClipboardText(GetSelectedText().c_str());
     }
-}
-
-bool
-render_markdown(const char* id, std::string_view text, uint32_t flags,
-                const MarkdownStyle& style)
-{
-    std::unordered_map<ImGuiID, cached_view_t>& cache = view_cache();
-    const int                                   frame = ImGui::GetFrameCount();
-    if(g_cache_frame != frame)
-    {
-        // Views not drawn last frame are gone from the screen.
-        g_cache_frame = frame;
-        for(std::unordered_map<ImGuiID, cached_view_t>::iterator it = cache.begin();
-            it != cache.end();)
-        {
-            it = it->second.frame < frame - 1 ? cache.erase(it) : std::next(it);
-        }
-    }
-    cached_view_t& entry = cache[ImGui::GetID(id)];
-    if(entry.view == nullptr)
-    {
-        entry.view = std::make_unique<MarkdownView>();
-    }
-    entry.frame = frame;
-    entry.view->SetText(text, flags);
-    return entry.view->Render(style);
 }
 
 void

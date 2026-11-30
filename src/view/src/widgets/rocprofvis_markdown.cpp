@@ -1139,12 +1139,12 @@ MarkdownView::SetText(std::string_view text, uint32_t flags)
         state.document = document_t();
         if((flags & MARKDOWN_PLAIN) != 0)
         {
-            Parser::BuildPlain(state.document, text);
+            MarkdownParser::BuildPlain(state.document, text);
         }
-        else if(!Parser(state.document).Parse(text))
+        else if(!MarkdownParser(state.document).Parse(text))
         {
             state.document = document_t();
-            Parser::BuildPlain(state.document, text);
+            MarkdownParser::BuildPlain(state.document, text);
         }
         state.parsed   = true;
         state.laid_out = false;

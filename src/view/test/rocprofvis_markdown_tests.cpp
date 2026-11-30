@@ -49,10 +49,10 @@ std::string
 markdown_marked_text(std::string_view text)
 {
     document_t document;
-    if(!Parser(document).Parse(text))
+    if(!MarkdownParser(document).Parse(text))
     {
         document = document_t();
-        Parser::BuildPlain(document, text);
+        MarkdownParser::BuildPlain(document, text);
     }
 
     std::vector<span_t> spans;

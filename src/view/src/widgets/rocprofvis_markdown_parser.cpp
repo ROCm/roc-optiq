@@ -598,14 +598,14 @@ constexpr entity_t ENTITIES[] = {
 
 }  // namespace
 
-Parser::Parser(document_t& document)
+MarkdownParser::MarkdownParser(document_t& document)
 : m_doc(document)
 {}
 
 // False when the text is too large to index or the step budget runs out.
 // The caller then draws the source as plain text.
 bool
-Parser::Parse(std::string_view source)
+MarkdownParser::Parse(std::string_view source)
 {
     assert(source.size() <= MAX_MARKDOWN_BYTES);
     if(source.size() > MAX_MARKDOWN_BYTES)
@@ -635,7 +635,7 @@ Parser::Parse(std::string_view source)
 }
 
 void
-Parser::Line(std::string_view line)
+MarkdownParser::Line(std::string_view line)
 {
     if(m_state.failed)
     {
@@ -735,7 +735,7 @@ Parser::Line(std::string_view line)
 
 // True when this line belongs to the open indented code block.
 bool
-Parser::ContinueIndented(std::string_view line)
+MarkdownParser::ContinueIndented(std::string_view line)
 {
     uint8_t          quote = 0;
     std::string_view rest  = strip_quotes(line, m_quote, quote);
@@ -769,7 +769,7 @@ Parser::ContinueIndented(std::string_view line)
 
 // Returns true when the line closed the fence and still needs reading.
 bool
-Parser::CodeLine(std::string_view line)
+MarkdownParser::CodeLine(std::string_view line)
 {
     uint8_t               quote        = 0;
     std::string_view      rest         = strip_quotes(line, m_fence_quote, quote);
@@ -804,7 +804,8 @@ Parser::CodeLine(std::string_view line)
 // Opens a list item when the line starts with a marker, leaving its text
 // in `content`.
 bool
-Parser::ListItem(std::string_view& content, int32_t indent, int32_t& content_indent)
+MarkdownParser::ListItem(std::string_view& content, int32_t indent,
+                         int32_t& content_indent)
 {
     bool         ordered = false;
     int32_t      number  = 0;
@@ -860,7 +861,7 @@ Parser::ListItem(std::string_view& content, int32_t indent, int32_t& content_ind
 
 // Whether a line, quote markers and indent gone, interrupts a paragraph.
 bool
-Parser::StartsBlock(std::string_view content) const
+MarkdownParser::StartsBlock(std::string_view content) const
 {
     bool         ordered = false;
     int32_t      number  = 0;
@@ -876,7 +877,7 @@ Parser::StartsBlock(std::string_view content) const
 
 // Whether the open paragraph is a table header and this its delimiter row.
 bool
-Parser::TableStarts(std::string_view content) const
+MarkdownParser::TableStarts(std::string_view content) const
 {
     if(!(m_open && m_paragraph.find('\n') == std::string::npos &&
          m_paragraph.find('|') != std::string::npos))
@@ -892,7 +893,7 @@ Parser::TableStarts(std::string_view content) const
 }
 
 void
-Parser::Content(std::string_view content, int32_t indent)
+MarkdownParser::Content(std::string_view content, int32_t indent)
 {
     const char   first  = content.empty() ? '\0' : content[0];
     const size_t fence  = (first == '`' || first == '~') ? run_length(content, 0) : 0;
@@ -944,14 +945,14 @@ Parser::Content(std::string_view content, int32_t indent)
 }
 
 void
-Parser::Continue(std::string_view content)
+MarkdownParser::Continue(std::string_view content)
 {
     m_paragraph += '\n';
     m_paragraph.append(content.data(), content.size());
 }
 
 void
-Parser::Flush()
+MarkdownParser::Flush()
 {
     if(m_open)
     {
@@ -963,7 +964,7 @@ Parser::Flush()
 }
 
 block_t&
-Parser::Open(BlockKind kind)
+MarkdownParser::Open(BlockKind kind)
 {
     const bool blank        = m_open ? m_paragraph_blank : m_blank;
     const bool follows_item = !m_doc.blocks.empty() && m_doc.blocks.back().list > 0;
@@ -1001,7 +1002,7 @@ Parser::Open(BlockKind kind)
 }
 
 void
-Parser::AddRow(block_t& table, std::string_view row)
+MarkdownParser::AddRow(block_t& table, std::string_view row)
 {
     split_row(row, m_cells);
     m_cells.resize(table.align.size());
@@ -1023,8 +1024,8 @@ Parser::AddRow(block_t& table, std::string_view row)
 }
 
 void
-Parser::Append(std::vector<span_t>& spans, std::string_view text, uint32_t flags,
-               int32_t link)
+MarkdownParser::Append(std::vector<span_t>& spans, std::string_view text, uint32_t flags,
+                       int32_t link)
 {
     if(text.empty() || m_state.failed)
     {
@@ -1057,7 +1058,7 @@ Parser::Append(std::vector<span_t>& spans, std::string_view text, uint32_t flags
 }
 
 int32_t
-Parser::AddLink(std::string_view target)
+MarkdownParser::AddLink(std::string_view target)
 {
     m_doc.links.emplace_back(target);
     return static_cast<int32_t>(m_doc.links.size() - 1);
@@ -1066,7 +1067,7 @@ Parser::AddLink(std::string_view target)
 // Newlines in a code span read as spaces, and one space either side goes
 // when both are there.
 std::string
-Parser::NormalizedCode(std::string_view code)
+MarkdownParser::NormalizedCode(std::string_view code)
 {
     std::string text(code);
     std::replace(text.begin(), text.end(), '\n', ' ');
@@ -1079,8 +1080,8 @@ Parser::NormalizedCode(std::string_view code)
 }
 
 bool
-Parser::PushPiece(std::vector<piece_t>& pieces, std::string_view text, uint32_t flags,
-                  int32_t link)
+MarkdownParser::PushPiece(std::vector<piece_t>& pieces, std::string_view text,
+                          uint32_t flags, int32_t link)
 {
     bool ok = !text.empty() && !m_state.failed;
     if(ok && m_inline_buf.size() + text.size() > MAX_MARKDOWN_BYTES)
@@ -1102,8 +1103,8 @@ Parser::PushPiece(std::vector<piece_t>& pieces, std::string_view text, uint32_t 
 }
 
 void
-Parser::PushDelim(std::vector<piece_t>& pieces, std::vector<delim_t>& delims, char marker,
-                  size_t run, bool can_open, bool can_close)
+MarkdownParser::PushDelim(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                          char marker, size_t run, bool can_open, bool can_close)
 {
     delim_t delim;
     delim.prev           = delims.empty() ? -1 : static_cast<int32_t>(delims.size() - 1);
@@ -1121,7 +1122,7 @@ Parser::PushDelim(std::vector<piece_t>& pieces, std::vector<delim_t>& delims, ch
 }
 
 void
-Parser::UnlinkDelim(std::vector<delim_t>& delims, int32_t index)
+MarkdownParser::UnlinkDelim(std::vector<delim_t>& delims, int32_t index)
 {
     delim_t& delim = delims[static_cast<size_t>(index)];
     if(delim.prev >= 0)
@@ -1140,7 +1141,7 @@ Parser::UnlinkDelim(std::vector<delim_t>& delims, int32_t index)
 // and its original length mod 3. A failed search records the closer, and
 // later closers of that class never look back past it.
 int32_t
-Parser::EmphasisSlot(char marker, bool can_open, size_t length)
+MarkdownParser::EmphasisSlot(char marker, bool can_open, size_t length)
 {
     int32_t kind = 0;
     if(marker == '*')
@@ -1158,7 +1159,7 @@ Parser::EmphasisSlot(char marker, bool can_open, size_t length)
 }
 
 bool
-Parser::EmphasisMatches(const delim_t& opener, const delim_t& closer)
+MarkdownParser::EmphasisMatches(const delim_t& opener, const delim_t& closer)
 {
     const bool same = opener.can_open && opener.marker == closer.marker;
     const bool both = closer.can_open || opener.can_close;
@@ -1171,8 +1172,8 @@ Parser::EmphasisMatches(const delim_t& opener, const delim_t& closer)
 // Pair this closer, or leave it and report the next one. Two markers
 // left on both sides are bold, or strike for '~'. One is italic.
 int32_t
-Parser::TakeMatch(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
-                  int32_t opener, int32_t closer)
+MarkdownParser::TakeMatch(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                          int32_t opener, int32_t closer)
 {
     piece_t&       open_piece  = pieces[static_cast<size_t>(delims[opener].piece)];
     piece_t&       close_piece = pieces[static_cast<size_t>(delims[closer].piece)];
@@ -1218,7 +1219,7 @@ Parser::TakeMatch(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
 // the same marker. The lower bounds make that linear. Unmatched markers
 // stay text.
 void
-Parser::MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>& delims)
+MarkdownParser::MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>& delims)
 {
     int32_t bottoms[EMPHASIS_OPENERS_BOTTOM];
     for(int32_t& bottom : bottoms)
@@ -1272,8 +1273,8 @@ Parser::MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>& delims
 }
 
 void
-Parser::EmitPieces(std::vector<span_t>& spans, const std::vector<piece_t>& pieces,
-                   uint32_t flags, int32_t link)
+MarkdownParser::EmitPieces(std::vector<span_t>& spans, const std::vector<piece_t>& pieces,
+                           uint32_t flags, int32_t link)
 {
     for(const piece_t& piece : pieces)
     {
@@ -1290,8 +1291,8 @@ Parser::EmitPieces(std::vector<span_t>& spans, const std::vector<piece_t>& piece
 }
 
 void
-Parser::Inline(std::vector<span_t>& spans, std::string_view s, uint32_t flags,
-               int32_t link, int32_t depth)
+MarkdownParser::Inline(std::vector<span_t>& spans, std::string_view s, uint32_t flags,
+                       int32_t link, int32_t depth)
 {
     if(m_state.failed)
     {
@@ -1319,8 +1320,8 @@ Parser::Inline(std::vector<span_t>& spans, std::string_view s, uint32_t flags,
 // own stack and then spliced in, so a marker inside the label cannot
 // close one outside it, while emphasis around the link still styles it.
 bool
-Parser::Collect(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
-                std::string_view s, int32_t link, int32_t depth)
+MarkdownParser::Collect(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                        std::string_view s, int32_t link, int32_t depth)
 {
     size_t plain = 0;
     size_t i     = 0;
@@ -1366,9 +1367,9 @@ Parser::Collect(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
 // A run that is not a construct is still returned whole, so its
 // characters are not tried again one by one.
 size_t
-Parser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
-                  std::string_view s, size_t at, int32_t link, int32_t depth,
-                  size_t& plain)
+MarkdownParser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                          std::string_view s, size_t at, int32_t link, int32_t depth,
+                          size_t& plain)
 {
     const char c      = s[at];
     const char next   = at + 1 < s.size() ? s[at + 1] : '\0';
@@ -1506,7 +1507,7 @@ Parser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
 }
 
 void
-Parser::BuildPlain(document_t& document, std::string_view text)
+MarkdownParser::BuildPlain(document_t& document, std::string_view text)
 {
     assert(text.size() <= MAX_MARKDOWN_BYTES);
     document.text.clear();

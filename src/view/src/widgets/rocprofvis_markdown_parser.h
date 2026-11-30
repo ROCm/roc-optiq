@@ -114,10 +114,10 @@ struct parse_state_t
     size_t                                          tick_size = 0;
 };
 
-class Parser
+class MarkdownParser
 {
 public:
-    explicit Parser(document_t& document);
+    explicit MarkdownParser(document_t& document);
     bool Parse(std::string_view source);
     // The source as one block, with carriage returns removed. Used when the
     // source is too large to parse or the step budget runs out.

@@ -132,11 +132,11 @@ OpenReplyLink(const std::string& url, bool activate)
     return web;
 }
 
-markdown_style_t
+MarkdownStyle
 MessageStyle(Colors text_color)
 {
     SettingsManager& settings = SettingsManager::GetInstance();
-    markdown_style_t style;
+    MarkdownStyle    style;
     style.code_font         = settings.GetFontManager().GetFont(FontType::kCode);
     style.text_color        = settings.GetColor(text_color);
     style.link_color        = settings.GetColor(Colors::kAccent);

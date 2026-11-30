@@ -38,7 +38,7 @@ constexpr uint32_t MARKDOWN_HEADING_LEVELS   = 6;
 
 // Fonts left null use the font that is current when the view is drawn. Bold
 // and italic are then thickened and slanted. Colors left at 0 follow ImGui.
-struct markdown_style_t
+struct MarkdownStyle
 {
     ImFont* font        = nullptr;
     ImFont* bold_font   = nullptr;
@@ -87,7 +87,7 @@ public:
     // Draws at the cursor across the available width as one ImGui item, so
     // BeginPopupContextItem() works on the next line. Returns true on the
     // frame Ctrl+C copied the selection.
-    bool Render(const markdown_style_t& style = markdown_style_t());
+    bool Render(const MarkdownStyle& style = MarkdownStyle());
 
     bool        HasSelection() const;
     std::string GetSelectedText() const;
@@ -116,8 +116,8 @@ private:
 // on the current ID stack and is dropped once it stops being drawn.
 bool
 render_markdown(const char* id, std::string_view text,
-                uint32_t                flags = MARKDOWN_SELECTABLE,
-                const markdown_style_t& style = markdown_style_t());
+                uint32_t             flags = MARKDOWN_SELECTABLE,
+                const MarkdownStyle& style = MarkdownStyle());
 
 }  // namespace View
 }  // namespace RocProfVis

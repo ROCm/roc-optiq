@@ -56,8 +56,8 @@ constexpr int32_t CLICKS_PER_LINE = 3;
 constexpr float   HALF            = 0.5f;
 constexpr float   TWICE           = 2.0f;
 
-static_assert(sizeof(markdown_style_t::heading_scale) /
-                      sizeof(markdown_style_t::heading_scale[0]) ==
+static_assert(sizeof(MarkdownStyle::heading_scale) /
+                      sizeof(MarkdownStyle::heading_scale[0]) ==
                   MARKDOWN_MAX_HEADING_LEVEL,
               "one scale per heading level");
 
@@ -160,7 +160,7 @@ same_fonts(const fonts_t& a, const fonts_t& b)
 }
 
 fonts_t
-resolve_fonts(const markdown_style_t& style)
+resolve_fonts(const MarkdownStyle& style)
 {
     fonts_t fonts;
     fonts.regular = style.font != nullptr ? style.font : ImGui::GetFont();
@@ -680,7 +680,7 @@ pick_color(ImU32 color, ImU32 fallback)
 }
 
 palette_t
-resolve_palette(const markdown_style_t& style)
+resolve_palette(const MarkdownStyle& style)
 {
     palette_t palette;
     palette.text    = pick_color(style.text_color, ImGui::GetColorU32(ImGuiCol_Text));
@@ -724,7 +724,7 @@ paint_color(const palette_t& palette, Paint paint)
 
 // True when the callback will open this link. Asking does not open it.
 bool
-link_opens(const markdown_style_t& style, const MarkdownDocument& document, int32_t link)
+link_opens(const MarkdownStyle& style, const MarkdownDocument& document, int32_t link)
 {
     if(link < 0 || !style.open_link)
     {
@@ -904,7 +904,7 @@ struct MarkdownView::Impl
         caret  = static_cast<uint32_t>(after == std::string::npos ? text.size() : after);
     }
 
-    bool Interact(const ImRect& bb, ImGuiID item, const markdown_style_t& style,
+    bool Interact(const ImRect& bb, ImGuiID item, const MarkdownStyle& style,
                   bool selectable)
     {
         bool hovered = false;
@@ -997,7 +997,7 @@ struct MarkdownView::Impl
     }
 
     void Draw(ImDrawList* draw, const ImVec2& origin, const palette_t& palette,
-              const markdown_style_t& style) const
+              const MarkdownStyle& style) const
     {
         const char* text = document.text.data();
         for(const shape_t& shape : layout.shapes)
@@ -1155,7 +1155,7 @@ MarkdownView::SetText(std::string_view text, uint32_t flags)
 }
 
 bool
-MarkdownView::Render(const markdown_style_t& style)
+MarkdownView::Render(const MarkdownStyle& style)
 {
     Impl&        state  = *m_impl;
     ImGuiWindow* window = ImGui::GetCurrentWindow();
@@ -1240,7 +1240,7 @@ MarkdownView::Copy() const
 
 bool
 render_markdown(const char* id, std::string_view text, uint32_t flags,
-                const markdown_style_t& style)
+                const MarkdownStyle& style)
 {
     std::unordered_map<ImGuiID, cached_view_t>& cache = view_cache();
     const int                                   frame = ImGui::GetFrameCount();

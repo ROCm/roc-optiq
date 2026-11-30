@@ -52,8 +52,8 @@ public:
     // Offers a script the assistant wrote. Nothing runs until the user presses
     // Run. Selecting the tab is the caller's job, through OptiqActions, so that
     // every UI change the assistant makes goes through one place.
-    // Returns false, changing nothing, when HasUnsavedDraft: an offer replaces
-    // the source.
+    // Returns false, changing nothing, when HasUnsavedDraft, since an offer
+    // replaces the source, or while a run, cancelled or not, has yet to finish.
     bool ProposeScript(const std::string& source);
 
     // True when the source was typed into since it was last offered, loaded or

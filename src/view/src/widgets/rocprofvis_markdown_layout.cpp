@@ -119,12 +119,6 @@ MarkdownLayout::IsBackground(Paint paint)
 // Fills a layout from a document, one block at a time, top to bottom.
 class MarkdownLayout::Builder
 {
-    using Role      = MarkdownLayout::Role;
-    using ShapeKind = MarkdownLayout::ShapeKind;
-    using Paint     = MarkdownLayout::Paint;
-    using Fragment  = MarkdownLayout::Fragment;
-    using Shape     = MarkdownLayout::Shape;
-
 public:
     Builder(const MarkdownDocument& document, const MarkdownFonts& fonts, float width,
             MarkdownLayout& layout)

@@ -58,7 +58,7 @@ constexpr float   TWICE           = 2.0f;
 
 static_assert(sizeof(markdown_style_t::heading_scale) /
                       sizeof(markdown_style_t::heading_scale[0]) ==
-                  MAX_HEADING_LEVEL,
+                  MARKDOWN_MAX_HEADING_LEVEL,
               "one scale per heading level");
 
 constexpr unsigned char FIRST_NON_ASCII = 0x80;
@@ -115,7 +115,7 @@ struct fragment_t
     float    ascent = 0.0f;
     float    size   = 0.0f;
     ImFont*  font   = nullptr;
-    uint32_t begin  = 0;  // the range of document_t::text drawn
+    uint32_t begin  = 0;  // the range of MarkdownDocument::text drawn
     uint32_t end    = 0;
     uint32_t flags  = 0;
     int32_t  link   = -1;
@@ -139,12 +139,12 @@ struct layout_t
 
 struct fonts_t
 {
-    ImFont* regular                          = nullptr;
-    ImFont* bold                             = nullptr;
-    ImFont* italic                           = nullptr;
-    ImFont* code                             = nullptr;
-    float   size                             = 0.0f;
-    float   heading_scale[MAX_HEADING_LEVEL] = {};
+    ImFont* regular                                   = nullptr;
+    ImFont* bold                                      = nullptr;
+    ImFont* italic                                    = nullptr;
+    ImFont* code                                      = nullptr;
+    float   size                                      = 0.0f;
+    float   heading_scale[MARKDOWN_MAX_HEADING_LEVEL] = {};
 };
 
 bool
@@ -152,7 +152,7 @@ same_fonts(const fonts_t& a, const fonts_t& b)
 {
     bool same = a.regular == b.regular && a.bold == b.bold && a.italic == b.italic &&
                 a.code == b.code && a.size == b.size;
-    for(size_t level = 0; level < MAX_HEADING_LEVEL; ++level)
+    for(size_t level = 0; level < MARKDOWN_MAX_HEADING_LEVEL; ++level)
     {
         same = same && a.heading_scale[level] == b.heading_scale[level];
     }
@@ -168,7 +168,7 @@ resolve_fonts(const markdown_style_t& style)
     fonts.italic  = style.italic_font;
     fonts.code    = style.code_font != nullptr ? style.code_font : fonts.regular;
     fonts.size    = style.font_size > 0.0f ? style.font_size : ImGui::GetFontSize();
-    for(size_t level = 0; level < MAX_HEADING_LEVEL; ++level)
+    for(size_t level = 0; level < MARKDOWN_MAX_HEADING_LEVEL; ++level)
     {
         fonts.heading_scale[level] = style.heading_scale[level];
     }
@@ -178,7 +178,7 @@ resolve_fonts(const markdown_style_t& style)
 class Layouter
 {
 public:
-    Layouter(const document_t& document, const fonts_t& fonts, float width,
+    Layouter(const MarkdownDocument& document, const fonts_t& fonts, float width,
              layout_t& layout)
     : m_doc(document)
     , m_fonts(fonts)
@@ -188,9 +188,9 @@ public:
 
     void Run()
     {
-        float          y        = 0.0f;
-        const block_t* previous = nullptr;
-        for(const block_t& block : m_doc.blocks)
+        float                y        = 0.0f;
+        const MarkdownBlock* previous = nullptr;
+        for(const MarkdownBlock& block : m_doc.blocks)
         {
             const float gap = previous != nullptr ? Em(Gap(block)) : 0.0f;
             y += gap;
@@ -199,7 +199,7 @@ public:
             const float  top = y;
             const size_t first = m_layout.fragments.size();
             y                  = Body(block, x0, x1, y);
-            if(block.marker != Marker::kNone)
+            if(block.marker != MarkdownMarker::kNone)
             {
                 AddMarker(block, x0, top, first);
             }
@@ -240,10 +240,10 @@ private:
 
     float Em(float value) const { return value * m_fonts.size; }
 
-    static float Gap(const block_t& block)
+    static float Gap(const MarkdownBlock& block)
     {
         float gap = BLOCK_GAP;
-        if(block.kind == BlockKind::kHeading)
+        if(block.kind == MarkdownBlockKind::kHeading)
         {
             gap = HEADING_GAP;
         }
@@ -254,36 +254,36 @@ private:
         return gap;
     }
 
-    static Role TextRole(const block_t& block)
+    static Role TextRole(const MarkdownBlock& block)
     {
         return block.quote > 0 ? Role::kQuote : Role::kText;
     }
 
-    float Body(const block_t& block, float x0, float x1, float y)
+    float Body(const MarkdownBlock& block, float x0, float x1, float y)
     {
         float bottom = y;
-        if(block.kind == BlockKind::kParagraph)
+        if(block.kind == MarkdownBlockKind::kParagraph)
         {
             bottom = Inline(block.spans, x0, x1, y, m_fonts.size, TextRole(block), 0,
-                            Alignment::kLeft);
+                            MarkdownAlignment::kLeft);
         }
-        else if(block.kind == BlockKind::kHeading)
+        else if(block.kind == MarkdownBlockKind::kHeading)
         {
-            assert(block.level >= 1 && block.level <= MAX_HEADING_LEVEL);
+            assert(block.level >= 1 && block.level <= MARKDOWN_MAX_HEADING_LEVEL);
             const float size = m_fonts.size * m_fonts.heading_scale[block.level - 1];
-            bottom           = Inline(block.spans, x0, x1, y, size, Role::kHeading, kBold,
-                                      Alignment::kLeft);
+            bottom = Inline(block.spans, x0, x1, y, size, Role::kHeading, kMarkdownBold,
+                            MarkdownAlignment::kLeft);
         }
-        else if(block.kind == BlockKind::kCode)
+        else if(block.kind == MarkdownBlockKind::kCode)
         {
             const float pad = Em(CODE_PADDING);
             bottom = Inline(block.spans, x0 + pad, x1 - pad, y + pad, m_fonts.size,
-                            Role::kCodeBlock, 0, Alignment::kLeft) +
+                            Role::kCodeBlock, 0, MarkdownAlignment::kLeft) +
                      pad;
             AddShape(ShapeKind::kRect, Paint::kCodeBackground, ImVec2(x0, y),
                      ImVec2(x1, bottom));
         }
-        else if(block.kind == BlockKind::kRule)
+        else if(block.kind == MarkdownBlockKind::kRule)
         {
             const float middle = y + Em(RULE_HEIGHT) * HALF;
             AddShape(ShapeKind::kRect, Paint::kLine, ImVec2(x0, middle),
@@ -299,11 +299,11 @@ private:
 
     ink_t InkFor(uint32_t flags, int32_t link, Role role, float size) const
     {
-        const bool bold   = (flags & kBold) != 0;
-        const bool italic = (flags & kItalic) != 0;
+        const bool bold   = (flags & kMarkdownBold) != 0;
+        const bool italic = (flags & kMarkdownItalic) != 0;
         ink_t      ink;
         ink.font = m_fonts.regular;
-        if((flags & kCode) != 0)
+        if((flags & kMarkdownCode) != 0)
         {
             ink.font = m_fonts.code;
         }
@@ -318,11 +318,11 @@ private:
         ink.flags = flags;
         if(bold && ink.font != m_fonts.bold)
         {
-            ink.flags |= kFauxBold;
+            ink.flags |= kMarkdownFauxBold;
         }
         if(italic && ink.font != m_fonts.italic)
         {
-            ink.flags |= kFauxItalic;
+            ink.flags |= kMarkdownFauxItalic;
         }
         ink.link   = link;
         ink.role   = role;
@@ -337,8 +337,8 @@ private:
     }
 
     // Lays spans out from (x0, y), wrapping at x1, and returns the bottom.
-    float Inline(const std::vector<span_t>& spans, float x0, float x1, float y,
-                 float size, Role role, uint32_t extra, Alignment align)
+    float Inline(const std::vector<MarkdownSpan>& spans, float x0, float x1, float y,
+                 float size, Role role, uint32_t extra, MarkdownAlignment align)
     {
         m_x0             = x0;
         m_x1             = x1;
@@ -351,7 +351,7 @@ private:
         m_soft           = false;
         m_pending        = pending_t();
         const char* text = m_doc.text.data();
-        for(const span_t& span : spans)
+        for(const MarkdownSpan& span : spans)
         {
             const ink_t ink = InkFor(span.flags | extra, span.link, role, size);
             uint32_t    at  = span.begin;
@@ -485,10 +485,10 @@ private:
             height = std::max(height, m_layout.fragments[i].size);
         }
         float shift = 0.0f;
-        if(m_align != Alignment::kLeft)
+        if(m_align != MarkdownAlignment::kLeft)
         {
             const float room = std::max(m_x1 - m_x, 0.0f);
-            shift            = m_align == Alignment::kCenter ? room * HALF : room;
+            shift            = m_align == MarkdownAlignment::kCenter ? room * HALF : room;
         }
         for(size_t i = m_line_first; i < m_layout.fragments.size(); ++i)
         {
@@ -515,7 +515,7 @@ private:
     }
 
     // The marker hangs in the indent, centered on the item's first line.
-    void AddMarker(const block_t& block, float x0, float top, size_t first)
+    void AddMarker(const MarkdownBlock& block, float x0, float top, size_t first)
     {
         const bool  has_lead = first < m_layout.fragments.size();
         const float line_top = has_lead ? m_layout.fragments[first].top : top;
@@ -524,14 +524,14 @@ private:
         const float middle = (line_top + line_bottom) * HALF;
         const float right  = x0 - Em(MARKER_GAP);
         const Paint paint  = block.quote > 0 ? Paint::kQuote : Paint::kText;
-        if(block.marker == Marker::kBullet)
+        if(block.marker == MarkdownMarker::kBullet)
         {
             const float radius = Em(BULLET_RADIUS);
             AddShape(block.list % 2 == 1 ? ShapeKind::kDisc : ShapeKind::kCircle, paint,
                      ImVec2(right - TWICE * radius, middle - radius),
                      ImVec2(right, middle + radius));
         }
-        else if(block.marker == Marker::kNumber)
+        else if(block.marker == MarkdownMarker::kNumber)
         {
             m_size              = m_fonts.size;
             const ink_t    ink  = InkFor(0, -1, TextRole(block), m_fonts.size);
@@ -555,19 +555,19 @@ private:
         else
         {
             const float box = Em(TASK_BOX_SIZE);
-            AddShape(block.marker == Marker::kTask ? ShapeKind::kBox
-                                                   : ShapeKind::kCheckedBox,
+            AddShape(block.marker == MarkdownMarker::kTask ? ShapeKind::kBox
+                                                           : ShapeKind::kCheckedBox,
                      paint, ImVec2(right - box, middle - box * HALF),
                      ImVec2(right, middle + box * HALF));
         }
     }
 
     // A cell's width on one line.
-    float Natural(const std::vector<span_t>& spans, uint32_t extra)
+    float Natural(const std::vector<MarkdownSpan>& spans, uint32_t extra)
     {
         float width = 0.0f;
         m_size      = m_fonts.size;
-        for(const span_t& span : spans)
+        for(const MarkdownSpan& span : spans)
         {
             width += Measure(InkFor(span.flags | extra, span.link, Role::kText, m_size),
                              span.begin, span.end);
@@ -575,7 +575,7 @@ private:
         return width;
     }
 
-    float Table(const block_t& table, float x0, float x1, float y)
+    float Table(const MarkdownBlock& table, float x0, float x1, float y)
     {
         const size_t       columns = table.align.size();
         const float        pad     = Em(CELL_PADDING);
@@ -586,7 +586,7 @@ private:
             for(size_t row = 0; row < table.rows.size(); ++row)
             {
                 const float natural =
-                    Natural(table.rows[row][column].spans, row == 0 ? kBold : 0) +
+                    Natural(table.rows[row][column].spans, row == 0 ? kMarkdownBold : 0) +
                     TWICE * pad;
                 widths[column] = std::max(widths[column], natural);
             }
@@ -611,10 +611,10 @@ private:
             assert(table.rows[row].size() == columns);
             for(size_t column = 0; column < columns; ++column)
             {
-                const float cell_bottom =
-                    Inline(table.rows[row][column].spans, x + pad,
-                           x + widths[column] - pad, y + pad, m_fonts.size,
-                           TextRole(table), row == 0 ? kBold : 0, table.align[column]);
+                const float cell_bottom = Inline(
+                    table.rows[row][column].spans, x + pad, x + widths[column] - pad,
+                    y + pad, m_fonts.size, TextRole(table), row == 0 ? kMarkdownBold : 0,
+                    table.align[column]);
                 bottom = std::max(bottom, cell_bottom + pad);
                 x += widths[column];
             }
@@ -640,22 +640,22 @@ private:
         return y;
     }
 
-    const document_t& m_doc;
-    const fonts_t&    m_fonts;
-    const float       m_width;
-    layout_t&         m_layout;
+    const MarkdownDocument& m_doc;
+    const fonts_t&          m_fonts;
+    const float             m_width;
+    layout_t&               m_layout;
 
     // The line being built.
-    float     m_x0         = 0.0f;
-    float     m_x1         = 0.0f;
-    float     m_x          = 0.0f;
-    float     m_y          = 0.0f;
-    float     m_size       = 0.0f;
-    Alignment m_align      = Alignment::kLeft;
-    size_t    m_line_first = 0;
-    bool      m_line_empty = true;
-    bool      m_soft       = false;  // the line began where the one above wrapped
-    pending_t m_pending;
+    float             m_x0         = 0.0f;
+    float             m_x1         = 0.0f;
+    float             m_x          = 0.0f;
+    float             m_y          = 0.0f;
+    float             m_size       = 0.0f;
+    MarkdownAlignment m_align      = MarkdownAlignment::kLeft;
+    size_t            m_line_first = 0;
+    bool              m_line_empty = true;
+    bool              m_soft       = false;  // the line began where the one above wrapped
+    pending_t         m_pending;
 };
 
 // ----------------------------------------------------------------- drawing
@@ -724,7 +724,7 @@ paint_color(const palette_t& palette, Paint paint)
 
 // True when the callback will open this link. Asking does not open it.
 bool
-link_opens(const markdown_style_t& style, const document_t& document, int32_t link)
+link_opens(const markdown_style_t& style, const MarkdownDocument& document, int32_t link)
 {
     if(link < 0 || !style.open_link)
     {
@@ -741,7 +741,7 @@ fragment_color(const palette_t& palette, const fragment_t& fragment, bool linked
     {
         color = palette.link;
     }
-    else if((fragment.flags & kCode) != 0)
+    else if((fragment.flags & kMarkdownCode) != 0)
     {
         color = palette.code;
     }
@@ -787,14 +787,14 @@ uint64_t MarkdownView::s_view_count        = 0;
 
 struct MarkdownView::Impl
 {
-    std::string source;
-    uint32_t    flags  = MARKDOWN_SELECTABLE;
-    bool        parsed = false;
-    document_t  document;
-    layout_t    layout;
-    fonts_t     layout_fonts;
-    float       layout_width = -1.0f;
-    bool        laid_out     = false;
+    std::string      source;
+    uint32_t         flags  = MARKDOWN_SELECTABLE;
+    bool             parsed = false;
+    MarkdownDocument document;
+    layout_t         layout;
+    fonts_t          layout_fonts;
+    float            layout_width = -1.0f;
+    bool             laid_out     = false;
     // The selection, as offsets into document.text; empty when they match.
     uint32_t anchor       = 0;
     uint32_t caret        = 0;
@@ -1011,7 +1011,7 @@ struct MarkdownView::Impl
         }
         for(const fragment_t& fragment : layout.fragments)
         {
-            if((fragment.flags & kCode) != 0 && fragment.role != Role::kCodeBlock)
+            if((fragment.flags & kMarkdownCode) != 0 && fragment.role != Role::kCodeBlock)
             {
                 const float pad = fragment.size * INLINE_CODE_PADDING;
                 draw->AddRectFilled(offset_pos(origin, fragment.x - pad, fragment.top),
@@ -1053,13 +1053,13 @@ struct MarkdownView::Impl
             const char*  end      = text + fragment.end;
             const int    first    = draw->VtxBuffer.Size;
             draw->AddText(fragment.font, fragment.size, position, color, begin, end);
-            if((fragment.flags & kFauxBold) != 0)
+            if((fragment.flags & kMarkdownFauxBold) != 0)
             {
                 draw->AddText(fragment.font, fragment.size,
                               ImVec2(position.x + FAUX_BOLD_OFFSET, position.y), color,
                               begin, end);
             }
-            if((fragment.flags & kFauxItalic) != 0)
+            if((fragment.flags & kMarkdownFauxItalic) != 0)
             {
                 const float baseline = position.y + fragment.ascent;
                 for(int vertex = first; vertex < draw->VtxBuffer.Size; ++vertex)
@@ -1068,7 +1068,7 @@ struct MarkdownView::Impl
                     point.x += (baseline - point.y) * ITALIC_SHEAR;
                 }
             }
-            if((fragment.flags & kStrike) != 0)
+            if((fragment.flags & kMarkdownStrike) != 0)
             {
                 const float y = position.y + fragment.ascent * STRIKE_POSITION;
                 draw->AddLine(ImVec2(position.x, y),
@@ -1136,14 +1136,14 @@ MarkdownView::SetText(std::string_view text, uint32_t flags)
     {
         state.source.assign(text.data(), text.size());
         state.flags    = flags;
-        state.document = document_t();
+        state.document = MarkdownDocument();
         if((flags & MARKDOWN_PLAIN) != 0)
         {
             MarkdownParser::BuildPlain(state.document, text);
         }
         else if(!MarkdownParser(state.document).Parse(text))
         {
-            state.document = document_t();
+            state.document = MarkdownDocument();
             MarkdownParser::BuildPlain(state.document, text);
         }
         state.parsed   = true;

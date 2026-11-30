@@ -21,19 +21,19 @@ std::string
 mark_tag(uint32_t flags, int32_t link)
 {
     std::string tag;
-    if((flags & kBold) != 0)
+    if((flags & kMarkdownBold) != 0)
     {
         tag += 'b';
     }
-    if((flags & kItalic) != 0)
+    if((flags & kMarkdownItalic) != 0)
     {
         tag += 'i';
     }
-    if((flags & kStrike) != 0)
+    if((flags & kMarkdownStrike) != 0)
     {
         tag += 's';
     }
-    if((flags & kCode) != 0)
+    if((flags & kMarkdownCode) != 0)
     {
         tag += 'c';
     }
@@ -48,36 +48,37 @@ mark_tag(uint32_t flags, int32_t link)
 std::string
 markdown_marked_text(std::string_view text)
 {
-    document_t document;
+    MarkdownDocument document;
     if(!MarkdownParser(document).Parse(text))
     {
-        document = document_t();
+        document = MarkdownDocument();
         MarkdownParser::BuildPlain(document, text);
     }
 
-    std::vector<span_t> spans;
-    for(const block_t& block : document.blocks)
+    std::vector<MarkdownSpan> spans;
+    for(const MarkdownBlock& block : document.blocks)
     {
         if(block.marker_span.end > block.marker_span.begin)
         {
             spans.push_back(block.marker_span);
         }
         spans.insert(spans.end(), block.spans.begin(), block.spans.end());
-        for(const std::vector<cell_t>& row : block.rows)
+        for(const std::vector<MarkdownCell>& row : block.rows)
         {
-            for(const cell_t& cell : row)
+            for(const MarkdownCell& cell : row)
             {
                 spans.insert(spans.end(), cell.spans.begin(), cell.spans.end());
             }
         }
     }
-    std::sort(spans.begin(), spans.end(), [](const span_t& left, const span_t& right) {
-        return left.begin < right.begin;
-    });
+    std::sort(spans.begin(), spans.end(),
+              [](const MarkdownSpan& left, const MarkdownSpan& right) {
+                  return left.begin < right.begin;
+              });
 
     std::string out;
     uint32_t    cursor = 0;
-    for(const span_t& span : spans)
+    for(const MarkdownSpan& span : spans)
     {
         if(span.end <= cursor || span.begin >= document.text.size())
         {

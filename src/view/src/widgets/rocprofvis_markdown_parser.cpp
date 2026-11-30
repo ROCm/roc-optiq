@@ -277,7 +277,7 @@ split_row(std::string_view row, std::vector<std::string_view>& cells)
 
 // A table's delimiter row, such as |---|:-:|--:|, and its alignments.
 bool
-delimiter_row(std::string_view row, std::vector<Alignment>& align,
+delimiter_row(std::string_view row, std::vector<MarkdownAlignment>& align,
               std::vector<std::string_view>& cells)
 {
     align.clear();
@@ -292,15 +292,15 @@ delimiter_row(std::string_view row, std::vector<Alignment>& align,
         valid = valid && !dashes.empty() && dashes.find_first_not_of('-') == NPOS;
         if(left && right)
         {
-            align.push_back(Alignment::kCenter);
+            align.push_back(MarkdownAlignment::kCenter);
         }
         else if(right)
         {
-            align.push_back(Alignment::kRight);
+            align.push_back(MarkdownAlignment::kRight);
         }
         else
         {
-            align.push_back(Alignment::kLeft);
+            align.push_back(MarkdownAlignment::kLeft);
         }
     }
     return valid;
@@ -337,7 +337,7 @@ flank(std::string_view text, size_t at, size_t length)
 }
 
 bool
-charge(parse_state_t& state)
+charge(MarkdownParserState& state)
 {
     ++state.steps;
     if(state.steps > state.limit)
@@ -349,7 +349,7 @@ charge(parse_state_t& state)
 }
 
 void
-index_ticks(parse_state_t& state, std::string_view text)
+index_ticks(MarkdownParserState& state, std::string_view text)
 {
     if(state.tick_data == text.data() && state.tick_size == text.size())
     {
@@ -384,7 +384,7 @@ index_ticks(parse_state_t& state, std::string_view text)
 // The search starts after an opening run, so a longer run is not matched by
 // a suffix of itself.
 size_t
-find_ticks(parse_state_t& state, std::string_view text, size_t from, size_t ticks)
+find_ticks(MarkdownParserState& state, std::string_view text, size_t from, size_t ticks)
 {
     if(state.failed)
     {
@@ -405,7 +405,7 @@ find_ticks(parse_state_t& state, std::string_view text, size_t from, size_t tick
 // Past the code span starting at `at`, or past its backticks if it never
 // closes.
 size_t
-skip_code_span(parse_state_t& state, std::string_view text, size_t at)
+skip_code_span(MarkdownParserState& state, std::string_view text, size_t at)
 {
     const size_t ticks = run_length(text, at);
     const size_t close = find_ticks(state, text, at + ticks, ticks);
@@ -414,7 +414,7 @@ skip_code_span(parse_state_t& state, std::string_view text, size_t at)
 
 // The ']' closing the '[' at `open`, past nested brackets, escapes, and code.
 size_t
-find_bracket(parse_state_t& state, std::string_view text, size_t open)
+find_bracket(MarkdownParserState& state, std::string_view text, size_t open)
 {
     int32_t level = 0;
     size_t  at    = open;
@@ -598,7 +598,7 @@ constexpr entity_t ENTITIES[] = {
 
 }  // namespace
 
-MarkdownParser::MarkdownParser(document_t& document)
+MarkdownParser::MarkdownParser(MarkdownDocument& document)
 : m_doc(document)
 {}
 
@@ -693,7 +693,7 @@ MarkdownParser::Line(std::string_view line)
     if(!m_open && m_lists.empty() && indent.columns >= INDENTED_CODE_COLUMNS)
     {
         Flush();
-        Open(BlockKind::kCode);
+        Open(MarkdownBlockKind::kCode);
         m_indented   = true;
         m_code_lines = 0;
         ContinueIndented(line);
@@ -705,9 +705,9 @@ MarkdownParser::Line(std::string_view line)
         m_lists.empty() || indent.columns >= m_lists.back().content_indent;
     if(m_open && in_item && setext_level(content) > 0)
     {
-        block_t& heading = Open(BlockKind::kHeading);
-        heading.level    = static_cast<uint8_t>(setext_level(content));
-        assert(heading.level >= 1 && heading.level <= MAX_HEADING_LEVEL);
+        MarkdownBlock& heading = Open(MarkdownBlockKind::kHeading);
+        heading.level          = static_cast<uint8_t>(setext_level(content));
+        assert(heading.level >= 1 && heading.level <= MARKDOWN_MAX_HEADING_LEVEL);
         Inline(heading.spans, m_paragraph, 0, -1, 0);
         m_paragraph.clear();
         m_open  = false;
@@ -743,12 +743,12 @@ MarkdownParser::ContinueIndented(std::string_view line)
     {
         return false;
     }
-    block_t& code = m_doc.blocks.back();
+    MarkdownBlock& code = m_doc.blocks.back();
     if(trim(rest).empty())
     {
         if(m_code_lines > 0)
         {
-            Append(code.spans, "\n", kCode, -1);
+            Append(code.spans, "\n", kMarkdownCode, -1);
         }
         ++m_code_lines;
         return true;
@@ -760,9 +760,9 @@ MarkdownParser::ContinueIndented(std::string_view line)
     }
     if(m_code_lines > 0)
     {
-        Append(code.spans, "\n", kCode, -1);
+        Append(code.spans, "\n", kMarkdownCode, -1);
     }
-    Append(code.spans, strip_columns(rest, INDENTED_CODE_COLUMNS), kCode, -1);
+    Append(code.spans, strip_columns(rest, INDENTED_CODE_COLUMNS), kMarkdownCode, -1);
     ++m_code_lines;
     return true;
 }
@@ -786,12 +786,12 @@ MarkdownParser::CodeLine(std::string_view line)
     }
     else if(!done)
     {
-        block_t& code = m_doc.blocks.back();
+        MarkdownBlock& code = m_doc.blocks.back();
         if(m_code_lines > 0)
         {
-            Append(code.spans, "\n", kCode, -1);
+            Append(code.spans, "\n", kMarkdownCode, -1);
         }
-        Append(code.spans, rest, kCode, -1);
+        Append(code.spans, rest, kMarkdownCode, -1);
         ++m_code_lines;
     }
     if(done)
@@ -844,7 +844,7 @@ MarkdownParser::ListItem(std::string_view& content, int32_t indent,
     }
     content        = content.substr(std::min(marker + spaces.bytes, content.size()));
     content_indent = level.content_indent;
-    m_marker       = ordered ? Marker::kNumber : Marker::kBullet;
+    m_marker       = ordered ? MarkdownMarker::kNumber : MarkdownMarker::kBullet;
     m_number       = level.number;
 
     const bool task =
@@ -853,7 +853,7 @@ MarkdownParser::ListItem(std::string_view& content, int32_t indent,
         (content.size() == TASK_MARKER_LENGTH || is_blank(content[TASK_MARKER_LENGTH]));
     if(task)
     {
-        m_marker = content[1] == ' ' ? Marker::kTask : Marker::kTaskDone;
+        m_marker = content[1] == ' ' ? MarkdownMarker::kTask : MarkdownMarker::kTaskDone;
         content  = trim(content.substr(TASK_MARKER_LENGTH));
     }
     return true;
@@ -867,7 +867,7 @@ MarkdownParser::StartsBlock(std::string_view content) const
     int32_t      number  = 0;
     const size_t hashes =
         !content.empty() && content[0] == '#' ? run_length(content, 0) : 0;
-    const bool heading = hashes > 0 && hashes <= MAX_HEADING_LEVEL &&
+    const bool heading = hashes > 0 && hashes <= MARKDOWN_MAX_HEADING_LEVEL &&
                          (hashes == content.size() || is_blank(content[hashes]));
     const bool fence = !content.empty() && (content[0] == '`' || content[0] == '~') &&
                        run_length(content, 0) >= MIN_FENCE_LENGTH;
@@ -901,7 +901,7 @@ MarkdownParser::Content(std::string_view content, int32_t indent)
     if(fence >= MIN_FENCE_LENGTH && (first == '~' || content.find('`', fence) == NPOS))
     {
         Flush();
-        Open(BlockKind::kCode);
+        Open(MarkdownBlockKind::kCode);
         m_fence        = first;
         m_fence_length = fence;
         m_fence_indent = indent;
@@ -911,25 +911,25 @@ MarkdownParser::Content(std::string_view content, int32_t indent)
     else if(is_rule(content))
     {
         Flush();
-        Open(BlockKind::kRule);
+        Open(MarkdownBlockKind::kRule);
     }
-    else if(hashes > 0 && hashes <= MAX_HEADING_LEVEL &&
+    else if(hashes > 0 && hashes <= MARKDOWN_MAX_HEADING_LEVEL &&
             (hashes == content.size() || is_blank(content[hashes])))
     {
         Flush();
-        block_t& heading = Open(BlockKind::kHeading);
-        heading.level    = static_cast<uint8_t>(hashes);
-        assert(heading.level >= 1 && heading.level <= MAX_HEADING_LEVEL);
+        MarkdownBlock& heading = Open(MarkdownBlockKind::kHeading);
+        heading.level          = static_cast<uint8_t>(hashes);
+        assert(heading.level >= 1 && heading.level <= MARKDOWN_MAX_HEADING_LEVEL);
         Inline(heading.spans, heading_text(content.substr(hashes)), 0, -1, 0);
     }
     else if(TableStarts(content))
     {
         const std::string header = m_paragraph;
         m_paragraph.clear();
-        m_open         = false;
-        block_t& table = Open(BlockKind::kTable);
-        table.align    = m_align_scratch;
-        m_table        = static_cast<int32_t>(m_doc.blocks.size() - 1);
+        m_open               = false;
+        MarkdownBlock& table = Open(MarkdownBlockKind::kTable);
+        table.align          = m_align_scratch;
+        m_table              = static_cast<int32_t>(m_doc.blocks.size() - 1);
         AddRow(table, header);
     }
     else if(m_open)
@@ -956,15 +956,15 @@ MarkdownParser::Flush()
 {
     if(m_open)
     {
-        block_t& block = Open(BlockKind::kParagraph);
+        MarkdownBlock& block = Open(MarkdownBlockKind::kParagraph);
         Inline(block.spans, m_paragraph, 0, -1, 0);
         m_paragraph.clear();
         m_open = false;
     }
 }
 
-block_t&
-MarkdownParser::Open(BlockKind kind)
+MarkdownBlock&
+MarkdownParser::Open(MarkdownBlockKind kind)
 {
     const bool blank        = m_open ? m_paragraph_blank : m_blank;
     const bool follows_item = !m_doc.blocks.empty() && m_doc.blocks.back().list > 0;
@@ -972,37 +972,37 @@ MarkdownParser::Open(BlockKind kind)
     {
         m_doc.text += '\n';
     }
-    block_t& block = m_doc.blocks.emplace_back();
-    block.kind     = kind;
-    block.quote    = m_quote;
-    block.list     = static_cast<uint8_t>(m_lists.size());
-    block.tight    = !blank && follows_item && block.list > 0;
-    block.marker   = m_marker;
-    if(m_marker != Marker::kNone)
+    MarkdownBlock& block = m_doc.blocks.emplace_back();
+    block.kind           = kind;
+    block.quote          = m_quote;
+    block.list           = static_cast<uint8_t>(m_lists.size());
+    block.tight          = !blank && follows_item && block.list > 0;
+    block.marker         = m_marker;
+    if(m_marker != MarkdownMarker::kNone)
     {
         std::string marker = BULLET_TEXT;
-        if(m_marker == Marker::kNumber)
+        if(m_marker == MarkdownMarker::kNumber)
         {
             marker = std::to_string(m_number) + ". ";
         }
-        else if(m_marker == Marker::kTask)
+        else if(m_marker == MarkdownMarker::kTask)
         {
             marker = "[ ] ";
         }
-        else if(m_marker == Marker::kTaskDone)
+        else if(m_marker == MarkdownMarker::kTaskDone)
         {
             marker = "[x] ";
         }
         block.marker_span.begin = static_cast<uint32_t>(m_doc.text.size());
         m_doc.text += marker;
         block.marker_span.end = static_cast<uint32_t>(m_doc.text.size());
-        m_marker              = Marker::kNone;
+        m_marker              = MarkdownMarker::kNone;
     }
     return block;
 }
 
 void
-MarkdownParser::AddRow(block_t& table, std::string_view row)
+MarkdownParser::AddRow(MarkdownBlock& table, std::string_view row)
 {
     split_row(row, m_cells);
     m_cells.resize(table.align.size());
@@ -1011,7 +1011,7 @@ MarkdownParser::AddRow(block_t& table, std::string_view row)
     {
         m_doc.text += '\n';
     }
-    std::vector<cell_t>& out = table.rows.emplace_back();
+    std::vector<MarkdownCell>& out = table.rows.emplace_back();
     out.resize(m_cells.size());
     for(size_t column = 0; column < m_cells.size(); ++column)
     {
@@ -1024,8 +1024,8 @@ MarkdownParser::AddRow(block_t& table, std::string_view row)
 }
 
 void
-MarkdownParser::Append(std::vector<span_t>& spans, std::string_view text, uint32_t flags,
-                       int32_t link)
+MarkdownParser::Append(std::vector<MarkdownSpan>& spans, std::string_view text,
+                       uint32_t flags, int32_t link)
 {
     if(text.empty() || m_state.failed)
     {
@@ -1047,7 +1047,7 @@ MarkdownParser::Append(std::vector<span_t>& spans, std::string_view text, uint32
     }
     else
     {
-        span_t span;
+        MarkdownSpan span;
         span.begin = begin;
         span.end   = end;
         span.flags = flags;
@@ -1080,7 +1080,7 @@ MarkdownParser::NormalizedCode(std::string_view code)
 }
 
 bool
-MarkdownParser::PushPiece(std::vector<piece_t>& pieces, std::string_view text,
+MarkdownParser::PushPiece(std::vector<Piece>& pieces, std::string_view text,
                           uint32_t flags, int32_t link)
 {
     bool ok = !text.empty() && !m_state.failed;
@@ -1091,7 +1091,7 @@ MarkdownParser::PushPiece(std::vector<piece_t>& pieces, std::string_view text,
     }
     if(ok)
     {
-        piece_t piece;
+        Piece piece;
         piece.begin = static_cast<uint32_t>(m_inline_buf.size());
         m_inline_buf.append(text.data(), text.size());
         piece.shown = static_cast<uint32_t>(text.size());
@@ -1103,10 +1103,10 @@ MarkdownParser::PushPiece(std::vector<piece_t>& pieces, std::string_view text,
 }
 
 void
-MarkdownParser::PushDelim(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+MarkdownParser::PushDelim(std::vector<Piece>& pieces, std::vector<Delim>& delims,
                           char marker, size_t run, bool can_open, bool can_close)
 {
-    delim_t delim;
+    Delim delim;
     delim.prev           = delims.empty() ? -1 : static_cast<int32_t>(delims.size() - 1);
     delim.piece          = static_cast<int32_t>(pieces.size() - 1);
     delim.marker         = marker;
@@ -1122,9 +1122,9 @@ MarkdownParser::PushDelim(std::vector<piece_t>& pieces, std::vector<delim_t>& de
 }
 
 void
-MarkdownParser::UnlinkDelim(std::vector<delim_t>& delims, int32_t index)
+MarkdownParser::UnlinkDelim(std::vector<Delim>& delims, int32_t index)
 {
-    delim_t& delim = delims[static_cast<size_t>(index)];
+    Delim& delim = delims[static_cast<size_t>(index)];
     if(delim.prev >= 0)
     {
         delims[static_cast<size_t>(delim.prev)].next = delim.next;
@@ -1159,7 +1159,7 @@ MarkdownParser::EmphasisSlot(char marker, bool can_open, size_t length)
 }
 
 bool
-MarkdownParser::EmphasisMatches(const delim_t& opener, const delim_t& closer)
+MarkdownParser::EmphasisMatches(const Delim& opener, const Delim& closer)
 {
     const bool same = opener.can_open && opener.marker == closer.marker;
     const bool both = closer.can_open || opener.can_close;
@@ -1172,17 +1172,17 @@ MarkdownParser::EmphasisMatches(const delim_t& opener, const delim_t& closer)
 // Pair this closer, or leave it and report the next one. Two markers
 // left on both sides are bold, or strike for '~'. One is italic.
 int32_t
-MarkdownParser::TakeMatch(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+MarkdownParser::TakeMatch(std::vector<Piece>& pieces, std::vector<Delim>& delims,
                           int32_t opener, int32_t closer)
 {
-    piece_t&       open_piece  = pieces[static_cast<size_t>(delims[opener].piece)];
-    piece_t&       close_piece = pieces[static_cast<size_t>(delims[closer].piece)];
+    Piece&         open_piece  = pieces[static_cast<size_t>(delims[opener].piece)];
+    Piece&         close_piece = pieces[static_cast<size_t>(delims[closer].piece)];
     const size_t   use = open_piece.shown >= STRONG_RUN && close_piece.shown >= STRONG_RUN
                              ? STRONG_RUN
                              : 1;
-    const uint32_t flag = delims[opener].marker == '~' ? kStrike
-                          : use == STRONG_RUN          ? kBold
-                                                       : kItalic;
+    const uint32_t flag = delims[opener].marker == '~' ? kMarkdownStrike
+                          : use == STRONG_RUN          ? kMarkdownBold
+                                                       : kMarkdownItalic;
     open_piece.shown -= static_cast<uint32_t>(use);
     close_piece.skip += static_cast<uint32_t>(use);
     close_piece.shown -= static_cast<uint32_t>(use);
@@ -1219,7 +1219,7 @@ MarkdownParser::TakeMatch(std::vector<piece_t>& pieces, std::vector<delim_t>& de
 // the same marker. The lower bounds make that linear. Unmatched markers
 // stay text.
 void
-MarkdownParser::MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>& delims)
+MarkdownParser::MatchEmphasis(std::vector<Piece>& pieces, std::vector<Delim>& delims)
 {
     int32_t bottoms[EMPHASIS_OPENERS_BOTTOM];
     for(int32_t& bottom : bottoms)
@@ -1229,7 +1229,7 @@ MarkdownParser::MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>
     int32_t closer = delims.empty() ? -1 : 0;
     while(closer >= 0 && !m_state.failed)
     {
-        delim_t& current = delims[static_cast<size_t>(closer)];
+        Delim& current = delims[static_cast<size_t>(closer)];
         if(!current.can_close)
         {
             closer = current.next;
@@ -1273,10 +1273,10 @@ MarkdownParser::MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>
 }
 
 void
-MarkdownParser::EmitPieces(std::vector<span_t>& spans, const std::vector<piece_t>& pieces,
-                           uint32_t flags, int32_t link)
+MarkdownParser::EmitPieces(std::vector<MarkdownSpan>& spans,
+                           const std::vector<Piece>& pieces, uint32_t flags, int32_t link)
 {
-    for(const piece_t& piece : pieces)
+    for(const Piece& piece : pieces)
     {
         if(piece.shown == 0 || m_state.failed)
         {
@@ -1291,8 +1291,8 @@ MarkdownParser::EmitPieces(std::vector<span_t>& spans, const std::vector<piece_t
 }
 
 void
-MarkdownParser::Inline(std::vector<span_t>& spans, std::string_view s, uint32_t flags,
-                       int32_t link, int32_t depth)
+MarkdownParser::Inline(std::vector<MarkdownSpan>& spans, std::string_view s,
+                       uint32_t flags, int32_t link, int32_t depth)
 {
     if(m_state.failed)
     {
@@ -1304,8 +1304,8 @@ MarkdownParser::Inline(std::vector<span_t>& spans, std::string_view s, uint32_t 
     m_state.tick_runs.clear();
     m_state.tick_data = nullptr;
     m_state.tick_size = 0;
-    std::vector<piece_t> pieces;
-    std::vector<delim_t> delims;
+    std::vector<Piece> pieces;
+    std::vector<Delim> delims;
     if(Collect(pieces, delims, s, link, depth))
     {
         MatchEmphasis(pieces, delims);
@@ -1320,7 +1320,7 @@ MarkdownParser::Inline(std::vector<span_t>& spans, std::string_view s, uint32_t 
 // own stack and then spliced in, so a marker inside the label cannot
 // close one outside it, while emphasis around the link still styles it.
 bool
-MarkdownParser::Collect(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+MarkdownParser::Collect(std::vector<Piece>& pieces, std::vector<Delim>& delims,
                         std::string_view s, int32_t link, int32_t depth)
 {
     size_t plain = 0;
@@ -1367,7 +1367,7 @@ MarkdownParser::Collect(std::vector<piece_t>& pieces, std::vector<delim_t>& deli
 // A run that is not a construct is still returned whole, so its
 // characters are not tried again one by one.
 size_t
-MarkdownParser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims,
                           std::string_view s, size_t at, int32_t link, int32_t depth,
                           size_t& plain)
 {
@@ -1403,7 +1403,7 @@ MarkdownParser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& de
             const std::string code =
                 NormalizedCode(s.substr(at + ticks, close - at - ticks));
             took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
-                   PushPiece(pieces, code, kCode, link);
+                   PushPiece(pieces, code, kMarkdownCode, link);
         }
     }
     else if(c == '*' || c == '_' || c == '~')
@@ -1439,9 +1439,9 @@ MarkdownParser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& de
             {
                 text = url;
             }
-            std::vector<piece_t> inner_pieces;
-            std::vector<delim_t> inner_delims;
-            const int32_t        id = AddLink(url);
+            std::vector<Piece> inner_pieces;
+            std::vector<Delim> inner_delims;
+            const int32_t      id = AddLink(url);
             took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
                    Collect(inner_pieces, inner_delims, text, id, depth + 1);
             if(took)
@@ -1507,7 +1507,7 @@ MarkdownParser::Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& de
 }
 
 void
-MarkdownParser::BuildPlain(document_t& document, std::string_view text)
+MarkdownParser::BuildPlain(MarkdownDocument& document, std::string_view text)
 {
     assert(text.size() <= MAX_MARKDOWN_BYTES);
     document.text.clear();
@@ -1519,10 +1519,10 @@ MarkdownParser::BuildPlain(document_t& document, std::string_view text)
             document.text.push_back(c);
         }
     }
-    block_t& block = document.blocks.emplace_back();
+    MarkdownBlock& block = document.blocks.emplace_back();
     if(!document.text.empty())
     {
-        span_t span;
+        MarkdownSpan span;
         span.end = static_cast<uint32_t>(document.text.size());
         assert(span.end <= document.text.size());
         block.spans.push_back(span);

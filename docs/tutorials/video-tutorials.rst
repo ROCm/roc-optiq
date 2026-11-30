@@ -22,6 +22,8 @@ Learn how to get started with ROCm Optiq and explore its basic features.
 Tracks, events, and time ranges
 ===============================
 
+Learn how to work with tracks, events, and time ranges in ROCm Optiq.
+
 .. raw:: html
 
    <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/TyOR-RHeXn4?modestbranding=1" title="ROCm Optiq video tutorial: Tracks, events, and time ranges" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>

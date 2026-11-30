@@ -55,13 +55,20 @@ constexpr size_t  MIN_FENCE_LENGTH   = 3;
 constexpr size_t  MIN_RULE_LENGTH    = 3;
 constexpr size_t  MAX_ORDERED_DIGITS = 9;
 constexpr size_t  MAX_LIST_SPACES    = 4;
-constexpr size_t  MAX_EMPHASIS_RUN   = 3;
 constexpr size_t  TASK_MARKER_LENGTH = 3;
 constexpr uint8_t MAX_NESTING        = 16;
-// Bounds the recursion of inline matching on hostile input.
-constexpr int32_t       MAX_INLINE_DEPTH = 16;
-constexpr unsigned char FIRST_NON_ASCII  = 0x80;
-constexpr int32_t       DECIMAL_BASE     = 10;
+// Link labels parse inside the surrounding text. This caps that nesting.
+constexpr int32_t MAX_INLINE_DEPTH = 16;
+// Two markers are bold, or strike when the marker is '~'. One is italic.
+constexpr size_t STRONG_RUN = 2;
+// One lower bound per marker, per whether it can open, per length mod 3.
+constexpr int32_t EMPHASIS_LENGTH_MOD    = 3;
+constexpr int32_t EMPHASIS_FLANK_CLASSES = 2;
+constexpr int32_t EMPHASIS_MARKER_KINDS  = 3;
+constexpr int32_t EMPHASIS_OPENERS_BOTTOM =
+    EMPHASIS_MARKER_KINDS * EMPHASIS_FLANK_CLASSES * EMPHASIS_LENGTH_MOD;
+constexpr unsigned char FIRST_NON_ASCII = 0x80;
+constexpr int32_t       DECIMAL_BASE    = 10;
 // A tab advances to the next multiple of this many columns.
 constexpr int32_t TAB_COLUMNS             = 4;
 constexpr int32_t INDENTED_CODE_COLUMNS   = 4;
@@ -466,15 +473,12 @@ flank(std::string_view text, size_t at, size_t length)
     return result;
 }
 
-// Scratch for one parse. The closer map records runs already searched, so a
-// string of unmatched markers is linear instead of exponential. Tick runs are
-// indexed once per inline string.
+// Scratch for one parse. Tick runs are indexed once per inline string.
 struct parse_state_t
 {
     size_t                                          steps  = 0;
     size_t                                          limit  = 0;
     bool                                            failed = false;
-    std::unordered_map<uint64_t, size_t>            closers;
     std::unordered_map<size_t, std::vector<size_t>> tick_runs;
     const char*                                     tick_data = nullptr;
     size_t                                          tick_size = 0;
@@ -554,90 +558,6 @@ skip_code_span(parse_state_t& state, std::string_view text, size_t at)
     const size_t ticks = run_length(text, at);
     const size_t close = find_ticks(state, text, at + ticks, ticks);
     return close == NPOS ? at + ticks : close + ticks;
-}
-
-size_t
-emphasis_width(char marker, size_t run)
-{
-    return marker == '~' ? run : std::min(run, MAX_EMPHASIS_RUN);
-}
-
-uint64_t
-closer_key(size_t from, char marker, size_t width, int32_t depth)
-{
-    const uint64_t which = marker == '*' ? 1u : (marker == '_' ? 2u : 3u);
-    return (static_cast<uint64_t>(from) << 16) | (which << 8) |
-           (static_cast<uint64_t>(width) << 4) | static_cast<uint32_t>(depth);
-}
-
-// Where the run closing `width` markers starts, scanning from `from`. Pairs
-// nested inside are skipped whole, so the nearest opener gets the nearest
-// closer. A failed search is remembered, so unmatched openers are not
-// explored again.
-size_t
-find_closer(parse_state_t& state, std::string_view text, size_t from, char marker,
-            size_t width, int32_t depth)
-{
-    if(state.failed)
-    {
-        return NPOS;
-    }
-    const uint64_t key = closer_key(from, marker, width, depth);
-    const std::unordered_map<uint64_t, size_t>::const_iterator known =
-        state.closers.find(key);
-    if(known != state.closers.end())
-    {
-        return known->second;
-    }
-
-    size_t at    = from;
-    size_t close = NPOS;
-    while(close == NPOS && at < text.size())
-    {
-        if(!charge(state))
-        {
-            return NPOS;
-        }
-        if(text[at] == '\\')
-        {
-            at += 2;
-        }
-        else if(text[at] == '`')
-        {
-            at = skip_code_span(state, text, at);
-        }
-        else if(text[at] != marker)
-        {
-            ++at;
-        }
-        else
-        {
-            const size_t     run  = run_length(text, at);
-            const flanking_t side = flank(text, at, run);
-            size_t           next = at + run;
-            if(side.close && run >= width && (marker != '~' || run == width))
-            {
-                close = at;
-            }
-            else if(side.open && depth < MAX_INLINE_DEPTH)
-            {
-                const size_t nested_width = emphasis_width(marker, run);
-                const size_t nested =
-                    find_closer(state, text, at + run, marker, nested_width, depth + 1);
-                if(state.failed)
-                {
-                    return NPOS;
-                }
-                if(nested != NPOS)
-                {
-                    next = nested + nested_width;
-                }
-            }
-            at = next;
-        }
-    }
-    state.closers.emplace(key, close);
-    return close;
 }
 
 // The ']' closing the '[' at `open`, past nested brackets, escapes, and code.
@@ -1292,10 +1212,35 @@ private:
         return static_cast<int32_t>(m_doc.links.size() - 1);
     }
 
-    // Newlines in code spans read as spaces, and one space either side goes
+    // One slice of the inline text, stored in m_inline_buf. A delimiter keeps
+    // the whole run there and emits `shown` characters starting `skip` in,
+    // so markers consumed from the inside edge drop out.
+    struct piece_t
+    {
+        uint32_t begin  = 0;
+        uint32_t skip   = 0;
+        uint32_t shown  = 0;
+        uint32_t flags  = 0;
+        int32_t  link   = -1;
+        char     marker = 0;
+    };
+
+    // One delimiter-stack entry. `orig` stays the full run, because the rule
+    // of 3 is about that length and not about markers already consumed.
+    struct delim_t
+    {
+        int32_t prev      = -1;
+        int32_t next      = -1;
+        int32_t piece     = -1;
+        char    marker    = 0;
+        size_t  orig      = 0;
+        bool    can_open  = false;
+        bool    can_close = false;
+    };
+
+    // Newlines in a code span read as spaces, and one space either side goes
     // when both are there.
-    void AppendCode(std::vector<span_t>& spans, std::string_view code, uint32_t flags,
-                    int32_t link)
+    static std::string normalized_code(std::string_view code)
     {
         std::string text(code);
         std::replace(text.begin(), text.end(), '\n', ' ');
@@ -1304,7 +1249,211 @@ private:
         {
             text = text.substr(1, text.size() - 2);
         }
-        Append(spans, text, flags, link);
+        return text;
+    }
+
+    bool PushPiece(std::vector<piece_t>& pieces, std::string_view text, uint32_t flags,
+                   int32_t link)
+    {
+        bool ok = !text.empty() && !m_state.failed;
+        if(ok && m_inline_buf.size() + text.size() > MAX_MARKDOWN_BYTES)
+        {
+            m_state.failed = true;
+            ok             = false;
+        }
+        if(ok)
+        {
+            piece_t piece;
+            piece.begin = static_cast<uint32_t>(m_inline_buf.size());
+            m_inline_buf.append(text.data(), text.size());
+            piece.shown = static_cast<uint32_t>(text.size());
+            piece.flags = flags;
+            piece.link  = link;
+            pieces.push_back(piece);
+        }
+        return ok || text.empty();
+    }
+
+    void PushDelim(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                   char marker, size_t run, bool can_open, bool can_close)
+    {
+        delim_t delim;
+        delim.prev      = delims.empty() ? -1 : static_cast<int32_t>(delims.size() - 1);
+        delim.piece     = static_cast<int32_t>(pieces.size() - 1);
+        delim.marker    = marker;
+        delim.orig      = run;
+        delim.can_open  = can_open;
+        delim.can_close = can_close;
+        pieces.back().marker = marker;
+        if(!delims.empty())
+        {
+            delims.back().next = static_cast<int32_t>(delims.size());
+        }
+        delims.push_back(delim);
+    }
+
+    static void UnlinkDelim(std::vector<delim_t>& delims, int32_t index)
+    {
+        delim_t& delim = delims[static_cast<size_t>(index)];
+        if(delim.prev >= 0)
+        {
+            delims[static_cast<size_t>(delim.prev)].next = delim.next;
+        }
+        if(delim.next >= 0)
+        {
+            delims[static_cast<size_t>(delim.next)].prev = delim.prev;
+        }
+        delim.prev = -1;
+        delim.next = -1;
+    }
+
+    // Lower bound index for one closer: marker, whether it can also open,
+    // and its original length mod 3. A failed search records the closer, and
+    // later closers of that class never look back past it.
+    static int32_t emphasis_slot(char marker, bool can_open, size_t length)
+    {
+        int32_t kind = 0;
+        if(marker == '*')
+        {
+            kind = 1;
+        }
+        else if(marker == '~')
+        {
+            kind = 2;
+        }
+        const int32_t per_kind = EMPHASIS_FLANK_CLASSES * EMPHASIS_LENGTH_MOD;
+        const int32_t flank    = can_open ? EMPHASIS_LENGTH_MOD : 0;
+        return kind * per_kind + flank +
+               static_cast<int32_t>(length % static_cast<size_t>(EMPHASIS_LENGTH_MOD));
+    }
+
+    static bool emphasis_matches(const delim_t& opener, const delim_t& closer)
+    {
+        const bool same = opener.can_open && opener.marker == closer.marker;
+        const bool both = closer.can_open || opener.can_close;
+        const bool rule =
+            closer.orig % static_cast<size_t>(EMPHASIS_LENGTH_MOD) == 0 ||
+            (opener.orig + closer.orig) % static_cast<size_t>(EMPHASIS_LENGTH_MOD) != 0;
+        return same && (!both || rule);
+    }
+
+    // Pair this closer, or leave it and report the next one. Two markers
+    // left on both sides are bold, or strike for '~'. One is italic.
+    int32_t TakeMatch(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                      int32_t opener, int32_t closer)
+    {
+        piece_t&     open_piece  = pieces[static_cast<size_t>(delims[opener].piece)];
+        piece_t&     close_piece = pieces[static_cast<size_t>(delims[closer].piece)];
+        const size_t use =
+            open_piece.shown >= STRONG_RUN && close_piece.shown >= STRONG_RUN ? STRONG_RUN
+                                                                              : 1;
+        const uint32_t flag = delims[opener].marker == '~' ? kStrike
+                              : use == STRONG_RUN          ? kBold
+                                                           : kItalic;
+        open_piece.shown -= static_cast<uint32_t>(use);
+        close_piece.skip += static_cast<uint32_t>(use);
+        close_piece.shown -= static_cast<uint32_t>(use);
+
+        const int32_t left  = delims[opener].piece;
+        const int32_t right = delims[closer].piece;
+        for(int32_t i = left + 1; i < right; ++i)
+        {
+            pieces[static_cast<size_t>(i)].flags |= flag;
+        }
+
+        int32_t between = delims[closer].prev;
+        while(between >= 0 && between != opener)
+        {
+            const int32_t previous = delims[between].prev;
+            UnlinkDelim(delims, between);
+            between = previous;
+        }
+
+        int32_t next = closer;
+        if(open_piece.shown == 0)
+        {
+            UnlinkDelim(delims, opener);
+        }
+        if(close_piece.shown == 0)
+        {
+            next = delims[closer].next;
+            UnlinkDelim(delims, closer);
+        }
+        return next;
+    }
+
+    // CommonMark's emphasis pass: each closer takes the nearest opener of
+    // the same marker. The lower bounds make that linear. Unmatched markers
+    // stay text.
+    void MatchEmphasis(std::vector<piece_t>& pieces, std::vector<delim_t>& delims)
+    {
+        int32_t bottoms[EMPHASIS_OPENERS_BOTTOM];
+        for(int32_t& bottom : bottoms)
+        {
+            bottom = -1;
+        }
+        int32_t closer = delims.empty() ? -1 : 0;
+        while(closer >= 0 && !m_state.failed)
+        {
+            delim_t& current = delims[static_cast<size_t>(closer)];
+            if(!current.can_close)
+            {
+                closer = current.next;
+                continue;
+            }
+            const int32_t slot =
+                emphasis_slot(current.marker, current.can_open, current.orig);
+            int32_t opener = current.prev;
+            bool    found  = false;
+            while(opener >= 0 && opener >= bottoms[slot] && !m_state.failed)
+            {
+                if(!charge(m_state))
+                {
+                    return;
+                }
+                if(emphasis_matches(delims[static_cast<size_t>(opener)], current))
+                {
+                    found = true;
+                    break;
+                }
+                opener = delims[static_cast<size_t>(opener)].prev;
+            }
+            const int32_t old = closer;
+            if(m_state.failed)
+            {
+                return;
+            }
+            if(found)
+            {
+                closer = TakeMatch(pieces, delims, opener, closer);
+            }
+            else
+            {
+                closer        = current.next;
+                bottoms[slot] = old;
+                if(!delims[static_cast<size_t>(old)].can_open)
+                {
+                    UnlinkDelim(delims, old);
+                }
+            }
+        }
+    }
+
+    void EmitPieces(std::vector<span_t>& spans, const std::vector<piece_t>& pieces,
+                    uint32_t flags, int32_t link)
+    {
+        for(const piece_t& piece : pieces)
+        {
+            if(piece.shown == 0 || m_state.failed)
+            {
+                continue;
+            }
+            const size_t from = static_cast<size_t>(piece.begin) + piece.skip;
+            assert(from + piece.shown <= m_inline_buf.size());
+            const int32_t use_link = piece.link >= 0 ? piece.link : link;
+            Append(spans, std::string_view(m_inline_buf.data() + from, piece.shown),
+                   piece.flags | flags, use_link);
+        }
     }
 
     void Inline(std::vector<span_t>& spans, std::string_view s, uint32_t flags,
@@ -1314,27 +1463,56 @@ private:
         {
             return;
         }
-        // Closer positions belong to this string. A nested call parses a
-        // different slice, so the maps are rebuilt when this one resumes.
-        m_state.closers.clear();
+        // Each block owns its buffer. A link label parses into the same one,
+        // so its pieces can take emphasis from the text around the link.
+        m_inline_buf.clear();
         m_state.tick_runs.clear();
         m_state.tick_data = nullptr;
         m_state.tick_size = 0;
-        size_t plain      = 0;
-        size_t i          = 0;
+        std::vector<piece_t> pieces;
+        std::vector<delim_t> delims;
+        if(Collect(pieces, delims, s, link, depth))
+        {
+            MatchEmphasis(pieces, delims);
+        }
+        if(!m_state.failed)
+        {
+            EmitPieces(spans, pieces, flags, link);
+        }
+    }
+
+    // Scans one inline string into pieces. Link labels are matched on their
+    // own stack and then spliced in, so a marker inside the label cannot
+    // close one outside it, while emphasis around the link still styles it.
+    bool Collect(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                 std::string_view s, int32_t link, int32_t depth)
+    {
+        size_t plain = 0;
+        size_t i     = 0;
         while(i < s.size() && !m_state.failed)
         {
+            if(!charge(m_state))
+            {
+                return false;
+            }
             const char   c        = s[i];
             const char   next     = i + 1 < s.size() ? s[i + 1] : '\0';
-            const size_t consumed = Construct(spans, s, i, flags, link, depth, plain);
-            if(consumed > 0)
+            const size_t consumed = Construct(pieces, delims, s, i, link, depth, plain);
+            if(m_state.failed)
+            {
+                return false;
+            }
+            if(consumed > i)
             {
                 i = consumed;
             }
             else if(c == '\\' && is_punct(next))
             {
                 // The escaped character starts the next literal run.
-                Append(spans, s.substr(plain, i - plain), flags, link);
+                if(!PushPiece(pieces, s.substr(plain, i - plain), 0, link))
+                {
+                    return false;
+                }
                 plain = i + 1;
                 i += 2;
             }
@@ -1343,14 +1521,18 @@ private:
                 ++i;
             }
         }
-        Append(spans, s.substr(std::min(plain, s.size())), flags, link);
+        return !m_state.failed &&
+               PushPiece(pieces, s.substr(std::min(plain, s.size())), 0, link);
     }
 
     // Handles the inline construct at `at`, if one starts there, and returns
     // where the text resumes; 0 when there is none. `plain` is where the
     // pending literal text starts, and moves only past what was consumed.
-    size_t Construct(std::vector<span_t>& spans, std::string_view s, size_t at,
-                     uint32_t flags, int32_t link, int32_t depth, size_t& plain)
+    // A run that is not a construct is still returned whole, so its
+    // characters are not tried again one by one.
+    size_t Construct(std::vector<piece_t>& pieces, std::vector<delim_t>& delims,
+                     std::string_view s, size_t at, int32_t link, int32_t depth,
+                     size_t& plain)
     {
         const char c      = s[at];
         const char next   = at + 1 < s.size() ? s[at + 1] : '\0';
@@ -1366,11 +1548,10 @@ private:
                 --end;
             }
             const bool hard = c == '\\' || at - end >= 2;
-            Append(spans, s.substr(plain, end - plain), flags, link);
-            Append(spans, hard ? "\n" : " ", flags, link);
+            took            = PushPiece(pieces, s.substr(plain, end - plain), 0, link) &&
+                   PushPiece(pieces, hard ? "\n" : " ", 0, link);
             resume = at + (c == '\\' ? 2 : 1);
             resume += measure_indent(s.substr(resume)).bytes;
-            took = true;
         }
         else if(c == '`')
         {
@@ -1382,14 +1563,30 @@ private:
             took               = close != NPOS;
             if(took)
             {
-                Append(spans, s.substr(plain, at - plain), flags, link);
-                AppendCode(spans, s.substr(at + ticks, close - at - ticks), flags | kCode,
-                           link);
+                const std::string code =
+                    normalized_code(s.substr(at + ticks, close - at - ticks));
+                took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                       PushPiece(pieces, code, kCode, link);
             }
         }
         else if(c == '*' || c == '_' || c == '~')
         {
-            resume = Emphasis(spans, s, at, flags, link, depth, plain, took);
+            const size_t     run  = run_length(s, at);
+            const flanking_t side = flank(s, at, run);
+            // A tilde run is strike only at length two. Any other length
+            // stays text.
+            const bool marker =
+                (side.open || side.close) && (c != '~' || run == STRONG_RUN);
+            resume = at + run;
+            if(marker)
+            {
+                took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                       PushPiece(pieces, s.substr(at, run), 0, link);
+                if(took)
+                {
+                    PushDelim(pieces, delims, c, run, side.open, side.close);
+                }
+            }
         }
         else if((c == '[' || (c == '!' && next == '[')) && link < 0 &&
                 depth < MAX_INLINE_DEPTH)
@@ -1399,7 +1596,6 @@ private:
             destination_t target;
             if(close != NPOS && parse_destination(s, close + 1, target))
             {
-                Append(spans, s.substr(plain, at - plain), flags, link);
                 const std::string_view url =
                     s.substr(target.begin, target.end - target.begin);
                 std::string_view text = s.substr(label + 1, close - label - 1);
@@ -1407,9 +1603,17 @@ private:
                 {
                     text = url;
                 }
-                Inline(spans, text, flags, AddLink(url), depth + 1);
-                resume = target.after;
-                took   = true;
+                std::vector<piece_t> inner_pieces;
+                std::vector<delim_t> inner_delims;
+                const int32_t        id = AddLink(url);
+                took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                       Collect(inner_pieces, inner_delims, text, id, depth + 1);
+                if(took)
+                {
+                    MatchEmphasis(inner_pieces, inner_delims);
+                    pieces.insert(pieces.end(), inner_pieces.begin(), inner_pieces.end());
+                    resume = target.after;
+                }
             }
         }
         else if(c == '<')
@@ -1419,20 +1623,18 @@ private:
                 close == NPOS ? std::string_view() : s.substr(at + 1, close - at - 1);
             if(close != NPOS && is_break_tag(inner))
             {
-                Append(spans, s.substr(plain, at - plain), flags, link);
-                Append(spans, "\n", flags, link);
+                took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                       PushPiece(pieces, "\n", 0, link);
                 resume = close + 1;
-                took   = true;
             }
             else if(close != NPOS && link < 0 && is_autolink(inner))
             {
-                Append(spans, s.substr(plain, at - plain), flags, link);
-                const bool email = inner.find(':') == NPOS;
-                Append(
-                    spans, inner, flags,
-                    AddLink(email ? "mailto:" + std::string(inner) : std::string(inner)));
+                const bool        email = inner.find(':') == NPOS;
+                const std::string target =
+                    email ? "mailto:" + std::string(inner) : std::string(inner);
+                took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                       PushPiece(pieces, inner, 0, AddLink(target));
                 resume = close + 1;
-                took   = true;
             }
         }
         else if(c == '&')
@@ -1441,10 +1643,9 @@ private:
             {
                 if(!took && starts_with(s.substr(at), entity.name))
                 {
-                    Append(spans, s.substr(plain, at - plain), flags, link);
-                    Append(spans, entity.text, flags, link);
+                    took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                           PushPiece(pieces, entity.text, 0, link);
                     resume = at + entity.name.size();
-                    took   = true;
                 }
             }
         }
@@ -1453,53 +1654,20 @@ private:
             const size_t length = bare_url_length(s, at);
             if(length > 0)
             {
-                Append(spans, s.substr(plain, at - plain), flags, link);
                 const std::string_view url    = s.substr(at, length);
                 const std::string      target = starts_with(url, "www.")
                                                     ? "http://" + std::string(url)
                                                     : std::string(url);
-                Append(spans, url, flags, AddLink(target));
+                took = PushPiece(pieces, s.substr(plain, at - plain), 0, link) &&
+                       PushPiece(pieces, url, 0, AddLink(target));
                 resume = at + length;
-                took   = true;
             }
         }
         if(took)
         {
             plain = resume;
         }
-        return resume;
-    }
-
-    size_t Emphasis(std::vector<span_t>& spans, std::string_view s, size_t at,
-                    uint32_t flags, int32_t link, int32_t depth, size_t plain, bool& took)
-    {
-        const char   marker = s[at];
-        const size_t run    = run_length(s, at);
-        const size_t width  = emphasis_width(marker, run);
-        // The run's last `width` markers open; any before them are text.
-        const size_t open  = at + run - width;
-        size_t       close = NPOS;
-        if((marker != '~' || run == 2) && depth < MAX_INLINE_DEPTH &&
-           flank(s, at, run).open)
-        {
-            close = find_closer(m_state, s, at + run, marker, width, 0);
-        }
-        // With no partner the whole run stays text, left in the literal run.
-        size_t resume = at + run;
-        took          = close != NPOS;
-        if(took)
-        {
-            uint32_t added = kStrike;
-            if(marker != '~')
-            {
-                added = width == 1 ? kItalic : (width == 2 ? kBold : kBold | kItalic);
-            }
-            Append(spans, s.substr(plain, open - plain), flags, link);
-            Inline(spans, s.substr(open + width, close - open - width), flags | added,
-                   link, depth + 1);
-            resume = close + width;
-        }
-        return resume;
+        return m_state.failed ? 0 : resume;
     }
 
     document_t&            m_doc;
@@ -1520,6 +1688,8 @@ private:
     size_t        m_code_lines   = 0;
     bool          m_indented     = false;
     parse_state_t m_state;
+    // Pieces of one inline string, cleared for each block. Link labels append.
+    std::string m_inline_buf;
     // Reused so a line does not allocate a vector to ask what it starts.
     mutable std::vector<Alignment>        m_align_scratch;
     mutable std::vector<std::string_view> m_cells;
@@ -2747,6 +2917,109 @@ bool
 MarkdownView::IsSelectionEnabled()
 {
     return s_selection_enabled;
+}
+
+namespace
+{
+
+std::string
+mark_tag(uint32_t flags, int32_t link)
+{
+    std::string tag;
+    if((flags & kBold) != 0)
+    {
+        tag += 'b';
+    }
+    if((flags & kItalic) != 0)
+    {
+        tag += 'i';
+    }
+    if((flags & kStrike) != 0)
+    {
+        tag += 's';
+    }
+    if((flags & kCode) != 0)
+    {
+        tag += 'c';
+    }
+    if(link >= 0)
+    {
+        tag += '@';
+    }
+    return tag;
+}
+
+}  // namespace
+
+// The drawn text with {b}, {i}, {s}, {c}, and @ tags around styled runs, so
+// tests can see emphasis. The app draws from MarkdownView and does not call
+// this.
+std::string
+markdown_marked_text(std::string_view text)
+{
+    document_t document;
+    if(!Parser(document).Parse(text))
+    {
+        document = document_t();
+        build_plain(document, text);
+    }
+
+    std::vector<span_t> spans;
+    for(const block_t& block : document.blocks)
+    {
+        if(block.marker_span.end > block.marker_span.begin)
+        {
+            spans.push_back(block.marker_span);
+        }
+        spans.insert(spans.end(), block.spans.begin(), block.spans.end());
+        for(const std::vector<cell_t>& row : block.rows)
+        {
+            for(const cell_t& cell : row)
+            {
+                spans.insert(spans.end(), cell.spans.begin(), cell.spans.end());
+            }
+        }
+    }
+    std::sort(spans.begin(), spans.end(), [](const span_t& left, const span_t& right) {
+        return left.begin < right.begin;
+    });
+
+    std::string out;
+    uint32_t    cursor = 0;
+    for(const span_t& span : spans)
+    {
+        if(span.end <= cursor || span.begin >= document.text.size())
+        {
+            continue;
+        }
+        const uint32_t from = std::max(span.begin, cursor);
+        if(from > cursor)
+        {
+            out.append(document.text, cursor, from - cursor);
+        }
+        const uint32_t to =
+            std::min(span.end, static_cast<uint32_t>(document.text.size()));
+        const std::string body = document.text.substr(from, to - from);
+        const std::string tag  = mark_tag(span.flags, span.link);
+        if(tag.empty())
+        {
+            out += body;
+        }
+        else
+        {
+            out += '{';
+            out += tag;
+            out += '}';
+            out += body;
+            out += "{/}";
+        }
+        cursor = to;
+    }
+    if(cursor < document.text.size())
+    {
+        out.append(document.text, cursor, std::string::npos);
+    }
+    return out;
 }
 
 }  // namespace View

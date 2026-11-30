@@ -8,6 +8,15 @@
 #include <chrono>
 #include <string>
 
+namespace RocProfVis
+{
+namespace View
+{
+std::string
+markdown_marked_text(std::string_view text);
+}
+}  // namespace RocProfVis
+
 using namespace RocProfVis::View;
 
 namespace
@@ -19,6 +28,12 @@ plain(std::string_view text, uint32_t flags = MARKDOWN_SELECTABLE)
     MarkdownView view;
     view.SetText(text, flags);
     return view.GetPlainText();
+}
+
+std::string
+marks(std::string_view text)
+{
+    return markdown_marked_text(text);
 }
 
 constexpr const char* BULLET = "\xE2\x80\xA2 ";
@@ -90,12 +105,12 @@ TEST_CASE("Plain text drops carriage returns", "[markdown]")
 
 TEST_CASE("Unmatched markers parse within a time bound", "[markdown]")
 {
-    std::string stars;
+    std::string stars = "**ok** ";
     std::string ticks;
     std::string brackets;
     std::string names;
-    stars.reserve(40 * 3);
-    for(int32_t i = 0; i < 40; ++i)
+    stars.reserve(80 * 3);
+    for(int32_t i = 0; i < 80; ++i)
     {
         stars += "*a ";
         ticks += "`a ";
@@ -112,6 +127,47 @@ TEST_CASE("Unmatched markers parse within a time bound", "[markdown]")
     const auto elapsed = std::chrono::steady_clock::now() - start;
     CHECK(elapsed < std::chrono::milliseconds(250));
     CHECK(view.GetPlainText().find("_Z3foov") != std::string::npos);
+    // A budget miss would leave the whole reply as source, markers included.
+    CHECK(plain(stars).find("**ok**") == std::string::npos);
+    CHECK(plain(stars).find("ok") != std::string::npos);
+    CHECK(marks(stars).find("{b}ok{/}") != std::string::npos);
+}
+
+TEST_CASE("Emphasis follows CommonMark delimiter runs", "[markdown]")
+{
+    CHECK(marks("*foo*") == "{i}foo{/}");
+    CHECK(marks("**foo**") == "{b}foo{/}");
+    CHECK(marks("***foo***") == "{bi}foo{/}");
+    CHECK(marks("****foo****") == "{b}foo{/}");
+    CHECK(marks("**foo*") == "*{i}foo{/}");
+    CHECK(marks("***foo**") == "*{b}foo{/}");
+    CHECK(marks("*foo**") == "{i}foo{/}*");
+    CHECK(marks("*foo**bar*") == "{i}foo**bar{/}");
+    CHECK(marks("*foo **bar** baz*") == "{i}foo {/}{bi}bar{/}{i} baz{/}");
+    CHECK(marks("**foo *bar* baz**") == "{b}foo {/}{bi}bar{/}{b} baz{/}");
+    CHECK(marks("***foo** bar*") == "{bi}foo{/}{i} bar{/}");
+    CHECK(marks("foo***bar***baz") == "foo{bi}bar{/}baz");
+    CHECK(marks("foo******bar*********baz") == "foo{b}bar{/}***baz");
+    CHECK(marks("_foo_") == "{i}foo{/}");
+    CHECK(marks("__foo__") == "{b}foo{/}");
+    CHECK(marks("snake_case") == "snake_case");
+    CHECK(marks("a * b") == "a * b");
+    CHECK(marks("~~gone~~") == "{s}gone{/}");
+    // A line of three tildes is a code fence. Inside a paragraph the run is
+    // text, because strike pairs only a run of exactly two.
+    CHECK(marks("x ~~~gone~~~ y") == "x ~~~gone~~~ y");
+    CHECK(marks("x ~~foo~~~ y") == "x ~~foo~~~ y");
+    CHECK(marks("*~~a~~*") == "{is}a{/}");
+    CHECK(marks("`*a*`") == "{c}*a*{/}");
+    CHECK(marks("*foo\nbar*") == "{i}foo bar{/}");
+}
+
+TEST_CASE("Emphasis wraps a link and stays inside its label", "[markdown]")
+{
+    CHECK(marks("*foo [bar](http://e.com)*") == "{i}foo {/}{i@}bar{/}");
+    CHECK(marks("[*b*](http://e.com)") == "{i@}b{/}");
+    CHECK(marks("*[foo*](http://e.com)") == "*{@}foo*{/}");
+    CHECK(plain("*foo [bar](http://e.com)*") == "foo bar");
 }
 
 TEST_CASE("Select all copies the drawn text and clears", "[markdown]")

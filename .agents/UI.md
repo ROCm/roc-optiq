@@ -2874,9 +2874,11 @@ Rules that are easy to get wrong here:
 - **Messages draw through `MarkdownView`.** One view per transcript
   line, made on first draw with the line's text, which never changes.
   Replies parse as Markdown; user messages and notices are `MARKDOWN_PLAIN`.
-  The view owns selection, Ctrl+A / Ctrl+C, and the one-selection-at-a-time
-  rule, so the panel adds only the right-click menu. Copying a selection
-  gives the text as shown; Copy message and export keep the raw Markdown.
+  Show source on a reply draws that line plain too, and the choice stays on
+  the line. The view owns selection, Ctrl+A / Ctrl+C, and the
+  one-selection-at-a-time rule, so the panel adds only the right-click menu.
+  Copying a selection gives the text as shown; Copy message and export keep
+  the raw Markdown.
   Only http(s) links are drawn as links. A click asks before the browser
   opens, since a reply can name any path, and `open_url` quotes its argument
   on Linux and macOS for the same reason.

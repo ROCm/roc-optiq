@@ -90,6 +90,7 @@ ScriptEditor::ScriptEditor(DataProvider&                      data_provider,
 , m_output_is_error(false)
 , m_status("Ready")
 , m_approval(ScriptApproval::kNone)
+, m_alive(std::make_shared<bool>(true))
 , m_complete_token(EventManager::InvalidSubscriptionToken)
 , m_progress_token(EventManager::InvalidSubscriptionToken)
 {
@@ -154,6 +155,7 @@ ScriptEditor::ScriptEditor(DataProvider&                      data_provider,
 
 ScriptEditor::~ScriptEditor()
 {
+    *m_alive = false;
     EventManager::GetInstance()->Unsubscribe(
         static_cast<int>(RocEvents::kScriptExecuteComplete), m_complete_token);
     EventManager::GetInstance()->Unsubscribe(
@@ -163,7 +165,7 @@ ScriptEditor::~ScriptEditor()
 bool
 ScriptEditor::ProposeScript(const std::string& source)
 {
-    if(HasUnsavedDraft())
+    if(m_running || HasUnsavedDraft())
     {
         return false;
     }
@@ -174,6 +176,7 @@ ScriptEditor::ProposeScript(const std::string& source)
     m_output_is_error  = false;
     m_progress_percent = 0;
     m_running          = false;
+    m_running_source_id.clear();
     m_approval         = ScriptApproval::kPending;
     m_offer_shown_time = -1.0;
     m_status           = "Waiting for you";
@@ -715,9 +718,44 @@ ScriptEditor::LoadFromFile()
     FileFilter py_filter;
     py_filter.m_name       = "Python";
     py_filter.m_extensions = { "py" };
+    std::weak_ptr<bool> alive = m_alive;
     app->ShowOpenFileDialog("Load Script", { py_filter }, m_file_path,
-                            [this](std::string path) { ReadFile(path); });
+                            [this, alive](std::string path) {
+                                if(const std::shared_ptr<bool> live = alive.lock();
+                                   live && *live)
+                                {
+                                    ReadFile(path);
+                                }
+                            });
 }
+
+namespace
+{
+
+bool
+WriteScriptToDisk(const std::string& path, const std::string& source)
+{
+    std::ofstream file(path, std::ios::binary);
+    if(!file.is_open())
+    {
+        NotificationManager::GetInstance().Show("Could not write " + path,
+                                                NotificationLevel::Error);
+        return false;
+    }
+    file.write(source.data(), static_cast<std::streamsize>(source.size()));
+    // Close explicitly and check: a buffered write can fail on flush (e.g. a
+    // full disk), which is_open() cannot catch, so do not report "Saved" blindly.
+    file.close();
+    if(file.fail())
+    {
+        NotificationManager::GetInstance().Show("Failed to write " + path,
+                                                NotificationLevel::Error);
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
 
 void
 ScriptEditor::SaveToFile()
@@ -732,9 +770,22 @@ ScriptEditor::SaveToFile()
     py_filter.m_extensions = { "py" };
     // Taken now: an offer can land while the dialog is open, and must not be
     // written out under the name the user picked for this script.
+    std::weak_ptr<bool> alive = m_alive;
     app->ShowSaveFileDialog("Save Script", { py_filter }, m_file_path,
-                            [this, source = m_source](std::string path) {
-                                WriteFile(path, source);
+                            [this, alive, source = m_source](std::string path) {
+                                if(path.empty())
+                                {
+                                    return;
+                                }
+                                if(const std::shared_ptr<bool> live = alive.lock();
+                                   live && *live)
+                                {
+                                    WriteFile(path, source);
+                                }
+                                else
+                                {
+                                    WriteScriptToDisk(path, source);
+                                }
                             });
 }
 
@@ -773,23 +824,9 @@ ScriptEditor::WriteFile(const std::string& path, const std::string& source)
     {
         return;
     }
-    std::ofstream file(path, std::ios::binary);
-    if(!file.is_open())
+    if(!WriteScriptToDisk(path, source))
     {
         m_status = "Could not write file";
-        NotificationManager::GetInstance().Show("Could not write " + path,
-                                                NotificationLevel::Error);
-        return;
-    }
-    file.write(source.data(), static_cast<std::streamsize>(source.size()));
-    // Close explicitly and check: a buffered write can fail on flush (e.g. a
-    // full disk), which is_open() cannot catch, so do not report "Saved" blindly.
-    file.close();
-    if(file.fail())
-    {
-        m_status = "Could not write file";
-        NotificationManager::GetInstance().Show("Failed to write " + path,
-                                                NotificationLevel::Error);
         return;
     }
     // An offer that replaced the text meanwhile is not what the file holds.

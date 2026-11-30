@@ -549,7 +549,8 @@ if(BUILD_TESTING)
         src/view/src/rocprofvis_assistant_url.cpp
         src/view/src/rocprofvis_json_utils.cpp)
     target_include_directories(${ASSISTANT_TEST_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc)
     target_link_libraries(${ASSISTANT_TEST_NAME} PRIVATE json spdlog
                           Catch2::Catch2WithMain)
     add_test(NAME ${ASSISTANT_TEST_NAME} COMMAND ${ASSISTANT_TEST_NAME})

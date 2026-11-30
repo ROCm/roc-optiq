@@ -1015,21 +1015,20 @@ AssistantPanel::TrimConversation()
             history.erase(history.begin(),
                           history.begin() + static_cast<ptrdiff_t>(drop));
 
-            // The first user message carried the trace briefing and links. If
-            // that exchange was one of the ones dropped, put a compact refresh
-            // ahead of what remains so a later answer cannot attribute old
-            // rows to an unidentified trace.
+            // The first user message carried the trace briefing and links. Prepend
+            // a compact refresh onto the retained user message rather than adding
+            // back-to-back user messages that re-trigger a 1-message drop next round.
             const AssistantToolContext context = MakeToolContext();
-            AssistantMessage           refresh;
-            refresh.role    = "user";
-            refresh.content = "Refreshed context for the retained conversation:\n" +
-                              BuildAssistantBriefing(context);
+            std::string                refresh =
+                "Refreshed context for the retained conversation:\n" +
+                BuildAssistantBriefing(context);
             const std::string links = BuildAssistantLinkBlock(context);
             if(!links.empty())
             {
-                refresh.content += "\n" + links;
+                refresh += "\n" + links;
             }
-            history.insert(history.begin(), refresh);
+            AssistantRedactKey(m_turn_api_token, refresh);
+            history.front().content      = refresh + "\n\n" + history.front().content;
             Conversation& conversation   = TurnConversation();
             conversation.briefed         = true;
             conversation.links_announced = links;

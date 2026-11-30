@@ -28,6 +28,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -166,9 +167,18 @@ enum class EndpointFlavour
     kAzure
 };
 
+// True when the value ends with the given suffix.
+bool
+EndsWith(const std::string& value, const char* suffix)
+{
+    const size_t n = std::strlen(suffix);
+    return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
+}
+
 // Azure-style bases name the deployment in the path, which is what the /azure,
-// /engines/ and /openai/deployments segments below identify. Only the path is
-// searched: a host such as azure-llm.example or a query value is not a marker.
+// /engines/, /openai and /openai/deployments segments below identify. Only the
+// path is searched: a host such as azure-llm.example or a query value is not a
+// marker.
 EndpointFlavour
 FlavourFromUrl(const std::string& url)
 {
@@ -176,18 +186,16 @@ FlavourFromUrl(const std::string& url)
     const size_t scheme = path.find("://");
     // erase() clamps, so a URL with no path leaves nothing to search.
     path.erase(0, path.find('/', scheme == std::string::npos ? 0 : scheme + 3));
+    while(!path.empty() && path.back() == '/')
+    {
+        path.pop_back();
+    }
     const bool azure = path.find("/azure") != std::string::npos ||
                        path.find("/engines/") != std::string::npos ||
-                       path.find("/openai/deployments") != std::string::npos;
+                       path.find("/openai/deployments") != std::string::npos ||
+                       EndsWith(path, "/openai") ||
+                       EndsWith(path, "/openai/chat/completions");
     return azure ? EndpointFlavour::kAzure : EndpointFlavour::kOpenAi;
-}
-
-// True when the value ends with the given suffix.
-bool
-EndsWith(const std::string& value, const char* suffix)
-{
-    const size_t n = std::strlen(suffix);
-    return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
 }
 
 // True when the base URL already names the chat-completions route.
@@ -1425,9 +1433,19 @@ FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    const std::string      token = Core::String::trim_copy(api_token);
-    const httplib::Headers headers =
+    std::string      token = Core::String::trim_copy(api_token);
+    httplib::Headers headers =
         OriginMayCarryToken(origin) ? AuthHeaders(token, flavour) : httplib::Headers();
+    struct secret_cleanup_t
+    {
+        std::string&      token;
+        httplib::Headers& headers;
+        ~secret_cleanup_t()
+        {
+            WipeAuthHeaders(headers);
+            AssistantWipeSecret(token);
+        }
+    } const wipe_secrets{ token, headers };
     const std::string loggable = LoggableUrl(url);
 
     if(!AdoptModelCatalogClient(request, &client))
@@ -1507,6 +1525,10 @@ AssistantUrlOrigin(const std::string& url)
         origin.erase(authority, at + 1 - authority);
     }
     origin = Core::String::to_lower_copy(origin);
+    if(origin.compare(0, 8, "https://") != 0 && origin.compare(0, 7, "http://") != 0)
+    {
+        return std::string();
+    }
     // A default port names the same destination as no port at all.
     if(origin.compare(0, 8, "https://") == 0 && EndsWith(origin, ":443"))
     {
@@ -1516,7 +1538,7 @@ AssistantUrlOrigin(const std::string& url)
     {
         origin.resize(origin.size() - 3);
     }
-    return origin;
+    return OriginIsWellFormed(origin) ? origin : std::string();
 }
 
 // The rule OriginMayCarryToken applies to the key, asked for the conversation:
@@ -1557,6 +1579,11 @@ AssistantRedactKey(const std::string& api_token, std::string& text)
     {
         return;
     }
+    if(&api_token == &text)
+    {
+        text.replace(first, length, ASSISTANT_REDACTED_KEY);
+        return;
+    }
     const char* const key   = api_token.data() + first;
     size_t            found = text.find(key, 0, length);
     while(found != std::string::npos)
@@ -1569,22 +1596,8 @@ AssistantRedactKey(const std::string& api_token, std::string& text)
 bool
 AssistantEndpointsShareOrigin(const std::string& first, const std::string& second)
 {
-    std::string normalized_first  = Core::String::trim_copy(first);
-    std::string normalized_second = Core::String::trim_copy(second);
-    TakeQuery(normalized_first);
-    TakeQuery(normalized_second);
-
-    std::string first_origin;
-    std::string first_path;
-    std::string second_origin;
-    std::string second_path;
-    if(!SplitUrl(normalized_first, first_origin, first_path) ||
-       !SplitUrl(normalized_second, second_origin, second_path))
-    {
-        return false;
-    }
-    return Core::String::to_lower_copy(first_origin) ==
-           Core::String::to_lower_copy(second_origin);
+    const std::string first_origin = AssistantUrlOrigin(first);
+    return !first_origin.empty() && first_origin == AssistantUrlOrigin(second);
 }
 
 AssistantChatResult
@@ -1784,8 +1797,15 @@ void
 AssistantModelCatalog::Request(const std::string& endpoint_url,
                                const std::string& api_token)
 {
-    // Only a hash of the key is kept, to tell one request from the next.
-    const size_t key_hash = std::hash<std::string>()(Core::String::trim_copy(api_token));
+    // Only a hash of the key is kept, computed in place without copying it.
+    const size_t           first = api_token.find_first_not_of(ASSISTANT_KEY_BLANKS);
+    const std::string_view trimmed_token =
+        first == std::string::npos
+            ? std::string_view()
+            : std::string_view(api_token.data() + first,
+                               api_token.find_last_not_of(ASSISTANT_KEY_BLANKS) + 1 -
+                                   first);
+    const size_t key_hash = std::hash<std::string_view>()(trimmed_token);
     if(m_lookup.valid())
     {
         if(m_lookup_url == endpoint_url && m_lookup_key_hash == key_hash)
@@ -1818,9 +1838,13 @@ AssistantModelCatalog::Request(const std::string& endpoint_url,
     m_request           = std::make_shared<assistant_model_catalog_request_t>();
     m_request->deadline = std::chrono::steady_clock::now() +
                           std::chrono::seconds(ASSISTANT_CATALOG_TOTAL_TIMEOUT_SECONDS);
-    m_lookup =
-        std::async(std::launch::async, [endpoint_url, api_token, request = m_request]() {
-            return FetchModelCatalog(endpoint_url, api_token, request);
+    m_lookup = std::async(
+        std::launch::async,
+        [endpoint_url, token = api_token, request = m_request]() mutable {
+            std::vector<std::string> models =
+                FetchModelCatalog(endpoint_url, token, request);
+            AssistantWipeSecret(token);
+            return models;
         });
 }
 

@@ -3,6 +3,8 @@
 
 #include "rocprofvis_assistant_url.h"
 
+#include "rocprofvis_core_string_utils.h"
+
 #include <cstddef>
 #include <string>
 
@@ -54,8 +56,14 @@ IsApiVersionParameter(const std::string& parameter)
 std::string
 AssistantStorableUrl(const std::string& url)
 {
-    // A fragment is never sent, so nothing from it on is worth keeping.
-    std::string  kept        = url.substr(0, url.find('#'));
+    // Trimmed like use trims it, so stray whitespace after api-version is not
+    // read as part of its value and does not drop the parameter.
+    std::string  kept     = Core::String::trim_copy(url);
+    const size_t fragment = kept.find('#');
+    if(fragment != std::string::npos)
+    {
+        kept.resize(fragment);
+    }
     std::string  query;
     const size_t query_start = kept.find('?');
     if(query_start != std::string::npos)

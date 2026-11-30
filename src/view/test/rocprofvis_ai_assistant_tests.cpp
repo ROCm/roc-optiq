@@ -429,4 +429,7 @@ TEST_CASE("A saved endpoint URL keeps only a plausible API version from its quer
     CHECK(AssistantStorableUrl(base + "?api-version=a%2Fb") == base);
     const std::string query = "?subscription-key=0123456789abcdef";  // gitleaks:allow
     CHECK(AssistantStorableUrl(base + query) == base);
+    // Stray whitespace from a paste must not drop api-version.
+    CHECK(AssistantStorableUrl("  " + base + "?api-version=2024-09-01-preview \r\n") ==
+          base + "?api-version=2024-09-01-preview");
 }

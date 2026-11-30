@@ -115,9 +115,9 @@ ToolRunAnalysisScript(const AssistantToolContext& context, const jt::Json& args,
     }
     if(!actions.ProposeScript(source))
     {
-        return DoneResult("There is no script editor on this trace, so the "
-                          "script could not be offered.",
-                          "No script tab");
+        return DoneResult("A script is still finishing on this trace, or this trace "
+                          "has no script editor, so the script could not be offered.",
+                          "Script tab busy");
     }
 
     AssistantToolStartResult result;

@@ -17,6 +17,7 @@
 #include "remote/rocprofvis_secret_store.h"
 #include "rocprofvis_ai_assistant.h"
 #include "rocprofvis_ai_client.h"
+#include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_font_manager.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_settings_panel.h"
@@ -374,7 +375,8 @@ SettingsPanel::RenderAssistantSettings()
             "Unencrypted connection: questions and trace data sent to this "
             "endpoint can be read or altered on the network.");
     }
-    if(AssistantStorableUrl(provider.endpoint_url) != provider.endpoint_url)
+    const std::string trimmed_url = Core::String::trim_copy(provider.endpoint_url);
+    if(AssistantStorableUrl(trimmed_url) != trimmed_url)
     {
         ImGui::TextWrapped(
             "The settings file is plain text, so credentials, a fragment, and "
@@ -462,13 +464,15 @@ SettingsPanel::RenderAssistantSettings()
     const bool token_present = m_assistant_token_stored == 1 && !m_assistant_clear_token;
     const bool token_stale   = token_present && AssistantOriginChanged();
     const bool token_stored  = token_present && !token_stale;
-    if(token_stale && m_assistant_token_draft.empty())
+    const bool draft_empty =
+        m_assistant_token_draft.find_first_not_of(" \t\r\n") == std::string::npos;
+    if(token_stale && draft_empty)
     {
         ImGui::TextWrapped(
             "The stored key belongs to the previous host and is removed when you "
             "press OK. Enter the key for this endpoint.");
     }
-    else if(token_stored && m_assistant_token_draft.empty())
+    else if(token_stored && draft_empty)
     {
         ImGui::TextUnformatted("A key is stored. Leave the field blank to keep it.");
     }
@@ -547,10 +551,11 @@ SettingsPanel::ApplyAssistantTokenEdits()
         ApplyAssistantEndpointDefaults(*provider);
         // Kept as it can be saved, so this session sends what the next one
         // loads. A key's origin holds neither userinfo nor query: unchanged.
+        const std::string trimmed  = Core::String::trim_copy(provider->endpoint_url);
         const std::string storable = AssistantStorableUrl(provider->endpoint_url);
-        if(storable != provider->endpoint_url)
+        provider->endpoint_url     = storable;
+        if(storable != trimmed)
         {
-            provider->endpoint_url = storable;
             warn("Credentials and query parameters other than api-version were "
                  "removed from the assistant URL, because the settings file is "
                  "plain text. Put the key in the Key field.");
@@ -569,6 +574,13 @@ SettingsPanel::ApplyAssistantTokenEdits()
     const bool origin_changed = provider != nullptr && saved_provider != nullptr &&
                                 !AssistantEndpointsShareOrigin(
                                     provider->endpoint_url, saved_provider->endpoint_url);
+    const bool has_draft =
+        m_assistant_token_draft.find_first_not_of(" \t\r\n") != std::string::npos;
+    const bool refresh_models =
+        provider != nullptr &&
+        (AssistantPanel::GetInstance()->ModelCatalog().Url() != provider->endpoint_url ||
+         has_draft || m_assistant_clear_token || origin_changed ||
+         !m_assistant_orphaned_providers.empty());
 
     // A provider name is its credential-store key. When its origin changes,
     // remove the old origin's key before accepting the new URL. If removal
@@ -589,7 +601,7 @@ SettingsPanel::ApplyAssistantTokenEdits()
             erase_failed |= !m_settings.ClearAssistantToken(provider_name);
         }
     }
-    else if(!m_assistant_token_draft.empty())
+    else if(has_draft)
     {
         if(!m_settings.SetAssistantToken(provider_name, m_assistant_token_draft))
         {
@@ -608,6 +620,10 @@ SettingsPanel::ApplyAssistantTokenEdits()
              "still be stored on this machine.");
     }
     DiscardAssistantTokenEdits();
+    if(refresh_models)
+    {
+        RequestAssistantModels(true);
+    }
 }
 
 // True when OK will treat the edited URL as another host and remove the stored
@@ -709,6 +725,7 @@ SettingsPanel::RequestAssistantModels(bool saved_settings)
         m_settings.GetAssistantToken(provider.name, token);
     }
     AssistantPanel::GetInstance()->ModelCatalog().Request(provider.endpoint_url, token);
+    AssistantWipeSecret(token);
 }
 
 }  // namespace View

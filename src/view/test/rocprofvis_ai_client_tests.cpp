@@ -542,3 +542,64 @@ TEST_CASE("Asking again while a lookup runs sends nothing new unless the key cha
     CHECK(hits == 2);
     CHECK(catalog.Models() == std::vector<std::string>{ "m" });
 }
+
+TEST_CASE("Default ports and fragments keep the same origin while malformed URLs have none",
+          "[assistant][url]")
+{
+    CHECK(AssistantEndpointsShareOrigin("https://example.com:443/v1",
+                                        "https://example.com/v1#frag"));
+    CHECK(AssistantEndpointsShareOrigin("http://example.com:80/v1",
+                                        "http://example.com/v2"));
+    CHECK_FALSE(AssistantEndpointsShareOrigin("https://", "https://"));
+    CHECK_FALSE(AssistantEndpointsShareOrigin("https://:443/v1", "https://:443/v1"));
+    CHECK_FALSE(AssistantEndpointsShareOrigin("ftp://example.com/v1",
+                                              "ftp://example.com/v1"));
+    CHECK(AssistantUrlOrigin("http://").empty());
+    CHECK(AssistantUrlOrigin("http://[::1].attacker.example/v1").empty());
+    CHECK_FALSE(AssistantUrlIsCleartext("http://"));
+}
+
+TEST_CASE("An Azure /openai base URL routes deployments and subscription keys as Azure",
+          "[assistant][chat][models]")
+{
+    LocalServer server;
+    server.Http().Get(
+        "/v1/models", [](const httplib::Request& request, httplib::Response& response) {
+            if(request.get_header_value("Ocp-Apim-Subscription-Key") != "secret")
+            {
+                response.status = 401;
+                return;
+            }
+            response.set_content(R"({"data":[{"id":"my-deploy"}]})", JSON_TYPE);
+        });
+    server.Http().Post("/openai/deployments/my-deploy/chat/completions",
+                       [](const httplib::Request& request, httplib::Response& response) {
+                           if(request.get_header_value("Ocp-Apim-Subscription-Key") !=
+                                  "secret" ||
+                              !request.has_param("apiVersion"))
+                           {
+                               response.status = 401;
+                               return;
+                           }
+                           response.set_content(Completion("azure ok"), JSON_TYPE);
+                       });
+    server.Start();
+
+    CHECK(ListFrom(server.Url("/openai"), "secret") ==
+          std::vector<std::string>{ "my-deploy" });
+
+    AssistantChatRequest request = ChatRequest(server.Url("/openai/"), "my-deploy");
+    request.api_token            = "secret";
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(request);
+    CHECK(result.ok);
+    CHECK(result.reply == "azure ok");
+}
+
+TEST_CASE("Redacting a key in place against itself does not read freed memory",
+          "[assistant][key]")
+{
+    std::string same = "  sk-self-0123456789  ";  // gitleaks:allow
+    AssistantRedactKey(same, same);
+    CHECK(same == "  [key]  ");
+}

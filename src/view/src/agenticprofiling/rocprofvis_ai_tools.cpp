@@ -478,9 +478,10 @@ BuildAssistantLinkBlock(const AssistantToolContext& context)
 }
 
 bool
-ResolveAssistantLink(const AssistantToolContext& context, const std::string& ref,
+ResolveAssistantLink(const AssistantToolContext& context, const std::string& raw_ref,
                      TraceLink& link_out, std::string& error_out)
 {
+    const std::string            ref   = Core::String::trim_copy(raw_ref);
     const std::vector<TraceLink> links =
         AssistantTraceLinks().LinksOf(context.project_id);
     if(links.empty())

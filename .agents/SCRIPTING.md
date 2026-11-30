@@ -493,7 +493,10 @@ mutation still belongs to `OptiqActions`. Four things it relies on:
   previous run's text as this one's answer.
 - **One script per trace.** `EXECUTE_SCRIPT_REQUEST_ID` is a single
   slot, and the user's own run owns it just as much as the
-  assistant's. The tool reports that rather than queueing.
+  assistant's. The tool reports that rather than queueing, and
+  `ProposeScript` also refuses while `m_running` is still settling.
+  Async Load/Save file-dialog callbacks guard editor lifetime so closing
+  the trace tab while a dialog is open never touches freed memory.
 
 ---
 
@@ -777,25 +780,6 @@ suspected, so treat this as a work list and not a list of worries.
 Anything fixed should be deleted from here in the same change, with the
 reasoning moved to the section it belongs to.
 
-### Script editor (`src/view/src/widgets/rocprofvis_script_editor.cpp`)
-
-- **`ProposeScript` during a run corrupts approval state.** It resets
-  `m_source`, `m_output` and `m_approval` but leaves
-  `m_running_source_id` set and the request in flight. The old run's
-  completion event still matches that id, so it overwrites the new
-  offer's output while approval stays `kPending` and Ask Optiq waits
-  out its deadline. Cancel or refuse the propose while a run is live,
-  and clear `m_running_source_id` on every path that leaves Running.
-- **File dialogs capture raw `this`.** `LoadFromFile` / `SaveToFile`
-  hand callbacks that capture `this` to `AppWindow::ShowOpenFileDialog` /
-  `ShowSaveFileDialog`, which hold the callback until the user
-  confirms. Closing the trace tab destroys the `ScriptEditor` first,
-  and `UpdateNativeFileDialog` can then call into freed memory; tab
-  close does not clear `m_file_dialog_callback`. Wants a `weak_ptr` or
-  a generation token, or cancelling pending dialogs on teardown. It is
-  the same shape §3's run generation solves on the binding side: a
-  callback outliving the thing it points at.
-
 ### Sandbox
 
 - **`operator.attrgetter` / `methodcaller` walk past the source
@@ -854,4 +838,4 @@ reasoning moved to the section it belongs to.
 | Source screen | `operator.attrgetter('__globals__')(...)` |
 | Interrupt retry | A bare `except:` — the present test uses `except Exception:`, which does not catch `KeyboardInterrupt`, so the retry path is untested |
 | Session lifetime | The `__del__` / cyclic-GC route. The run-generation test covers a wrapper parked on an allowlisted module, not one freed late by the collector |
-| View | `ProposeScript` during a run; tab close with a file dialog open; `GetLastScriptResult` after cancel versus after an error |
+| View | `GetLastScriptResult` after cancel versus after an error |

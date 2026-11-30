@@ -6,6 +6,7 @@
 #include "imgui.h"
 #include "implot.h"
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+#    include "agenticprofiling/rocprofvis_ai_client.h"
 #    include "remote/rocprofvis_secret_store.h"
 #endif
 #include "rocprofvis_core.h"
@@ -731,7 +732,16 @@ SettingsManager::SettingsManager()
 , m_json_path(GetStandardConfigPath())
 {}
 
-SettingsManager::~SettingsManager() { SaveSettingsJson(); }
+SettingsManager::~SettingsManager()
+{
+    SaveSettingsJson();
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+    for(std::pair<const std::string, std::string>& entry : m_assistant_token_session)
+    {
+        AssistantWipeSecret(entry.second);
+    }
+#endif
+}
 
 bool
 SettingsManager::Init()

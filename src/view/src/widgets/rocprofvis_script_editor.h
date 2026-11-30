@@ -108,6 +108,8 @@ private:
     // ImGui time at which the pending offer was first drawn, negative until it
     // has been. Run stays off for a moment after that: see RenderHeaderCard.
     double m_offer_shown_time = -1.0;
+    // Guards async file-dialog callbacks if the trace tab closes while open.
+    std::shared_ptr<bool> m_alive;
 
     EventManager::SubscriptionToken m_complete_token;
     EventManager::SubscriptionToken m_progress_token;

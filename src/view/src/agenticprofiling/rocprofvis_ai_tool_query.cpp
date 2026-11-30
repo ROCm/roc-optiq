@@ -159,6 +159,12 @@ FilterLiteral(jt::Json& value, QueryWildcard wildcard, const std::string& column
               std::string& literal_out, bool& pattern_out, std::string& error_out)
 {
     pattern_out = false;
+    if(wildcard != QueryWildcard::kNone && !value.isString())
+    {
+        error_out = "Filter on \"" + column +
+                    "\": contains and starts_with need a string value.";
+        return false;
+    }
     if(value.isString())
     {
         std::string text = value.getString();

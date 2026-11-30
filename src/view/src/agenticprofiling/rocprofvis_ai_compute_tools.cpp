@@ -1956,7 +1956,9 @@ FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
                 code = Core::String::trim_copy(line->second->content);
                 if(code.size() > ASSISTANT_PC_MAX_CODE_CHARS)
                 {
-                    code = code.substr(0, ASSISTANT_PC_MAX_CODE_CHARS) + "...";
+                    code.resize(
+                        Core::String::utf8_floor(code, ASSISTANT_PC_MAX_CODE_CHARS));
+                    code += "...";
                 }
             }
         }

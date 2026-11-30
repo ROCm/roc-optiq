@@ -40,6 +40,8 @@ Explore tools for working with tables, searching profiling data, adding annotati
 Analyzing ROCm Compute Profiler data
 ====================================
 
+Learn how to use ROCm Optiq to explore and analyze ROCm Compute Profiler data.
+
 .. raw:: html
 
    <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/qaqyOgW-y4Q?modestbranding=1" title="ROCm Optiq video tutorial: Analyzing ROCm Compute Profiler data" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>

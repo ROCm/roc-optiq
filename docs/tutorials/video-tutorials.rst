@@ -8,7 +8,7 @@
 Video tutorials
 ***************
 
-The following video tutorials provide a visual guide to using ROCm Optiq.
+The following video tutorials demonstrate how to use ROCm Optiq.
 
 Getting started
 ===============

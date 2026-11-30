@@ -3008,13 +3008,15 @@ Rules that are easy to get wrong here:
   gets `/chat/completions` appended, names the model in the body, sends
   `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
   bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
-  segment in the URL, take the
+  segment in the URL or by a path that is `/openai` alone, take the
   deployment from the Model field into the path, send
   `Ocp-Apim-Subscription-Key`, omit `model` from the body, and use
   `max_tokens` at a lower cap - that is all their API version accepts,
   and it counts visible output only. `/azure` posts
   to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
   `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
+  A longer path that merely ends in `/openai`, such as Gemini's
+  `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
   place, rather than being sniffed at each use.
 - **`temperature` and `reasoning_effort` are never sent.** Reasoning

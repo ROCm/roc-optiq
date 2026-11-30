@@ -596,6 +596,46 @@ TEST_CASE("An Azure /openai base URL routes deployments and subscription keys as
     CHECK(result.reply == "azure ok");
 }
 
+TEST_CASE("An OpenAI-compatible API on a longer path ending in /openai is not Azure",
+          "[assistant][chat][models]")
+{
+    LocalServer server;
+    server.Http().Get("/v1beta/openai/models", [](const httplib::Request& request,
+                                                  httplib::Response&      response) {
+        if(request.get_header_value("Authorization") != "Bearer secret")
+        {
+            response.status = 401;
+            return;
+        }
+        response.set_content(R"({"data":[{"id":"gemini-flash"}]})", JSON_TYPE);
+    });
+    server.Http().Post("/v1beta/openai/chat/completions",
+                       [](const httplib::Request& request, httplib::Response& response) {
+                           if(request.get_header_value("Authorization") !=
+                                  "Bearer secret" ||
+                              request.body.find("gemini-flash") == std::string::npos)
+                           {
+                               response.status = 401;
+                               return;
+                           }
+                           response.set_content(Completion("compatible ok"), JSON_TYPE);
+                       });
+    server.Start();
+
+    CHECK(ListFrom(server.Url("/v1beta/openai/"), "secret") ==
+          std::vector<std::string>{ "gemini-flash" });
+
+    for(const char* path : { "/v1beta/openai/", "/v1beta/openai/chat/completions" })
+    {
+        AssistantChatRequest request = ChatRequest(server.Url(path), "gemini-flash");
+        request.api_token            = "secret";
+        AssistantChatCall         call;
+        const AssistantChatResult result = call.Send(request);
+        CHECK(result.ok);
+        CHECK(result.reply == "compatible ok");
+    }
+}
+
 TEST_CASE("Redacting a key in place against itself does not read freed memory",
           "[assistant][key]")
 {

@@ -363,9 +363,10 @@ SettingsPanel::RenderAssistantSettings()
         SetTooltipStyled(
             "Base URL, e.g. https://api.openai.com/v1. /chat/completions is "
             "appended, and a plain-http URL with no path, such as a local "
-            "Ollama, uses /v1. Model is the deployment id when the path ends in "
-            "/azure, /azure/engines, /openai, or /openai/deployments. A path "
-            "that already contains /engines/ or /deployments/ keeps that one.");
+            "Ollama, uses /v1. Model is the deployment id when the path is "
+            "/openai or ends in /azure, /azure/engines, or /openai/deployments. "
+            "A path that already contains /engines/ or /deployments/ keeps that "
+            "one.");
     }
     // Shown under the field for as long as they apply, not in the tooltip.
     ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
@@ -405,7 +406,7 @@ SettingsPanel::RenderAssistantSettings()
     {
         SetTooltipStyled(
             "Model name sent with an OpenAI-style request. When the URL path "
-            "ends in /azure, /azure/engines, /openai, or /openai/deployments, "
+            "is /openai or ends in /azure, /azure/engines, or /openai/deployments, "
             "this is the deployment id, and it is unused when that path "
             "already names one. Default is %s.",
             ASSISTANT_DEFAULT_MODEL);

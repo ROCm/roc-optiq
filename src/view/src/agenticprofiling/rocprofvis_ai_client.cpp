@@ -176,9 +176,11 @@ EndsWith(const std::string& value, const char* suffix)
 }
 
 // Azure-style bases name the deployment in the path, which is what the /azure,
-// /engines/, /openai and /openai/deployments segments below identify. Only the
-// path is searched: a host such as azure-llm.example or a query value is not a
-// marker.
+// /engines/ and /openai/deployments segments below identify. A bare /openai
+// counts only as the whole path, where Azure and its gateways mount it:
+// OpenAI-compatible APIs end in it too, such as Gemini's /v1beta/openai. Only
+// the path is searched: a host such as azure-llm.example or a query value is
+// not a marker.
 EndpointFlavour
 FlavourFromUrl(const std::string& url)
 {
@@ -193,8 +195,7 @@ FlavourFromUrl(const std::string& url)
     const bool azure = path.find("/azure") != std::string::npos ||
                        path.find("/engines/") != std::string::npos ||
                        path.find("/openai/deployments") != std::string::npos ||
-                       EndsWith(path, "/openai") ||
-                       EndsWith(path, "/openai/chat/completions");
+                       path == "/openai" || path == "/openai/chat/completions";
     return azure ? EndpointFlavour::kAzure : EndpointFlavour::kOpenAi;
 }
 

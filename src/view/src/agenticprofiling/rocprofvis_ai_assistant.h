@@ -70,7 +70,8 @@ private:
     {
         Speaker     speaker;
         std::string text;
-        uint64_t    track_id = 0;  // kChart only
+        uint64_t    track_id    = 0;      // kChart only
+        bool        show_source = false;  // reply drawn with its markers
     };
 
     // One tool parked until the fetches behind it land.
@@ -105,7 +106,9 @@ private:
     void          RenderSelectableMessage(size_t index, const std::string& text,
                                           Colors text_color);
     MarkdownView* MessageView(size_t index);
-    void          RenderComposer();
+    // Selectable, and plain unless this is a reply left in its formatted view.
+    uint32_t MessageFlags(const ChatLine& line) const;
+    void     RenderComposer();
     // Explain this view on an empty chat, or the model's offered follow-ups
     // after a turn.
     void RenderSuggestedActions();

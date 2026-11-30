@@ -574,6 +574,14 @@ AssistantPanel::RenderMessageCard(size_t index, const ChatLine& line)
     ImGui::PopID();
 }
 
+uint32_t
+AssistantPanel::MessageFlags(const ChatLine& line) const
+{
+    // Replies are Markdown until Show source; everything else is already plain.
+    const bool plain = line.speaker != Speaker::kAssistant || line.show_source;
+    return MARKDOWN_SELECTABLE | (plain ? MARKDOWN_PLAIN : 0u);
+}
+
 MarkdownView*
 AssistantPanel::MessageView(size_t index)
 {
@@ -587,13 +595,9 @@ AssistantPanel::MessageView(size_t index)
     }
     if(m_message_views[index] == nullptr)
     {
-        // Only replies are Markdown; what the user typed and notices show as
-        // written.
-        const uint32_t format =
-            m_lines[index].speaker == Speaker::kAssistant ? 0u : MARKDOWN_PLAIN;
         m_message_views[index] = std::make_unique<MarkdownView>();
         m_message_views[index]->SetText(m_lines[index].text,
-                                        MARKDOWN_SELECTABLE | format);
+                                        MessageFlags(m_lines[index]));
     }
     return m_message_views[index].get();
 }
@@ -632,6 +636,14 @@ AssistantPanel::RenderSelectableMessage(size_t index, const std::string& text,
             ImGui::SetClipboardText(text.c_str());
             NotificationManager::GetInstance().Show("Message copied to clipboard",
                                                     NotificationLevel::Info);
+        }
+        if(index < m_lines.size() && m_lines[index].speaker == Speaker::kAssistant)
+        {
+            if(IconMenuItem(ICON_EYE, "Show source", true, m_lines[index].show_source))
+            {
+                m_lines[index].show_source = !m_lines[index].show_source;
+                view->SetText(text, MessageFlags(m_lines[index]));
+            }
         }
         ImGui::EndPopup();
     }

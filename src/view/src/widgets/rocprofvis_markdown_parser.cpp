@@ -88,16 +88,16 @@ run_length(std::string_view text, size_t at)
 // Bytes of leading spaces and tabs, and the column they reach. A tab advances
 // to the next multiple of TAB_COLUMNS, so a list nested with tabs keeps its
 // depth.
-struct column_indent_t
+struct ColumnIndent
 {
     size_t  bytes   = 0;
     int32_t columns = 0;
 };
 
-column_indent_t
+ColumnIndent
 measure_indent(std::string_view text)
 {
-    column_indent_t out;
+    ColumnIndent out;
     while(out.bytes < text.size())
     {
         const char c = text[out.bytes];
@@ -161,7 +161,7 @@ strip_quotes(std::string_view line, uint8_t max_depth, uint8_t& depth)
     depth = 0;
     while(depth < max_depth)
     {
-        const column_indent_t indent = measure_indent(line);
+        const ColumnIndent indent = measure_indent(line);
         if(indent.columns > QUOTE_MARKER_MAX_INDENT || indent.bytes >= line.size() ||
            line[indent.bytes] != '>')
         {
@@ -306,7 +306,7 @@ delimiter_row(std::string_view row, std::vector<MarkdownAlignment>& align,
     return valid;
 }
 
-struct flanking_t
+struct Flanking
 {
     bool open  = false;
     bool close = false;
@@ -316,7 +316,7 @@ struct flanking_t
 // wraps starts right after it, and closes when that text ends right before
 // it, which keeps `a * b` and `float*, int*` as written. An underscore also
 // refuses to open or close inside a word, so snake_case stays whole.
-flanking_t
+Flanking
 flank(std::string_view text, size_t at, size_t length)
 {
     const char before = at > 0 ? text[at - 1] : '\0';
@@ -325,7 +325,7 @@ flank(std::string_view text, size_t at, size_t length)
         !is_space(after) && (!is_punct(after) || is_space(before) || is_punct(before));
     const bool right =
         !is_space(before) && (!is_punct(before) || is_space(after) || is_punct(after));
-    flanking_t result;
+    Flanking result;
     result.open  = left;
     result.close = right;
     if(text[at] == '_')
@@ -453,7 +453,7 @@ find_bracket(MarkdownParserState& state, std::string_view text, size_t open)
     return close;
 }
 
-struct destination_t
+struct Destination
 {
     size_t begin = 0;
     size_t end   = 0;
@@ -469,7 +469,7 @@ skip_link_space(std::string_view text, size_t at)
 
 // The (destination "title") after a link label, starting at `at`.
 bool
-parse_destination(std::string_view text, size_t at, destination_t& out)
+parse_destination(std::string_view text, size_t at, Destination& out)
 {
     bool   valid = at < text.size() && text[at] == '(';
     size_t i     = valid ? skip_link_space(text, at + 1) : text.size();
@@ -585,13 +585,13 @@ is_break_tag(std::string_view inner)
            equals_ignore_case(trimmed, "br /");
 }
 
-struct entity_t
+struct Entity
 {
     std::string_view name;
     std::string_view text;
 };
 
-constexpr entity_t ENTITIES[] = {
+constexpr Entity ENTITIES[] = {
     { "&amp;", "&" }, { "&lt;", "<" },   { "&gt;", ">" },   { "&quot;", "\"" },
     { "&#39;", "'" }, { "&apos;", "'" }, { "&nbsp;", " " },
 };
@@ -654,10 +654,10 @@ MarkdownParser::Line(std::string_view line)
         m_indented = false;
     }
 
-    uint8_t               quote   = 0;
-    std::string_view      rest    = strip_quotes(line, MAX_NESTING, quote);
-    const column_indent_t indent  = measure_indent(rest);
-    std::string_view      content = rest.substr(indent.bytes);
+    uint8_t            quote   = 0;
+    std::string_view   rest    = strip_quotes(line, MAX_NESTING, quote);
+    const ColumnIndent indent  = measure_indent(rest);
+    std::string_view   content = rest.substr(indent.bytes);
     if(trim(content).empty())
     {
         Flush();
@@ -753,7 +753,7 @@ MarkdownParser::ContinueIndented(std::string_view line)
         ++m_code_lines;
         return true;
     }
-    const column_indent_t indent = measure_indent(rest);
+    const ColumnIndent indent = measure_indent(rest);
     if(indent.columns < INDENTED_CODE_COLUMNS)
     {
         return false;
@@ -771,13 +771,13 @@ MarkdownParser::ContinueIndented(std::string_view line)
 bool
 MarkdownParser::CodeLine(std::string_view line)
 {
-    uint8_t               quote        = 0;
-    std::string_view      rest         = strip_quotes(line, m_fence_quote, quote);
-    bool                  done         = quote < m_fence_quote;
-    const column_indent_t fence_indent = measure_indent(rest);
-    const int32_t         strip        = std::min(fence_indent.columns, m_fence_indent);
-    rest                               = strip_columns(rest, strip);
-    const std::string_view trimmed     = trim(rest);
+    uint8_t            quote        = 0;
+    std::string_view   rest         = strip_quotes(line, m_fence_quote, quote);
+    bool               done         = quote < m_fence_quote;
+    const ColumnIndent fence_indent = measure_indent(rest);
+    const int32_t      strip        = std::min(fence_indent.columns, m_fence_indent);
+    rest                            = strip_columns(rest, strip);
+    const std::string_view trimmed  = trim(rest);
     const size_t           run =
         !trimmed.empty() && trimmed[0] == m_fence ? run_length(trimmed, 0) : 0;
     if(!done && run >= m_fence_length && run == trimmed.size())
@@ -825,8 +825,8 @@ MarkdownParser::ListItem(std::string_view& content, int32_t indent,
         has_sibling = true;
         m_lists.pop_back();
     }
-    const column_indent_t spaces = measure_indent(content.substr(marker));
-    ListLevel             level;
+    const ColumnIndent spaces = measure_indent(content.substr(marker));
+    ListLevel          level;
     level.marker_indent = indent;
     const int32_t gap   = std::max(
         std::min(spaces.columns, static_cast<int32_t>(MAX_LIST_SPACES)), int32_t{ 1 });
@@ -1408,8 +1408,8 @@ MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims
     }
     else if(c == '*' || c == '_' || c == '~')
     {
-        const size_t     run  = run_length(s, at);
-        const flanking_t side = flank(s, at, run);
+        const size_t   run  = run_length(s, at);
+        const Flanking side = flank(s, at, run);
         // A tilde run is strike only at length two. Any other length
         // stays text.
         const bool marker = (side.open || side.close) && (c != '~' || run == STRONG_RUN);
@@ -1427,9 +1427,9 @@ MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims
     else if((c == '[' || (c == '!' && next == '[')) && link < 0 &&
             depth < MAX_INLINE_DEPTH)
     {
-        const size_t  label = c == '!' ? at + 1 : at;
-        const size_t  close = find_bracket(m_state, s, label);
-        destination_t target;
+        const size_t label = c == '!' ? at + 1 : at;
+        const size_t close = find_bracket(m_state, s, label);
+        Destination  target;
         if(close != NPOS && parse_destination(s, close + 1, target))
         {
             const std::string_view url =
@@ -1475,7 +1475,7 @@ MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims
     }
     else if(c == '&')
     {
-        for(const entity_t& entity : ENTITIES)
+        for(const Entity& entity : ENTITIES)
         {
             if(!took && starts_with(s.substr(at), entity.name))
             {

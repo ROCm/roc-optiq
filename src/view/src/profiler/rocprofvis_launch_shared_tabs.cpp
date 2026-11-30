@@ -337,22 +337,18 @@ RenderTargetPathRow(TargetPathRow const& row, std::string& path,
     }
     if(ImGui::BeginPopup("RecentPopup"))
     {
-        for(std::string const& recent : *row.recents)
+        for(size_t i = 0; i < (*row.recents).size(); i++)
         {
-            std::string short_name = recent;
-            if(short_name.size() > 48)
+            ImGui::PushID(static_cast<int>(i));
+            if(ImGui::Selectable(""))
             {
-                short_name = "..." + short_name.substr(short_name.size() - 45);
-            }
-            if(ImGui::Selectable(short_name.c_str(), false))
-            {
-                path     = recent;
+                path     = (*row.recents)[i];
                 modified = true;
             }
-            if(ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("%s", recent.c_str());
-            }
+            ImGui::SameLine(ImGui::GetCursorPosX());
+            ElidedText((*row.recents)[i].c_str(), ImGui::GetContentRegionAvail().x,
+                       ImGui::GetContentRegionAvail().x, Alignment_Left, false, true);
+            ImGui::PopID();
         }
         ImGui::EndPopup();
     }

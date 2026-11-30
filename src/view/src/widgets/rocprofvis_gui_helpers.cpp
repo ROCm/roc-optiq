@@ -420,7 +420,7 @@ EndTooltipStyled()
 
 bool
 ElidedText(const char* text, float available_width, float tooltip_width,
-           Alignment alignment, bool imgui_AlignTextToFramePadding)
+           Alignment alignment, bool imgui_AlignTextToFramePadding, bool elide_left)
 {
     ImGuiStyle       style      = ImGui::GetStyle();
     SettingsManager& settings   = SettingsManager::GetInstance();
@@ -437,7 +437,8 @@ ElidedText(const char* text, float available_width, float tooltip_width,
                                                   : ImGui::GetTextLineHeight()),
                       ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs |
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                          ImGuiWindowFlags_NoScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
 
     if(imgui_AlignTextToFramePadding)
     {
@@ -445,11 +446,22 @@ ElidedText(const char* text, float available_width, float tooltip_width,
     }
     if(elide)
     {
-        ImGui::PushClipRect(
-            ImGui::GetCursorScreenPos(),
-            ImGui::GetCursorScreenPos() +
-                ImVec2(available_width - elide_size.x, ImGui::GetFrameHeight()),
-            true);
+        if(elide_left)
+        {
+            ImGui::PushClipRect(ImGui::GetCursorScreenPos() + ImVec2(elide_size.x, 0.0f),
+                                ImGui::GetCursorScreenPos() +
+                                    ImVec2(available_width, ImGui::GetFrameHeight()),
+                                true);
+            ImGui::SetCursorPosX(-text_width + available_width);
+        }
+        else
+        {
+            ImGui::PushClipRect(
+                ImGui::GetCursorScreenPos(),
+                ImGui::GetCursorScreenPos() +
+                    ImVec2(available_width - elide_size.x, ImGui::GetFrameHeight()),
+                true);
+        }
     }
     else if(alignment == Alignment_Right)
     {
@@ -464,9 +476,18 @@ ElidedText(const char* text, float available_width, float tooltip_width,
     {
         ImGui::PopClipRect();
         ImGui::SameLine();
-        ImGui::SetCursorPosX(available_width - elide_size.x);
-        elide_pos = ImGui::GetCursorScreenPos();
-        ImGui::TextUnformatted(" [...]");
+        if(elide_left)
+        {
+            ImGui::SetCursorPosX(0.0f);
+            elide_pos = ImGui::GetCursorScreenPos();
+            ImGui::TextUnformatted("[...] ");
+        }
+        else
+        {
+            ImGui::SetCursorPosX(available_width - elide_size.x);
+            elide_pos = ImGui::GetCursorScreenPos();
+            ImGui::TextUnformatted(" [...]");
+        }
     }
     ImGui::EndChild();
     if(elide && tooltip_width > 0.0f)

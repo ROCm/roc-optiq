@@ -50,8 +50,8 @@ constexpr int    SCRIPT_DOT_COUNT             = 3;
 constexpr float  SCRIPT_DOT_SPACING           = 3.0f;
 constexpr float  SCRIPT_DOT_SPEED             = 5.0f;
 
-// Even-spacing sample from SCRIPTING.md so the first Run does something
-// visible against a loaded system trace.
+// Even-spacing check so the first Run does something visible against a
+// loaded system trace.
 char const* const DEFAULT_SCRIPT =
     "track = None\n"
     "for t in optiq.selection.tracks:\n"

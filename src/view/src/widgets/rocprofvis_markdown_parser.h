@@ -193,6 +193,7 @@ private:
     std::string            m_paragraph;
     bool                   m_open            = false;  // m_paragraph is a paragraph
     bool                   m_paragraph_blank = false;  // a blank line came before it
+    bool                   m_maybe_header    = false;  // it is one line with a '|'
     bool                   m_blank           = false;  // the last line was blank
     uint8_t                m_quote           = 0;
     std::vector<ListLevel> m_lists;

@@ -6,7 +6,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "imgui.h"
+#include "imgui_impl_null.h"
+
 #include <algorithm>
+#include <cfloat>
 #include <string>
 #include <vector>
 
@@ -129,6 +133,25 @@ marks(std::string_view text)
 
 constexpr const char* BULLET = "\xE2\x80\xA2 ";
 
+// Enough repeats that a scan to the end from each one is far over budget.
+constexpr size_t HOSTILE_REPEATS = 4096;
+
+constexpr size_t LONG_WORD   = 100000;
+constexpr float  VIEW_WIDTH  = 400.0f;
+constexpr float  VIEW_HEIGHT = 300.0f;
+
+std::string
+repeated(std::string_view unit, size_t count)
+{
+    std::string out;
+    out.reserve(unit.size() * count);
+    for(size_t i = 0; i < count; ++i)
+    {
+        out += unit;
+    }
+    return out;
+}
+
 }  // namespace
 
 TEST_CASE("Emphasis stays literal when it does not wrap a word", "[markdown]")
@@ -149,6 +172,21 @@ TEST_CASE("Lists keep nesting, numbers, and task boxes", "[markdown]")
 
     const std::string nested = plain("1. a\n   1. b");
     CHECK(nested == "1. a\n1. b");
+}
+
+TEST_CASE("A list number has at most nine digits", "[markdown]")
+{
+    MarkdownDocument nine;
+    REQUIRE(MarkdownParser(nine).Parse("123456789. x"));
+    REQUIRE(nine.blocks.size() == 1);
+    CHECK(nine.blocks.front().marker == MarkdownMarker::kNumber);
+
+    // Past INT32_MAX, so reading every digit would overflow the list number.
+    MarkdownDocument ten;
+    REQUIRE(MarkdownParser(ten).Parse("2147483648. x"));
+    REQUIRE(ten.blocks.size() == 1);
+    CHECK(ten.blocks.front().marker == MarkdownMarker::kNone);
+    CHECK(ten.text == "2147483648. x");
 }
 
 TEST_CASE("A tab indents a nested list", "[markdown]")
@@ -225,6 +263,36 @@ TEST_CASE("Unmatched markers parse within the step budget", "[markdown]")
     CHECK(marks(stars).find("{b}ok{/}") != std::string::npos);
 }
 
+TEST_CASE("Scans that read ahead stay within the step budget", "[markdown]")
+{
+    // Each of these is read once: a search stops at the next '<' or line break,
+    // and the lines of a paragraph do not rescan its first line.
+    const std::string angles  = repeated("<", HOSTILE_REPEATS);
+    const std::string pointed = repeated("[a](<", HOSTILE_REPEATS);
+    const std::string table_like =
+        "a | b " + std::string(LONG_WORD, 'x') + "\n" + repeated("y\n", HOSTILE_REPEATS);
+    for(const std::string& source : { angles, pointed, table_like })
+    {
+        MarkdownDocument document;
+        CHECK(MarkdownParser(document).Parse(source));
+    }
+    CHECK(plain(angles) == angles);
+    CHECK(plain(pointed) == pointed);
+
+    // Each of these reads or restyles the rest of the text from every repeat,
+    // so the budget runs out and the view shows the source as written.
+    const std::string destinations = repeated("[a](b", HOSTILE_REPEATS);
+    const std::string urls         = repeated("(http://a", HOSTILE_REPEATS);
+    const std::string nested =
+        repeated("*a ", HOSTILE_REPEATS) + repeated("a* ", HOSTILE_REPEATS);
+    for(const std::string& source : { destinations, urls, nested })
+    {
+        MarkdownDocument document;
+        CHECK_FALSE(MarkdownParser(document).Parse(source));
+        CHECK(plain(source) == source);
+    }
+}
+
 TEST_CASE("Emphasis follows CommonMark delimiter runs", "[markdown]")
 {
     CHECK(marks("*foo*") == "{i}foo{/}");
@@ -271,4 +339,47 @@ TEST_CASE("Select all copies the drawn text and clears", "[markdown]")
     CHECK(view.GetSelectedText() == "hello\nworld");
     view.ClearSelection();
     CHECK_FALSE(view.HasSelection());
+}
+
+TEST_CASE("A word wider than the view is cut across lines", "[markdown]")
+{
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    // ProggyClean gives every character the same advance.
+    ImGui::GetIO().Fonts->AddFontDefaultBitmap();
+    ImGui_ImplNull_Init();
+
+    const std::string word(LONG_WORD, 'a');
+    const std::string after = " b";
+    MarkdownView      cut;
+    MarkdownView      cut_then_word;
+    cut.SetText(word);
+    cut_then_word.SetText(word + after);
+
+    ImGui_ImplNull_NewFrame();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(VIEW_WIDTH, VIEW_HEIGHT));
+    ImGui::Begin("markdown", nullptr, ImGuiWindowFlags_NoDecoration);
+    const float  size    = ImGui::GetFontSize();
+    const float  advance = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, "a").x;
+    const size_t per_line =
+        static_cast<size_t>(ImGui::GetContentRegionAvail().x / advance);
+    cut.Render();
+    const float cut_height = ImGui::GetItemRectSize().y;
+    cut_then_word.Render();
+    const float cut_then_word_height = ImGui::GetItemRectSize().y;
+    ImGui::End();
+    ImGui::Render();
+    ImGui_ImplNullRender_RenderDrawData(ImGui::GetDrawData());
+    ImGui_ImplNull_Shutdown();
+    ImGui::DestroyContext();
+
+    REQUIRE(per_line > 0);
+    const size_t lines = (word.size() + per_line - 1) / per_line;
+    CHECK(cut_height == static_cast<float>(lines) * size);
+    // The last line of the cut word has room left, so " b" follows on it.
+    const size_t last_line = word.size() - (lines - 1) * per_line;
+    REQUIRE(last_line + after.size() <= per_line);
+    CHECK(cut_then_word_height == cut_height);
 }

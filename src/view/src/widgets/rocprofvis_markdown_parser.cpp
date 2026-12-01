@@ -42,7 +42,8 @@ constexpr int32_t QUOTE_MARKER_MAX_INDENT = 3;
 // Offsets into the drawn text are uint32_t.
 constexpr size_t MAX_MARKDOWN_BYTES = 0xffffffffu;
 // Past this many steps the parse stops and the view draws the source as plain
-// text, so a hostile reply cannot stall the UI thread.
+// text, so a hostile reply cannot stall the UI thread. A scan that reads ahead
+// pays a step per byte it reads, and a match a step per piece it restyles.
 constexpr size_t MIN_PARSE_STEPS      = 100000;
 constexpr size_t PARSE_STEPS_PER_BYTE = 64;
 
@@ -210,13 +211,14 @@ list_marker(std::string_view text, bool& ordered, int32_t& number)
 {
     size_t digits = 0;
     number        = 0;
-    while(digits < text.size() && digits <= MAX_ORDERED_DIGITS &&
+    // Nine digits at most, so number fits an int32_t. A tenth fails the check below.
+    while(digits < text.size() && digits < MAX_ORDERED_DIGITS &&
           std::isdigit(static_cast<unsigned char>(text[digits])) != 0)
     {
         number = number * DECIMAL_BASE + static_cast<int32_t>(text[digits] - '0');
         ++digits;
     }
-    ordered = digits > 0 && digits <= MAX_ORDERED_DIGITS && digits < text.size() &&
+    ordered = digits > 0 && digits < text.size() &&
               (text[digits] == '.' || text[digits] == ')');
     const bool bullet =
         !text.empty() && (text[0] == '-' || text[0] == '*' || text[0] == '+');
@@ -337,9 +339,9 @@ flank(std::string_view text, size_t at, size_t length)
 }
 
 bool
-charge(MarkdownParserState& state)
+charge(MarkdownParserState& state, size_t steps = 1)
 {
-    ++state.steps;
+    state.steps += steps;
     if(state.steps > state.limit)
     {
         state.failed = true;
@@ -469,17 +471,19 @@ skip_link_space(std::string_view text, size_t at)
 
 // The (destination "title") after a link label, starting at `at`.
 bool
-parse_destination(std::string_view text, size_t at, Destination& out)
+parse_destination(MarkdownParserState& state, std::string_view text, size_t at,
+                  Destination& out)
 {
     bool   valid = at < text.size() && text[at] == '(';
-    size_t i     = valid ? skip_link_space(text, at + 1) : text.size();
+    size_t i     = valid ? skip_link_space(text, at + 1) : at;
     if(valid && i < text.size() && text[i] == '<')
     {
-        const size_t close = text.find('>', i + 1);
-        valid              = close != NPOS;
+        // An angle destination holds no line break and no second '<'.
+        const size_t close = std::min(text.find_first_of("<>\n", i + 1), text.size());
+        valid              = close < text.size() && text[close] == '>';
         out.begin          = i + 1;
         out.end            = valid ? close : i + 1;
-        i                  = valid ? close + 1 : text.size();
+        i                  = valid ? close + 1 : close;
     }
     else if(valid)
     {
@@ -500,7 +504,10 @@ parse_destination(std::string_view text, size_t at, Destination& out)
         i       = std::min(i, text.size());
         out.end = i;
     }
-    i = skip_link_space(text, i);
+    if(valid)
+    {
+        i = skip_link_space(text, i);
+    }
     if(valid && i < text.size() && (text[i] == '"' || text[i] == '\''))
     {
         const size_t close = text.find(text[i], i + 1);
@@ -509,13 +516,13 @@ parse_destination(std::string_view text, size_t at, Destination& out)
     }
     valid     = valid && i < text.size() && text[i] == ')';
     out.after = i + 1;
-    return valid;
+    return charge(state, i - at) && valid;
 }
 
 // The length of a bare http://, https://, or www. URL at `at`, or 0. Trailing
 // punctuation and an unmatched ')' belong to the sentence around it.
 size_t
-bare_url_length(std::string_view text, size_t at)
+bare_url_length(MarkdownParserState& state, std::string_view text, size_t at)
 {
     const std::string_view rest = text.substr(at);
     const bool starts = starts_with(rest, "https://") || starts_with(rest, "http://") ||
@@ -528,6 +535,10 @@ bare_url_length(std::string_view text, size_t at)
         while(end < rest.size() && !is_space(rest[end]) && rest[end] != '<')
         {
             ++end;
+        }
+        if(!charge(state, end))
+        {
+            end = 0;
         }
         size_t opened =
             static_cast<size_t>(std::count(rest.begin(), rest.begin() + end, '('));
@@ -542,7 +553,7 @@ bare_url_length(std::string_view text, size_t at)
             }
             --end;
         }
-        end = rest.find('.') < end ? end : 0;
+        end = rest.substr(0, end).find('.') != NPOS ? end : 0;
     }
     return end;
 }
@@ -879,8 +890,7 @@ MarkdownParser::StartsBlock(std::string_view content) const
 bool
 MarkdownParser::TableStarts(std::string_view content) const
 {
-    if(!(m_open && m_paragraph.find('\n') == std::string::npos &&
-         m_paragraph.find('|') != std::string::npos))
+    if(!(m_open && m_maybe_header))
     {
         return false;
     }
@@ -941,6 +951,7 @@ MarkdownParser::Content(std::string_view content, int32_t indent)
         m_paragraph.assign(content.data(), content.size());
         m_open            = true;
         m_paragraph_blank = m_blank;
+        m_maybe_header    = content.find('|') != NPOS;
     }
 }
 
@@ -949,6 +960,7 @@ MarkdownParser::Continue(std::string_view content)
 {
     m_paragraph += '\n';
     m_paragraph.append(content.data(), content.size());
+    m_maybe_header = false;
 }
 
 void
@@ -1189,9 +1201,12 @@ MarkdownParser::TakeMatch(std::vector<Piece>& pieces, std::vector<Delim>& delims
 
     const int32_t left  = delims[opener].piece;
     const int32_t right = delims[closer].piece;
-    for(int32_t i = left + 1; i < right; ++i)
+    if(charge(m_state, static_cast<size_t>(right - left)))
     {
-        pieces[static_cast<size_t>(i)].flags |= flag;
+        for(int32_t i = left + 1; i < right; ++i)
+        {
+            pieces[static_cast<size_t>(i)].flags |= flag;
+        }
     }
 
     int32_t between = delims[closer].prev;
@@ -1430,7 +1445,7 @@ MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims
         const size_t label = c == '!' ? at + 1 : at;
         const size_t close = find_bracket(m_state, s, label);
         Destination  target;
-        if(close != NPOS && parse_destination(s, close + 1, target))
+        if(close != NPOS && parse_destination(m_state, s, close + 1, target))
         {
             const std::string_view url =
                 s.substr(target.begin, target.end - target.begin);
@@ -1454,7 +1469,13 @@ MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims
     }
     else if(c == '<')
     {
-        const size_t           close = s.find('>', at + 1);
+        // Neither an autolink nor <br> holds a second '<', so the search stops
+        // at one and a run of '<' reads each byte once.
+        size_t close = std::min(s.find_first_of("<>", at + 1), s.size());
+        if(!charge(m_state, close - at) || close == s.size() || s[close] != '>')
+        {
+            close = NPOS;
+        }
         const std::string_view inner =
             close == NPOS ? std::string_view() : s.substr(at + 1, close - at - 1);
         if(close != NPOS && is_break_tag(inner))
@@ -1487,7 +1508,7 @@ MarkdownParser::Construct(std::vector<Piece>& pieces, std::vector<Delim>& delims
     }
     else if((c == 'h' || c == 'w') && link < 0)
     {
-        const size_t length = bare_url_length(s, at);
+        const size_t length = bare_url_length(m_state, s, at);
         if(length > 0)
         {
             const std::string_view url    = s.substr(at, length);

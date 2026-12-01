@@ -541,7 +541,8 @@ if(BUILD_TESTING)
     add_test(NAME ${ISA_DATA_TEST_NAME} COMMAND ${ISA_DATA_TEST_NAME})
 
     # Parsing is its own translation unit and does not call ImGui. The tests
-    # also read the text through MarkdownView, so they still link Dear ImGui.
+    # also read text through MarkdownView and lay it out headless on Dear
+    # ImGui's null backend.
     set(MARKDOWN_TEST_NAME ${TARGET_NAME}-markdown-tests)
     add_executable(${MARKDOWN_TEST_NAME}
         src/view/test/rocprofvis_markdown_tests.cpp
@@ -550,7 +551,8 @@ if(BUILD_TESTING)
         src/view/src/widgets/rocprofvis_markdown_layout.cpp
         src/view/src/widgets/rocprofvis_markdown_layout.h
         src/view/src/widgets/rocprofvis_markdown_parser.cpp
-        src/view/src/widgets/rocprofvis_markdown_parser.h)
+        src/view/src/widgets/rocprofvis_markdown_parser.h
+        thirdparty/imgui/backends/imgui_impl_null.cpp)
     target_compile_options(${MARKDOWN_TEST_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_include_directories(${MARKDOWN_TEST_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets)

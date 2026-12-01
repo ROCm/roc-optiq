@@ -318,7 +318,8 @@ private:
                 }
                 else
                 {
-                    at = Word(ink, at, stop);
+                    Word(ink, at, stop);
+                    at = stop;
                 }
             }
         }
@@ -345,37 +346,42 @@ private:
         }
     }
 
-    // Places a word, wrapping first when it does not fit, and returns where
-    // the text resumes: before the end when the word was cut.
-    uint32_t Word(const Ink& ink, uint32_t begin, uint32_t end)
+    // Places a word, wrapping first when it does not fit. A word wider than a
+    // whole line is cut where each line runs out. What is left after a cut is
+    // measured by difference, so a long word is not measured once per line.
+    void Word(const Ink& ink, uint32_t begin, uint32_t end)
     {
-        const float width = Measure(ink, begin, end);
+        float width = Measure(ink, begin, end);
         if(!m_line_empty && m_x + m_pending.width + width > m_x1)
         {
             m_pending = Pending();
             EndLine(true);
         }
         FlushPending();
-        uint32_t stop = end;
-        if(m_line_empty && width > m_x1 - m_x0)
+        const char* text = m_doc.text.data();
+        while(begin < end)
         {
-            // Wider than a whole line: cut it where the line runs out.
-            const char* text = m_doc.text.data();
-            const char* cut  = ink.font->CalcWordWrapPosition(m_size, text + begin,
-                                                              text + end, m_x1 - m_x0);
-            if(cut <= text + begin)
+            uint32_t stop = end;
+            if(m_line_empty && width > m_x1 - m_x0)
             {
-                cut =
-                    text + begin + ImTextCountUtf8BytesFromChar(text + begin, text + end);
+                const char* cut = ink.font->CalcWordWrapPosition(m_size, text + begin,
+                                                                 text + end, m_x1 - m_x0);
+                if(cut <= text + begin)
+                {
+                    cut = text + begin +
+                          ImTextCountUtf8BytesFromChar(text + begin, text + end);
+                }
+                stop = static_cast<uint32_t>(cut - text);
             }
-            stop = static_cast<uint32_t>(cut - text);
+            const float piece = stop == end ? width : Measure(ink, begin, stop);
+            Piece(ink, begin, stop, piece);
+            if(stop < end)
+            {
+                EndLine(true);
+            }
+            width -= piece;
+            begin = stop;
         }
-        Piece(ink, begin, stop, stop == end ? width : Measure(ink, begin, stop));
-        if(stop < end)
-        {
-            EndLine(true);
-        }
-        return stop;
     }
 
     void FlushPending()

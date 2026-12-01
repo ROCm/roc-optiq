@@ -58,54 +58,35 @@ constexpr float  ASSISTANT_SEND_WIDTH     = 80.0f;
 constexpr float  ASSISTANT_COMPOSER_MIN_INPUT_WIDTH = 80.0f;
 constexpr int    ASSISTANT_COMPOSER_ICON_BUTTONS    = 3;
 constexpr int    ASSISTANT_COMPOSER_GAP_COUNT       = 4;
-// While a turn runs, the card under the transcript draws the work in Optiq's
-// own terms: trace lanes on the right, a compute die on the left, and a bus
-// joining them. A read pulls events along the lanes into the die. While the
-// model thinks the lanes hold still and flow links draw between events, the way
-// the timeline draws flow arrows; writing the answer gathers the links into one
-// point; a wait holds everything still and dim. Every colour on it comes from
-// the theme's own accent family, so it follows light and dark like the rest of
-// the panel.
-constexpr float   ASSISTANT_STAGE_HEIGHT           = 108.0f;
-constexpr float   ASSISTANT_STAGE_RADIUS           = 8.0f;
-constexpr float   ASSISTANT_STAGE_PAD              = 16.0f;
-constexpr float   ASSISTANT_ACTIVITY_RESERVE       = 245.0f;
+// While a turn runs, the card under the transcript shows a few trace lanes
+// scrolling past, with an event lighting up here and there. A read scrolls them
+// fast, thinking and writing let them drift, and a wait stops and dims them. It
+// draws only in the theme's accent colour, so it suits light and dark alike.
+constexpr int   ASSISTANT_LANES          = 3;
+constexpr float ASSISTANT_LANE_PITCH     = 10.0f;
+constexpr float ASSISTANT_EVENT_HEIGHT   = 6.0f;
+constexpr float ASSISTANT_EVENT_ROUNDING = 2.0f;
+constexpr float ASSISTANT_GLOW_PAD       = 2.0f;
+constexpr float ASSISTANT_STAGE_HEIGHT =
+    ASSISTANT_LANE_PITCH * static_cast<float>(ASSISTANT_LANES);
+// A lane is an endless row of slots, each holding one event or none.
+constexpr float ASSISTANT_SLOT_WIDTH  = 34.0f;
+constexpr float ASSISTANT_EMPTY_SLOTS = 0.3f;
+constexpr float ASSISTANT_EDGE_FADE   = 32.0f;
+constexpr float ASSISTANT_READ_SPEED  = 90.0f;
+constexpr float ASSISTANT_THINK_SPEED = 16.0f;
+constexpr float ASSISTANT_SPEED_EASE  = 5.0f;
+constexpr float ASSISTANT_WAIT_DIM    = 0.5f;
+// Every event has a beat of its own and lights up on about one beat in
+// ASSISTANT_GLINT_ODDS.
+constexpr float    ASSISTANT_GLINT_SECONDS = 1.4f;
+constexpr uint32_t ASSISTANT_GLINT_ODDS    = 8;
+
+constexpr float   ASSISTANT_ACTIVITY_RESERVE       = 167.0f;
 constexpr int64_t ASSISTANT_ACTIVITY_CLOCK_SECONDS = 1;
-constexpr int     ASSISTANT_LANES                  = 5;
-constexpr int     ASSISTANT_LANE_BLOCKS            = 32;
-constexpr float   ASSISTANT_LANE_SPEEDS[]          = { 0.84f, 1.0f, 0.9f, 1.12f, 0.96f };
-constexpr float   ASSISTANT_BLOCK_HALF_HEIGHT      = 4.5f;
-constexpr float   ASSISTANT_EDGE_FADE              = 48.0f;
-constexpr float   ASSISTANT_RULER_STEP             = 22.0f;
-constexpr int     ASSISTANT_RULER_MAJOR            = 5;
-constexpr float   ASSISTANT_HEAD_CAST              = 76.0f;
-constexpr int     ASSISTANT_DIE_TILES              = 4;
-constexpr float   ASSISTANT_DIE_SIZE               = 54.0f;
-constexpr float   ASSISTANT_DIE_INSET              = 7.0f;
-constexpr float   ASSISTANT_DIE_GAP                = 3.0f;
-constexpr float   ASSISTANT_DIE_RADIUS             = 7.0f;
-constexpr float   ASSISTANT_READ_SPEED             = 72.0f;
-constexpr float   ASSISTANT_SPEED_EASE             = 5.0f;
-constexpr float   ASSISTANT_FLASH_LENGTH           = 30.0f;
-constexpr int     ASSISTANT_FLOW_LINKS             = 3;
-constexpr float   ASSISTANT_FLOW_PERIOD            = 2.8f;
-constexpr int     ASSISTANT_FLOW_SAMPLES           = 28;
 constexpr float   ASSISTANT_SHIMMER_SPEED          = 150.0f;
 constexpr float   ASSISTANT_SHIMMER_REST           = 160.0f;
 constexpr size_t  ASSISTANT_STEP_CHIPS             = 6;
-constexpr float   ASSISTANT_TAU                    = 6.2831853f;
-static_assert(sizeof(ASSISTANT_LANE_SPEEDS) / sizeof(ASSISTANT_LANE_SPEEDS[0]) ==
-                  ASSISTANT_LANES,
-              "one scroll speed per lane");
-
-// Which wait the stage is drawing.
-enum class AssistantMotion : uint8_t
-{
-    kThink,
-    kRead,
-    kWrite,
-    kWait
-};
 
 struct ActivityWords
 {
@@ -113,31 +94,9 @@ struct ActivityWords
     const char* detail;
 };
 
-// One block of a lane's repeating pattern, before it is scrolled.
-struct LanePatternBlock
-{
-    float    x;
-    float    width;
-    float    weight;
-    uint32_t id;
-};
-
-// A block wholly on the stage this frame, for a flow link to land on.
-struct LaneBlock
-{
-    float x0;
-    float x1;
-};
-
-// One peak per cycle. A higher sharpness makes the peak narrower.
-float
-Wave(float radians, float sharpness)
-{
-    return std::pow(0.5f + 0.5f * std::sin(radians), sharpness);
-}
-
-// A 32-bit integer hash. The stage lays out its lanes and links from hashed
-// seeds, so every frame rebuilds the same pattern without storing it.
+// A 32-bit integer hash. Each event's size and highlights come from hashing
+// where it sits, one more round per choice, so every frame redraws the same
+// events without storing them.
 uint32_t
 Hash32(uint32_t x)
 {
@@ -155,577 +114,66 @@ Unit(uint32_t h)
     return static_cast<float>(h >> 8) * (1.0f / 16777216.0f);
 }
 
-// The stage's colours. What is lit has to stand out from what is idle in either
-// theme, which means a deeper accent on light and a lighter one on dark: a light
-// theme gets a white panel with its pressed accent for lit things, a dark theme
-// a panel a step below its background with its hover accent lifted toward
-// white.
-struct StagePalette
-{
-    ImU32 stage;
-    ImU32 edge;
-    ImU32 accent;
-    ImU32 hot;
-};
-
-StagePalette
-MakeStagePalette(SettingsManager& settings)
-{
-    StagePalette palette;
-    palette.accent = settings.GetColor(Colors::kAccent);
-    if(settings.GetUserSettings().display_settings.use_dark_mode)
-    {
-        palette.stage = GfxUtils::LerpColor(settings.GetColor(Colors::kBgMain),
-                                            IM_COL32(0, 0, 0, 255), 0.25f);
-        palette.edge  = ApplyAlpha(palette.accent, 0.40f);
-        palette.hot   = GfxUtils::LerpColor(settings.GetColor(Colors::kAccentHover),
-                                            IM_COL32(255, 255, 255, 255), 0.35f);
-    }
-    else
-    {
-        palette.stage = settings.GetColor(Colors::kBgPanel);
-        palette.edge  = ApplyAlpha(palette.accent, 0.28f);
-        palette.hot   = settings.GetColor(Colors::kAccentActive);
-    }
-    return palette;
-}
-
-// A lit point with a soft halo: accent light around a core in the lit colour.
+// The strip of scrolling lanes. scroll is how far the lanes have moved, and dim
+// scales every alpha so a wait can hold the strip faded.
 void
-Glow(ImDrawList* draw, ImVec2 center, float radius, ImU32 accent, ImU32 bright,
-     float strength)
+RenderActivityStage(float width, double scroll, float dim, ImU32 accent)
 {
-    draw->AddCircleFilled(center, radius * 3.2f, ApplyAlpha(accent, 0.10f * strength),
-                          24);
-    draw->AddCircleFilled(center, radius * 1.9f, ApplyAlpha(accent, 0.28f * strength),
-                          20);
-    draw->AddCircleFilled(center, radius, ApplyAlpha(bright, strength), 16);
-}
-
-int
-BuildLanePattern(int lane, float period, LanePatternBlock* out)
-{
-    uint32_t h     = Hash32(static_cast<uint32_t>(lane + 1) * 0x1252973bu);
-    float    x     = Unit(h) * 18.0f;
-    int      count = 0;
-    while(count < ASSISTANT_LANE_BLOCKS)
-    {
-        h             = Hash32(h + 0x756c4116u);
-        const float w = 8.0f + 46.0f * Unit(h) * Unit(Hash32(h ^ 0x45cc2e0au));
-        if(x + w > period - 6.0f)
-        {
-            break;
-        }
-        h                 = Hash32(h + 0xb0d6b60au);
-        out[count].x      = x;
-        out[count].width  = w;
-        out[count].weight = Unit(Hash32(h ^ 0x878050edu));
-        out[count].id     = h;
-        ++count;
-        x += w + 5.0f + 24.0f * Unit(h);
-    }
-    return count;
-}
-
-float
-PathLength(const ImVec2* points, int count)
-{
-    float total = 0.0f;
-    for(int i = 0; i + 1 < count; ++i)
-    {
-        const float dx = points[i + 1].x - points[i].x;
-        const float dy = points[i + 1].y - points[i].y;
-        total += std::sqrt(dx * dx + dy * dy);
-    }
-    return total;
-}
-
-// The point d pixels along a polyline, held at its far end.
-ImVec2
-AlongPath(const ImVec2* points, int count, float d)
-{
-    for(int i = 0; i + 1 < count; ++i)
-    {
-        const float dx  = points[i + 1].x - points[i].x;
-        const float dy  = points[i + 1].y - points[i].y;
-        const float len = std::sqrt(dx * dx + dy * dy);
-        if(len > 0.0f && d <= len)
-        {
-            return ImLerp(points[i], points[i + 1], d / len);
-        }
-        d -= len;
-    }
-    return points[count - 1];
-}
-
-// The block nearest x whose start is at or past min_x0, or null.
-const LaneBlock*
-NearestBlock(const LaneBlock* blocks, int count, float x, float min_x0)
-{
-    const LaneBlock* best      = nullptr;
-    float            best_dist = FLT_MAX;
-    for(int i = 0; i < count; ++i)
-    {
-        if(blocks[i].x0 < min_x0)
-        {
-            continue;
-        }
-        const float dist = std::fabs((blocks[i].x0 + blocks[i].x1) * 0.5f - x);
-        if(dist < best_dist)
-        {
-            best      = &blocks[i];
-            best_dist = dist;
-        }
-    }
-    return best;
-}
-
-void
-LightBlock(ImDrawList* draw, const LaneBlock& block, float y, ImU32 accent, ImU32 bright,
-           float alpha)
-{
-    const ImVec2 a(block.x0, y - ASSISTANT_BLOCK_HALF_HEIGHT);
-    const ImVec2 b(block.x1, y + ASSISTANT_BLOCK_HALF_HEIGHT);
-    draw->AddRectFilled(ImVec2(a.x - 3.0f, a.y - 3.0f), ImVec2(b.x + 3.0f, b.y + 3.0f),
-                        ApplyAlpha(accent, 0.22f * alpha), 5.0f);
-    draw->AddRectFilled(a, b, ApplyAlpha(bright, 0.95f * alpha), 2.0f);
-}
-
-/*
- * One flow link, drawn the way the timeline draws flow arrows: out of the end
- * of one event and into the start of another. It lifts over the lanes so it
- * reads against them. draw_u grows it in from the source, travel_u runs a spark
- * along it once it is whole (negative for none), and alpha fades it out.
- */
-void
-DrawFlowLink(ImDrawList* draw, ImVec2 from, ImVec2 to, float lift, float draw_u,
-             float travel_u, float alpha, ImU32 accent, ImU32 bright, bool arrow)
-{
-    const float  dx  = to.x - from.x;
-    const float  top = std::min(from.y, to.y) - lift;
-    const ImVec2 c1(from.x + dx * 0.32f, top);
-    const ImVec2 c2(to.x - dx * 0.32f, top);
-
-    ImVec2 points[ASSISTANT_FLOW_SAMPLES];
-    for(int i = 0; i < ASSISTANT_FLOW_SAMPLES; ++i)
-    {
-        const float u = draw_u * static_cast<float>(i) /
-                        static_cast<float>(ASSISTANT_FLOW_SAMPLES - 1);
-        points[i] = ImBezierCubicCalc(from, c1, c2, to, u);
-    }
-    draw->AddPolyline(points, ASSISTANT_FLOW_SAMPLES, ApplyAlpha(accent, 0.18f * alpha),
-                      ImDrawFlags_None, 6.0f);
-    draw->AddPolyline(points, ASSISTANT_FLOW_SAMPLES, ApplyAlpha(accent, 0.55f * alpha),
-                      ImDrawFlags_None, 2.6f);
-    draw->AddPolyline(points, ASSISTANT_FLOW_SAMPLES, ApplyAlpha(bright, 0.95f * alpha),
-                      ImDrawFlags_None, 1.2f);
-    if(draw_u < 1.0f)
-    {
-        Glow(draw, points[ASSISTANT_FLOW_SAMPLES - 1], 2.4f, accent, bright, alpha);
-        return;
-    }
-    if(arrow)
-    {
-        float       tx  = to.x - c2.x;
-        float       ty  = to.y - c2.y;
-        const float len = std::sqrt(tx * tx + ty * ty);
-        if(len > 0.0f)
-        {
-            constexpr float HEAD = 5.5f;
-            tx /= len;
-            ty /= len;
-            const ImVec2 base(to.x - tx * HEAD, to.y - ty * HEAD);
-            draw->AddTriangleFilled(
-                to, ImVec2(base.x - ty * HEAD * 0.55f, base.y + tx * HEAD * 0.55f),
-                ImVec2(base.x + ty * HEAD * 0.55f, base.y - tx * HEAD * 0.55f),
-                ApplyAlpha(bright, alpha));
-        }
-    }
-    if(travel_u >= 0.0f && travel_u <= 1.0f)
-    {
-        Glow(draw, ImBezierCubicCalc(from, c1, c2, to, travel_u), 2.2f, accent, bright,
-             alpha);
-    }
-}
-
-void
-RenderActivityStage(AssistantMotion motion, float width, double scroll,
-                    const StagePalette& palette)
-{
-    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(width, ASSISTANT_STAGE_HEIGHT));
-    const ImVec2 e(o.x + width, o.y + ASSISTANT_STAGE_HEIGHT);
-    ImDrawList*  draw    = ImGui::GetWindowDrawList();
-    const float  t       = static_cast<float>(ImGui::GetTime());
-    const bool   reading = motion == AssistantMotion::kRead;
-    const float  dim     = motion == AssistantMotion::kWait ? 0.55f : 1.0f;
-    const ImU32  accent  = palette.accent;
-    const ImU32  bright  = palette.hot;
-    const ImU32  stage   = palette.stage;
-
-    draw->AddRectFilled(o, e, stage, ASSISTANT_STAGE_RADIUS);
-    draw->AddRect(o, e, palette.edge, ASSISTANT_STAGE_RADIUS, ImDrawFlags_None, 1.0f);
-    draw->PushClipRect(ImVec2(o.x + 1.0f, o.y + 1.0f), ImVec2(e.x - 1.0f, e.y - 1.0f),
-                       true);
-
-    const float  lane_h = (ASSISTANT_STAGE_HEIGHT - ASSISTANT_STAGE_PAD * 2.0f) /
-                         static_cast<float>(ASSISTANT_LANES);
-    const float  die_x0 = o.x + 16.0f;
-    const float  die_y0 = o.y + (ASSISTANT_STAGE_HEIGHT - ASSISTANT_DIE_SIZE) * 0.5f;
-    const float  die_x1 = die_x0 + ASSISTANT_DIE_SIZE;
-    const float  die_y1 = die_y0 + ASSISTANT_DIE_SIZE;
-    const ImVec2 die_c((die_x0 + die_x1) * 0.5f, (die_y0 + die_y1) * 0.5f);
-    const float  bend_x = die_x1 + 7.0f;
-
-    float lane_y[ASSISTANT_LANES];
-    float pin_y[ASSISTANT_LANES];
-    float reach = 0.0f;
-    for(int i = 0; i < ASSISTANT_LANES; ++i)
+    const float  right = origin.x + width;
+    const double beat  = ImGui::GetTime() / ASSISTANT_GLINT_SECONDS;
+    ImDrawList*  draw  = ImGui::GetWindowDrawList();
+    draw->PushClipRect(origin, ImVec2(right, origin.y + ASSISTANT_STAGE_HEIGHT), true);
+    for(int lane = 0; lane < ASSISTANT_LANES; ++lane)
     {
-        const float along =
-            static_cast<float>(i) / static_cast<float>(ASSISTANT_LANES - 1);
-        lane_y[i] =
-            o.y + ASSISTANT_STAGE_PAD + lane_h * (static_cast<float>(i) + 0.5f);
-        pin_y[i] = die_y0 + ASSISTANT_DIE_SIZE * (0.2f + 0.6f * along);
-        reach    = std::max(reach, std::fabs(lane_y[i] - pin_y[i]));
-    }
-    const float port_x   = bend_x + reach + 10.0f;
-    const float lanes_x1 = e.x - ASSISTANT_STAGE_PAD;
-    const float lanes_w  = std::max(60.0f, lanes_x1 - port_x);
-    const float period   = std::max(lanes_w * 1.45f, 180.0f);
+        const float y0 = origin.y + ASSISTANT_LANE_PITCH * static_cast<float>(lane) +
+                         (ASSISTANT_LANE_PITCH - ASSISTANT_EVENT_HEIGHT) * 0.5f;
+        const float y1 = y0 + ASSISTANT_EVENT_HEIGHT;
+        draw->AddRectFilled(ImVec2(origin.x, y0), ImVec2(right, y1),
+                            ApplyAlpha(accent, 0.06f * dim),
+                            ASSISTANT_EVENT_HEIGHT * 0.5f);
 
-    // Rails and bus first, so everything that moves draws over them. Each bus
-    // runs port to die, with a 45 degree jog onto its pin.
-    ImVec2 bus[ASSISTANT_LANES][4];
-    float  bus_len[ASSISTANT_LANES];
-    for(int i = 0; i < ASSISTANT_LANES; ++i)
-    {
-        const float dy = lane_y[i] - pin_y[i];
-        bus[i][0]      = ImVec2(port_x, lane_y[i]);
-        bus[i][1]      = ImVec2(bend_x + std::fabs(dy), lane_y[i]);
-        bus[i][2]      = ImVec2(bend_x, pin_y[i]);
-        bus[i][3]      = ImVec2(die_x1, pin_y[i]);
-        bus_len[i]     = PathLength(bus[i], 4);
-        draw->AddRectFilled(ImVec2(port_x, lane_y[i] - 5.5f),
-                            ImVec2(lanes_x1, lane_y[i] + 5.5f),
-                            ApplyAlpha(accent, 0.08f * dim), 5.5f);
-        draw->AddPolyline(bus[i], 4, ApplyAlpha(accent, 0.45f * dim), ImDrawFlags_None,
-                          1.3f);
-    }
-
-    // A ruler like the timeline's, scrolling with the lanes, so the stage reads
-    // as a stretch of trace rather than a pattern.
-    const float  ruler_y      = o.y + 5.0f;
-    const double ruler_period = static_cast<double>(ASSISTANT_RULER_STEP) *
-                                static_cast<double>(ASSISTANT_RULER_MAJOR);
-    const float  ruler_shift  = static_cast<float>(std::fmod(scroll, ruler_period));
-    for(int k = 0;; ++k)
-    {
-        const float x =
-            port_x - ruler_shift + static_cast<float>(k) * ASSISTANT_RULER_STEP;
-        if(x > lanes_x1)
+        const int64_t first = static_cast<int64_t>(scroll / ASSISTANT_SLOT_WIDTH);
+        const int64_t last =
+            static_cast<int64_t>((scroll + width) / ASSISTANT_SLOT_WIDTH);
+        for(int64_t slot = first; slot <= last; ++slot)
         {
-            break;
-        }
-        if(x < port_x)
-        {
-            continue;
-        }
-        const bool  major = k % ASSISTANT_RULER_MAJOR == 0;
-        const float fade  = GfxUtils::SmoothStep((lanes_x1 - x) / ASSISTANT_EDGE_FADE);
-        draw->AddLine(ImVec2(x, ruler_y), ImVec2(x, ruler_y + (major ? 5.0f : 2.5f)),
-                      ApplyAlpha(bright, (major ? 0.45f : 0.22f) * fade * dim), 1.0f);
-    }
-
-    // The read head: the port edge lights up and casts onto the blocks
-    // arriving at it.
-    if(reading)
-    {
-        const float head_top    = lane_y[0] - 9.0f;
-        const float head_bottom = lane_y[ASSISTANT_LANES - 1] + 9.0f;
-        draw->AddRectFilledMultiColor(
-            ImVec2(port_x, head_top), ImVec2(port_x + ASSISTANT_HEAD_CAST, head_bottom),
-            ApplyAlpha(accent, 0.22f), ApplyAlpha(accent, 0.0f),
-            ApplyAlpha(accent, 0.0f), ApplyAlpha(accent, 0.22f));
-        draw->AddLine(ImVec2(port_x, head_top), ImVec2(port_x, head_bottom),
-                      ApplyAlpha(accent, 0.30f), 6.0f);
-        draw->AddLine(ImVec2(port_x, head_top), ImVec2(port_x, head_bottom),
-                      ApplyAlpha(bright, 0.85f), 1.2f);
-    }
-
-    // The lanes. A read brightens blocks as they near the port, holds the one
-    // crossing it at full strength, and sends a spark down the bus for each
-    // block that goes in; the spark lights a tile when it reaches the die.
-    float            flash[ASSISTANT_DIE_TILES * ASSISTANT_DIE_TILES] = {};
-    bool             port_hot[ASSISTANT_LANES]                         = {};
-    LaneBlock        live[ASSISTANT_LANES][ASSISTANT_LANE_BLOCKS];
-    int              live_count[ASSISTANT_LANES] = {};
-    LanePatternBlock pattern[ASSISTANT_LANE_BLOCKS];
-    for(int i = 0; i < ASSISTANT_LANES; ++i)
-    {
-        const int   count = BuildLanePattern(i, period, pattern);
-        const float shift = static_cast<float>(
-            std::fmod(scroll * ASSISTANT_LANE_SPEEDS[i], static_cast<double>(period)));
-        draw->PushClipRect(ImVec2(port_x, o.y), ImVec2(lanes_x1, e.y), true);
-        for(int b = 0; b < count; ++b)
-        {
-            for(int copy = 0; copy < 2; ++copy)
-            {
-                const float c = pattern[b].x - shift + (copy == 0 ? 0.0f : period);
-                if(c >= lanes_w || c + pattern[b].width <= 0.0f)
-                {
-                    continue;
-                }
-                const float x0 = port_x + c;
-                const float x1 = x0 + pattern[b].width;
-                const float fade = GfxUtils::SmoothStep((lanes_x1 - (x0 + x1) * 0.5f) /
-                                                        ASSISTANT_EDGE_FADE);
-                float alpha = (0.30f + 0.42f * pattern[b].weight) * fade;
-                ImU32 color = accent;
-                if(reading && c <= 0.0f)
-                {
-                    alpha       = 1.0f;
-                    color       = bright;
-                    port_hot[i] = true;
-                }
-                else if(reading)
-                {
-                    const float near =
-                        GfxUtils::SmoothStep(1.0f - c / ASSISTANT_HEAD_CAST);
-                    alpha = std::min(1.0f, alpha * (1.0f + 0.8f * near));
-                    color = GfxUtils::LerpColor(accent, bright, 0.6f * near);
-                }
-                else
-                {
-                    alpha *= 0.82f + 0.18f * std::sin(t * 1.3f + Unit(pattern[b].id) *
-                                                                      ASSISTANT_TAU);
-                }
-                draw->AddRectFilled(ImVec2(x0, lane_y[i] - ASSISTANT_BLOCK_HALF_HEIGHT),
-                                    ImVec2(x1, lane_y[i] + ASSISTANT_BLOCK_HALF_HEIGHT),
-                                    ApplyAlpha(color, alpha * dim), 2.0f);
-                if(c >= 4.0f && x1 <= lanes_x1 - 6.0f &&
-                   live_count[i] < ASSISTANT_LANE_BLOCKS)
-                {
-                    live[i][live_count[i]].x0 = x0;
-                    live[i][live_count[i]].x1 = x1;
-                    ++live_count[i];
-                }
-            }
-        }
-        draw->PopClipRect();
-
-        if(!reading)
-        {
-            continue;
-        }
-        for(int b = 0; b < count; ++b)
-        {
-            for(int copy = 0; copy < 2; ++copy)
-            {
-                const float travelled =
-                    shift - pattern[b].x - (copy == 0 ? 0.0f : period);
-                if(travelled < 0.0f)
-                {
-                    continue;
-                }
-                if(travelled <= bus_len[i])
-                {
-                    Glow(draw, AlongPath(bus[i], 4, travelled), 2.0f, accent, bright,
-                         1.0f);
-                }
-                else if(travelled <= bus_len[i] + ASSISTANT_FLASH_LENGTH)
-                {
-                    const uint32_t tile =
-                        pattern[b].id % (ASSISTANT_DIE_TILES * ASSISTANT_DIE_TILES);
-                    flash[tile] =
-                        std::max(flash[tile], 1.0f - (travelled - bus_len[i]) /
-                                                         ASSISTANT_FLASH_LENGTH);
-                }
-            }
-        }
-    }
-
-    for(int i = 0; i < ASSISTANT_LANES; ++i)
-    {
-        const ImVec2 port(port_x, lane_y[i]);
-        if(port_hot[i])
-        {
-            Glow(draw, port, 2.6f, accent, bright, 1.0f);
-        }
-        else
-        {
-            draw->AddCircleFilled(port, 2.0f, ApplyAlpha(accent, 0.70f * dim), 12);
-        }
-    }
-
-    // The die: a halo whose strength follows the phase, a solid body over it,
-    // pins on the three sides the bus does not use, and a grid of compute
-    // units. A read runs a wavefront across the grid, thinking ripples out
-    // from the middle, writing glows steadily, and a wait beats one unit.
-    float halo = 0.25f;
-    if(reading)
-    {
-        halo = 0.85f + 0.15f * std::sin(t * 3.1f);
-    }
-    else if(motion == AssistantMotion::kThink)
-    {
-        halo = 0.45f + 0.30f * Wave(t * 1.6f, 2.0f);
-    }
-    else if(motion == AssistantMotion::kWrite)
-    {
-        halo = 0.70f;
-    }
-    for(int ring = 10; ring >= 0; --ring)
-    {
-        draw->AddCircleFilled(
-            die_c, ASSISTANT_DIE_SIZE * 0.5f + static_cast<float>(ring) * 2.4f,
-            ApplyAlpha(accent, 0.032f * halo), 48);
-    }
-    if(motion == AssistantMotion::kWait)
-    {
-        const float u    = std::fmod(t * 0.45f, 1.0f);
-        const float grow = 2.0f + 12.0f * u;
-        draw->AddRect(ImVec2(die_x0 - grow, die_y0 - grow),
-                      ImVec2(die_x1 + grow, die_y1 + grow),
-                      ApplyAlpha(accent, 0.35f * (1.0f - u)),
-                      ASSISTANT_DIE_RADIUS + grow, ImDrawFlags_None, 1.2f);
-    }
-    draw->AddRectFilled(ImVec2(die_x0, die_y0), ImVec2(die_x1, die_y1), stage,
-                        ASSISTANT_DIE_RADIUS);
-    draw->AddRectFilled(ImVec2(die_x0, die_y0), ImVec2(die_x1, die_y1),
-                        ApplyAlpha(accent, 0.14f), ASSISTANT_DIE_RADIUS);
-    draw->AddRect(ImVec2(die_x0, die_y0), ImVec2(die_x1, die_y1),
-                  ApplyAlpha(accent, 0.75f * dim), ASSISTANT_DIE_RADIUS,
-                  ImDrawFlags_None, 1.2f);
-    draw->AddRect(ImVec2(die_x0 + 3.5f, die_y0 + 3.5f),
-                  ImVec2(die_x1 - 3.5f, die_y1 - 3.5f), ApplyAlpha(accent, 0.25f * dim),
-                  ASSISTANT_DIE_RADIUS - 3.0f, ImDrawFlags_None, 1.0f);
-
-    const float tile = (ASSISTANT_DIE_SIZE - ASSISTANT_DIE_INSET * 2.0f -
-                        ASSISTANT_DIE_GAP * static_cast<float>(ASSISTANT_DIE_TILES - 1)) /
-                       static_cast<float>(ASSISTANT_DIE_TILES);
-    const ImU32 pin = ApplyAlpha(accent, 0.60f * dim);
-    for(int k = 0; k < ASSISTANT_DIE_TILES; ++k)
-    {
-        const float step = ASSISTANT_DIE_INSET + tile * 0.5f +
-                           static_cast<float>(k) * (tile + ASSISTANT_DIE_GAP);
-        draw->AddLine(ImVec2(die_x0 + step, die_y0 - 4.0f), ImVec2(die_x0 + step, die_y0),
-                      pin, 1.4f);
-        draw->AddLine(ImVec2(die_x0 + step, die_y1), ImVec2(die_x0 + step, die_y1 + 4.0f),
-                      pin, 1.4f);
-        draw->AddLine(ImVec2(die_x0 - 4.0f, die_y0 + step), ImVec2(die_x0, die_y0 + step),
-                      pin, 1.4f);
-    }
-    for(int r = 0; r < ASSISTANT_DIE_TILES; ++r)
-    {
-        for(int c = 0; c < ASSISTANT_DIE_TILES; ++c)
-        {
-            const float fr  = static_cast<float>(r);
-            const float fc  = static_cast<float>(c);
-            float       lit = 0.16f;
-            if(reading)
-            {
-                lit = 0.22f + 0.78f * Wave(t * 6.0f - (fc * 0.9f + fr * 0.55f), 3.0f);
-            }
-            else if(motion == AssistantMotion::kThink)
-            {
-                const float d =
-                    std::sqrt((fr - 1.5f) * (fr - 1.5f) + (fc - 1.5f) * (fc - 1.5f));
-                lit = 0.18f + 0.70f * Wave(t * 2.2f - d * 1.6f, 3.0f);
-            }
-            else if(motion == AssistantMotion::kWrite)
-            {
-                lit = 0.40f + 0.40f * Wave(t * 1.7f + (fr + fc) * 0.6f, 1.0f);
-            }
-            else if(r == 1 && c == 2)
-            {
-                lit += 0.6f * Wave(t * 1.8f, 6.0f);
-            }
-            lit = std::min(1.0f, std::max(lit, flash[r * ASSISTANT_DIE_TILES + c]));
-            const float  pitch = tile + ASSISTANT_DIE_GAP;
-            const ImVec2 a(die_x0 + ASSISTANT_DIE_INSET + fc * pitch,
-                           die_y0 + ASSISTANT_DIE_INSET + fr * pitch);
-            const ImVec2 b(a.x + tile, a.y + tile);
-            if(lit > 0.5f)
-            {
-                draw->AddRectFilled(ImVec2(a.x - 2.0f, a.y - 2.0f),
-                                    ImVec2(b.x + 2.0f, b.y + 2.0f),
-                                    ApplyAlpha(accent, (lit - 0.5f) * 0.7f), 3.0f);
-            }
-            const ImU32 unit = GfxUtils::LerpColor(accent, bright, lit * lit);
-            draw->AddRectFilled(a, b, ApplyAlpha(unit, lit), 1.5f);
-        }
-    }
-
-    // Thinking links one event to another; writing gathers events into one
-    // point, the answer. Each link picks its blocks from its own cycle number,
-    // so it stays on the same pair for its whole life.
-    if(motion == AssistantMotion::kThink || motion == AssistantMotion::kWrite)
-    {
-        const bool   gather = motion == AssistantMotion::kWrite;
-        const ImVec2 sink(lanes_x1 - 20.0f, o.y + ASSISTANT_STAGE_HEIGHT * 0.5f);
-        for(int k = 0; k < ASSISTANT_FLOW_LINKS; ++k)
-        {
-            const float stagger =
-                static_cast<float>(k) / static_cast<float>(ASSISTANT_FLOW_LINKS);
-            const float    cycle = t / ASSISTANT_FLOW_PERIOD + stagger;
-            const float    u     = cycle - std::floor(cycle);
-            const uint32_t generation = static_cast<uint32_t>(std::floor(cycle));
-            const uint32_t slot       = static_cast<uint32_t>(k);
-            const uint32_t h = Hash32(generation * 0x230c44d1u + slot * 0xa29f24dfu + 1u);
-            const int      from_lane = static_cast<int>(h % ASSISTANT_LANES);
-            const LaneBlock* from =
-                NearestBlock(live[from_lane], live_count[from_lane],
-                             port_x + lanes_w * (0.05f + 0.40f * Unit(Hash32(h ^ 0x1u))),
-                             -FLT_MAX);
-            if(from == nullptr)
+            const uint32_t id =
+                Hash32(static_cast<uint32_t>(slot * ASSISTANT_LANES + lane));
+            if(Unit(id) < ASSISTANT_EMPTY_SLOTS)
             {
                 continue;
             }
-            const ImVec2     start(from->x1, lane_y[from_lane]);
-            ImVec2           end     = sink;
-            const LaneBlock* to      = nullptr;
-            int              to_lane = from_lane;
-            if(gather)
+            const double offset = static_cast<double>(slot) * ASSISTANT_SLOT_WIDTH;
+            const float  x0     = origin.x + static_cast<float>(offset - scroll);
+            const float  fill   = 0.3f + 0.6f * Unit(Hash32(id));
+            const float  x1     = x0 + ASSISTANT_SLOT_WIDTH * fill;
+            const float  mid    = (x0 + x1) * 0.5f;
+            const float  edge   = std::min(mid - origin.x, right - mid);
+            const float  alpha  = dim * GfxUtils::SmoothStep(edge / ASSISTANT_EDGE_FADE);
+
+            // Every event's beats are offset by a phase of its own, so the ones
+            // that light up do not start and stop together.
+            const double phase = beat + Unit(Hash32(Hash32(id)));
+            const double whole = std::floor(phase);
+            float        glint = 0.0f;
+            if(Hash32(id + static_cast<uint32_t>(whole)) % ASSISTANT_GLINT_ODDS == 0)
             {
-                if(start.x > sink.x - 40.0f)
-                {
-                    continue;
-                }
+                const float wave = std::sin(IM_PI * static_cast<float>(phase - whole));
+                glint            = wave * wave;
             }
-            else
+            if(glint > 0.0f)
             {
-                to_lane = (from_lane + 1 +
-                           static_cast<int>((h >> 12) % (ASSISTANT_LANES - 1))) %
-                          ASSISTANT_LANES;
-                const float floor_x = from->x1 + 26.0f;
-                const float want_x  = floor_x + lanes_w * 0.35f * Unit(Hash32(h ^ 0x2u));
-                to = NearestBlock(live[to_lane], live_count[to_lane], want_x, floor_x);
-                if(to == nullptr)
-                {
-                    continue;
-                }
-                end = ImVec2(to->x0, lane_y[to_lane]);
+                draw->AddRectFilled(
+                    ImVec2(x0 - ASSISTANT_GLOW_PAD, y0 - ASSISTANT_GLOW_PAD),
+                    ImVec2(x1 + ASSISTANT_GLOW_PAD, y1 + ASSISTANT_GLOW_PAD),
+                    ApplyAlpha(accent, 0.3f * glint * alpha),
+                    ASSISTANT_EVENT_ROUNDING + ASSISTANT_GLOW_PAD);
             }
-            const float draw_u = GfxUtils::SmoothStep(u / 0.42f);
-            const float alpha  = u < 0.8f ? 1.0f : 1.0f - (u - 0.8f) / 0.2f;
-            const float travel =
-                u < 0.42f ? -1.0f : GfxUtils::SmoothStep((u - 0.42f) / 0.38f);
-            LightBlock(draw, *from, lane_y[from_lane], accent, bright, alpha);
-            if(to != nullptr && draw_u >= 1.0f)
-            {
-                LightBlock(draw, *to, lane_y[to_lane], accent, bright, alpha);
-            }
-            DrawFlowLink(draw, start, end, 14.0f + 8.0f * Unit(h >> 4), draw_u, travel,
-                         alpha, accent, bright, !gather);
-        }
-        if(gather)
-        {
-            const float ring = std::fmod(t * 0.9f, 1.0f);
-            draw->AddCircleFilled(sink, 15.0f, ApplyAlpha(stage, 0.9f), 28);
-            draw->AddCircle(sink, 5.0f + 12.0f * ring,
-                            ApplyAlpha(accent, 0.45f * (1.0f - ring)), 28, 1.2f);
-            Glow(draw, sink, 3.4f + Wave(t * 3.0f, 2.0f), accent, bright, 1.0f);
+            draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
+                                ApplyAlpha(accent, ImLerp(0.3f, 1.0f, glint) * alpha),
+                                ASSISTANT_EVENT_ROUNDING);
         }
     }
     draw->PopClipRect();
@@ -2029,19 +1477,12 @@ AssistantPanel::RenderActivityCard()
                               kind == AssistantFetchKind::kTrackStatistics ||
                               kind == AssistantFetchKind::kComputeMetrics);
 
-    AssistantMotion motion = AssistantMotion::kThink;
-    if(tool_wait)
-    {
-        motion = (holding || contended) ? AssistantMotion::kWait : AssistantMotion::kRead;
-    }
-    else if(m_force_final)
-    {
-        motion = AssistantMotion::kWrite;
-    }
-
-    const float dt     = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
-    const float target = motion == AssistantMotion::kRead ? ASSISTANT_READ_SPEED : 0.0f;
-    const float ease   = 1.0f - std::exp(-dt * ASSISTANT_SPEED_EASE);
+    const bool  waiting = tool_wait && (holding || contended);
+    const float target  = waiting     ? 0.0f
+                          : tool_wait ? ASSISTANT_READ_SPEED
+                                      : ASSISTANT_THINK_SPEED;
+    const float dt      = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+    const float ease    = 1.0f - std::exp(-dt * ASSISTANT_SPEED_EASE);
     m_stream_speed += (target - m_stream_speed) * ease;
     m_stream_offset += static_cast<double>(m_stream_speed * dt);
 
@@ -2062,8 +1503,8 @@ AssistantPanel::RenderActivityCard()
     BeginPanelCard("##assistant_activity", PanelCardTone::kFrame, ASSISTANT_CARD_PADDING,
                    true, &settings);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 7.0f));
-    RenderActivityStage(motion, std::max(240.0f, ImGui::GetContentRegionAvail().x),
-                        m_stream_offset, MakeStagePalette(settings));
+    RenderActivityStage(ImGui::GetContentRegionAvail().x, m_stream_offset,
+                        waiting ? ASSISTANT_WAIT_DIM : 1.0f, accent);
 
     // The clock is drawn rather than laid out, so it sits on the title's row
     // without changing that row's height.

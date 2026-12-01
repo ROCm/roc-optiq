@@ -2840,14 +2840,11 @@ unknown tool. The label list at the top of the schema file has to grow
 with it, since that is what `AssistantToolNameList` reports and what the
 activity card titles while that tool runs. The card stays pinned under
 the transcript for the whole turn, and only in the conversation of the
-trace the turn is pinned to. Its stage follows the theme and
-draws only in the theme's accent family (`MakeStagePalette`): a white
-panel with the pressed accent for lit things on light, a panel below
-the background with the hover accent lifted toward white on dark. On it,
-trace lanes feed a compute die over a bus. A read scrolls the lanes into the die,
-thinking draws flow links between events, writing gathers them into one
-point, and a wait holds everything dim. Under it sit the title, chips,
-and one sentence about the wait. The chips come from
+trace the turn is pinned to. Its top is a strip of three trace lanes in
+the theme's accent colour, with events scrolling past and a random few
+lighting up. They scroll fast during a read, drift while the model
+thinks or writes, and stop and dim during a wait. Under the strip sit
+the title, chips, and one sentence about the wait. The chips come from
 `DescribeToolScope` in `rocprofvis_ai_assistant.cpp`, which spells out
 the tracks and window a read will really use when the call leaves them
 out, on the linked trace when the call passes `trace`. Between reads

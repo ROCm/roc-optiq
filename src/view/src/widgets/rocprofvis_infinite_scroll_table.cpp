@@ -1566,8 +1566,13 @@ InfiniteScrollTable::ExportToFile() const
     trace_filter.m_extensions = { "csv" };
     file_filters.push_back(trace_filter);
 
+    std::weak_ptr<bool> alive = m_alive;
     AppWindow::GetInstance()->ShowSaveFileDialog(
-        "Export Table", file_filters, "", [this](std::string file_path) -> void {
+        "Export Table", file_filters, "", [this, alive](std::string file_path) -> void {
+            if(alive.expired())
+            {
+                return;
+            }
             std::shared_ptr<TableRequestParams> table_params =
                 m_table_model_mutable().GetTableParams(m_table_type);
             if(table_params)

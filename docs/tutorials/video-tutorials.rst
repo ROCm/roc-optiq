@@ -8,40 +8,73 @@
 Video tutorials
 ***************
 
-The following video tutorials demonstrate how to use ROCm Optiq.
+These short videos walk through the main ROCm Optiq workflows. Each video
+links to the matching written guide for step-by-step instructions.
+
+.. _video-getting-started:
 
 Getting started
 ===============
 
-Learn how to get started with ROCm Optiq and explore its basic features.
+Open a ROCm Systems Profiler trace, find your way around the workspace, and
+navigate the Timeline View and System Topology View (5 min). For written
+instructions, see :doc:`../how-to/view-trace`.
 
 .. raw:: html
 
-   <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/rUmwUbFtMco?modestbranding=1" title="ROCm Optiq video tutorial: Getting started" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>
+   <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
+     src="https://www.youtube-nocookie.com/embed/rUmwUbFtMco"
+     title="ROCm Optiq video tutorial: Getting started"
+     allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+     allowfullscreen></iframe>
+
+.. _video-tracks-events:
 
 Tracks, events, and time ranges
 ===============================
 
-Learn how to work with tracks, events, and time ranges in ROCm Optiq.
+Select and arrange tracks, inspect events and the flows that connect them, and
+measure time with time-range selections and Measure mode (4 min). For written
+instructions, see :doc:`../how-to/view-trace`.
 
 .. raw:: html
 
-   <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/TyOR-RHeXn4?modestbranding=1" title="ROCm Optiq video tutorial: Tracks, events, and time ranges" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>
+   <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
+     src="https://www.youtube-nocookie.com/embed/TyOR-RHeXn4"
+     title="ROCm Optiq video tutorial: Tracks, events, and time ranges"
+     allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+     allowfullscreen></iframe>
+
+.. _video-tables-search:
 
 Tables, search, annotations, and settings
 =========================================
 
-Explore tools for working with tables, searching profiling data, adding annotations, and configuring settings.
+Filter and group events in Advanced Details, search the trace, and use the
+Minimap, Summary View, annotations, bookmarks, projects, and preferences
+(6 min). For written instructions, see :doc:`../how-to/customize-views`.
 
 .. raw:: html
 
-   <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/vzrfSeQNeZI?modestbranding=1" title="ROCm Optiq video tutorial: Tables, search, annotations, and settings" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>
+   <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
+     src="https://www.youtube-nocookie.com/embed/vzrfSeQNeZI"
+     title="ROCm Optiq video tutorial: Tables, search, annotations, and settings"
+     allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+     allowfullscreen></iframe>
 
-Analyzing ROCm Compute Profiler data
-====================================
+.. _video-compute-profiler:
 
-Learn how to use ROCm Optiq to explore and analyze ROCm Compute Profiler data.
+ROCm Compute Profiler data
+==========================
+
+Analyze kernel-level performance with the Summary View and roofline chart,
+Kernel Details, Table View, Profile Details, and Baseline Comparison (4 min).
+For written instructions, see :doc:`../how-to/view-analysis`.
 
 .. raw:: html
 
-   <p align="center"><iframe width="560" height="315" src="https://www.youtube.com/embed/qaqyOgW-y4Q?modestbranding=1" title="ROCm Optiq video tutorial: Analyzing ROCm Compute Profiler data" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></p>
+   <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
+     src="https://www.youtube-nocookie.com/embed/qaqyOgW-y4Q"
+     title="ROCm Optiq video tutorial: Analyzing ROCm Compute Profiler data"
+     allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+     allowfullscreen></iframe>

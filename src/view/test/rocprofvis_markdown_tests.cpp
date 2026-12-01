@@ -7,7 +7,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <string>
 #include <vector>
 
@@ -195,7 +194,7 @@ TEST_CASE("Plain text drops carriage returns", "[markdown]")
     CHECK(plain("a\r\nb\r", MARKDOWN_PLAIN | MARKDOWN_SELECTABLE) == "a\nb");
 }
 
-TEST_CASE("Unmatched markers parse within a time bound", "[markdown]")
+TEST_CASE("Unmatched markers parse within the step budget", "[markdown]")
 {
     std::string stars = "**ok** ";
     std::string ticks;
@@ -210,14 +209,15 @@ TEST_CASE("Unmatched markers parse within a time bound", "[markdown]")
         names += "_Z3foov ";
     }
 
-    const auto   start = std::chrono::steady_clock::now();
+    // Parse() is false when the step budget runs out.
+    for(const std::string& source : { stars, ticks, brackets, names })
+    {
+        MarkdownDocument document;
+        CHECK(MarkdownParser(document).Parse(source));
+    }
+
     MarkdownView view;
-    view.SetText(stars);
-    view.SetText(ticks);
-    view.SetText(brackets);
     view.SetText(names);
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(elapsed < std::chrono::milliseconds(250));
     CHECK(view.GetPlainText().find("_Z3foov") != std::string::npos);
     // A budget miss would leave the whole reply as source, markers included.
     CHECK(plain(stars).find("**ok**") == std::string::npos);

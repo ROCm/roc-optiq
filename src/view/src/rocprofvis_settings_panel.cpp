@@ -268,8 +268,8 @@ SettingsPanel::Render()
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
                 DiscardAssistantTokenEdits();
                 // Cancel restored the saved endpoint, so restore its list. OK
-                // already looked the draft up with only the key typed for it;
-                // never hand an old stored key to a newly accepted URL here.
+                // refreshed it in ApplyAssistantTokenEdits, once a host change
+                // had removed the old key.
                 if(!m_settings_confirmed)
                 {
                     RequestAssistantModels(true);

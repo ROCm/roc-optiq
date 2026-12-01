@@ -163,11 +163,13 @@ private:
     // How a piece of text is drawn.
     struct Ink
     {
-        ImFont*  font   = nullptr;
-        float    ascent = 0.0f;
-        uint32_t flags  = 0;
-        int32_t  link   = -1;
-        Role     role   = Role::kText;
+        ImFont*  font        = nullptr;
+        float    ascent      = 0.0f;
+        uint32_t flags       = 0;
+        bool     faux_bold   = false;
+        bool     faux_italic = false;
+        int32_t  link        = -1;
+        Role     role        = Role::kText;
     };
 
     // Spaces held back until the next word lands on the same line, so a line
@@ -258,17 +260,12 @@ private:
             ink.font = m_fonts.italic;
         }
         ink.flags = flags;
-        if(bold && ink.font != m_fonts.bold)
-        {
-            ink.flags |= kMarkdownFauxBold;
-        }
-        if(italic && ink.font != m_fonts.italic)
-        {
-            ink.flags |= kMarkdownFauxItalic;
-        }
-        ink.link   = link;
-        ink.role   = role;
-        ink.ascent = ink.font->GetFontBaked(size)->Ascent;
+        // The chosen face is not a bold or italic font, so Draw has to fake it.
+        ink.faux_bold   = bold && ink.font != m_fonts.bold;
+        ink.faux_italic = italic && ink.font != m_fonts.italic;
+        ink.link        = link;
+        ink.role        = role;
+        ink.ascent      = ink.font->GetFontBaked(size)->Ascent;
         return ink;
     }
 
@@ -401,18 +398,20 @@ private:
         }
         else if(begin < end)
         {
-            Fragment& fragment = m_layout.m_fragments.emplace_back();
-            fragment.x         = m_x;
-            fragment.width     = width;
-            fragment.ascent    = ink.ascent;
-            fragment.size      = m_size;
-            fragment.font      = ink.font;
-            fragment.begin     = begin;
-            fragment.end       = end;
-            fragment.flags     = ink.flags;
-            fragment.link      = ink.link;
-            fragment.role      = ink.role;
-            m_line_empty       = false;
+            Fragment& fragment   = m_layout.m_fragments.emplace_back();
+            fragment.x           = m_x;
+            fragment.width       = width;
+            fragment.ascent      = ink.ascent;
+            fragment.size        = m_size;
+            fragment.font        = ink.font;
+            fragment.begin       = begin;
+            fragment.end         = end;
+            fragment.flags       = ink.flags;
+            fragment.faux_bold   = ink.faux_bold;
+            fragment.faux_italic = ink.faux_italic;
+            fragment.link        = ink.link;
+            fragment.role        = ink.role;
+            m_line_empty         = false;
         }
         m_x += width;
     }
@@ -749,13 +748,13 @@ MarkdownLayout::Draw(ImDrawList* draw, const ImVec2& origin,
         const char*  end      = text + fragment.end;
         const int    first    = draw->VtxBuffer.Size;
         draw->AddText(fragment.font, fragment.size, position, color, begin, end);
-        if((fragment.flags & kMarkdownFauxBold) != 0)
+        if(fragment.faux_bold)
         {
             draw->AddText(fragment.font, fragment.size,
                           ImVec2(position.x + FAUX_BOLD_OFFSET, position.y), color, begin,
                           end);
         }
-        if((fragment.flags & kMarkdownFauxItalic) != 0)
+        if(fragment.faux_italic)
         {
             const float baseline = position.y + fragment.ascent;
             for(int vertex = first; vertex < draw->VtxBuffer.Size; ++vertex)

@@ -107,9 +107,12 @@ private:
         ImFont*  font   = nullptr;
         uint32_t begin  = 0;  // the range of MarkdownDocument::text drawn
         uint32_t end    = 0;
-        uint32_t flags  = 0;
-        int32_t  link   = -1;
-        Role     role   = Role::kText;
+        uint32_t flags  = 0;  // MarkdownSpanFlags from the parser
+        // No face of its own for this style, so Draw thickens or shears the one it has.
+        bool    faux_bold   = false;
+        bool    faux_italic = false;
+        int32_t link        = -1;
+        Role    role        = Role::kText;
     };
 
     // A bullet, task box, quote bar, rule, table border, or background.

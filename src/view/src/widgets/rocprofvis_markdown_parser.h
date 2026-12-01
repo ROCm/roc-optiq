@@ -33,9 +33,6 @@ enum MarkdownSpanFlags : uint32_t
     kMarkdownItalic = 1u << 1,
     kMarkdownStrike = 1u << 2,
     kMarkdownCode   = 1u << 3,
-    // Set by layout when no face of its own draws the style.
-    kMarkdownFauxBold   = 1u << 4,
-    kMarkdownFauxItalic = 1u << 5,
 };
 
 // A run of one style, as a range of MarkdownDocument::text.

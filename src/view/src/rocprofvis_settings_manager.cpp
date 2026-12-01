@@ -6,8 +6,10 @@
 #include "imgui.h"
 #include "implot.h"
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+#    include "agenticprofiling/rocprofvis_ai_client.h"
 #    include "remote/rocprofvis_secret_store.h"
 #endif
+#include "profiler/rocprofvis_launch_config.h"
 #include "rocprofvis_core.h"
 #include "rocprofvis_event_manager.h"
 #include "rocprofvis_font_manager.h"
@@ -156,6 +158,7 @@ constexpr std::array DARK_THEME_COLORS = {
     IM_COL32(225, 145, 75, 255),   // Colors::kPcSamplingPipelineStall
     IM_COL32(235, 82, 98, 255),    // Colors::kPcSamplingOtherWait
     IM_COL32(65, 195, 205, 255),   // Colors::kPcSamplingSleeping
+    IM_COL32(54, 114, 188, 255),   // Colors::kPcSamplingMetricBar
     IM_COL32(184, 183, 204, 255),  // Colors::kIsaInternal
     IM_COL32(188, 145, 235, 255),  // Colors::kIsaMatrix
     IM_COL32(108, 203, 173, 255),  // Colors::kIsaScalar
@@ -296,6 +299,7 @@ constexpr std::array LIGHT_THEME_COLORS = {
     IM_COL32(190, 100, 35, 255),   // Colors::kPcSamplingPipelineStall
     IM_COL32(204, 55, 70, 255),    // Colors::kPcSamplingOtherWait
     IM_COL32(0, 132, 155, 255),    // Colors::kPcSamplingSleeping
+    IM_COL32(32, 102, 180, 255),   // Colors::kPcSamplingMetricBar
     IM_COL32(108, 105, 131, 255),  // Colors::kIsaInternal
     IM_COL32(126, 77, 170, 255),   // Colors::kIsaMatrix
     IM_COL32(25, 120, 92, 255),    // Colors::kIsaScalar
@@ -343,11 +347,12 @@ inline constexpr const char* FLAME_LIGHT_COLORMAP_NAME   = "flame_light";
 inline constexpr const char* CONTRAST_DARK_COLORMAP_NAME = "contrast_dark";
 inline constexpr const char* CONTRAST_LIGHT_COLORMAP_NAME = "contrast_light";
 inline constexpr const char* SETTINGS_FILE_NAME           = "settings_application.json";
-inline constexpr float       COMPACT_EVENT_HEIGHT         = 6.0f;
-inline constexpr float       EVENT_LEVEL_VERTICAL_MARGIN  = 6.0f;
-inline constexpr float       EVENT_LEVEL_SPACING          = 1.0f;
-inline constexpr float       COMPACT_SCROLLBAR_SIZE      = 10.0f;
-inline constexpr float       COMPACT_SCROLLBAR_ROUNDING  = 5.0f;
+inline constexpr const char* PROFILER_RECENT_TARGETS_LOCAL_ID = "local";
+inline constexpr float       COMPACT_EVENT_HEIGHT             = 6.0f;
+inline constexpr float       EVENT_LEVEL_VERTICAL_MARGIN      = 6.0f;
+inline constexpr float       EVENT_LEVEL_SPACING              = 1.0f;
+inline constexpr float       COMPACT_SCROLLBAR_SIZE           = 10.0f;
+inline constexpr float       COMPACT_SCROLLBAR_ROUNDING       = 5.0f;
 
 SettingsManager&
 SettingsManager::GetInstance()
@@ -532,6 +537,39 @@ SettingsManager::DeserializeDisplaySettings(jt::Json& json)
 }
 
 void
+SettingsManager::SerializeTrackSettings(jt::Json& json)
+{
+    jt::Json& ts = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_TRACKS];
+    ts[JSON_KEY_SETTINGS_TRACKS_DECORATOR] =
+        static_cast<int>(m_usersettings.track_settings.decorator);
+    ts[JSON_KEY_SETTINGS_TRACKS_DECORATOR_WIDTH] = m_usersettings.track_settings.decorator_width;
+}
+
+void
+SettingsManager::DeserializeTrackSettings(jt::Json& json)
+{
+    if(json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_TRACKS].isObject())
+    {
+        jt::Json& ts = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_TRACKS];
+        if(ts[JSON_KEY_SETTINGS_TRACKS_DECORATOR].isLong())
+        {
+            const int64_t mode = ts[JSON_KEY_SETTINGS_TRACKS_DECORATOR].getLong();
+            if(mode >= 0 && mode < static_cast<int64_t>(TrackDecoratorMode::kCount))
+            {
+                m_usersettings.track_settings.decorator =
+                    static_cast<TrackDecoratorMode>(mode);
+            }
+        }
+        if(ts[JSON_KEY_SETTINGS_TRACKS_DECORATOR_WIDTH].isLong())
+        {
+            m_usersettings.track_settings.decorator_width = static_cast<int>(std::clamp<int64_t>(
+                ts[JSON_KEY_SETTINGS_TRACKS_DECORATOR_WIDTH].getLong(),
+                TRACK_DECORATOR_WIDTH_MIN, TRACK_DECORATOR_WIDTH_MAX));
+        }
+    }
+}
+
+void
 SettingsManager::SaveSettingsJson()
 {
     jt::Json settings_json;
@@ -540,6 +578,7 @@ SettingsManager::SaveSettingsJson()
     SerializeInternalSettings(settings_json);
     SerializeDisplaySettings(settings_json);
     SerializeUnitSettings(settings_json);
+    SerializeTrackSettings(settings_json);
     SerializeOtherSettings(settings_json);
     SerializeHotkeySettings(settings_json);
     SerializeProfilerSettings(settings_json);
@@ -572,14 +611,21 @@ SettingsManager::LoadSettingsJson()
         DeserializeInternalSettings(result.second);
         DeserializeDisplaySettings(result.second);
         DeserializeUnitSettings(result.second);
+        DeserializeTrackSettings(result.second);
         DeserializeOtherSettings(result.second);
         DeserializeHotkeySettings(result.second);
         DeserializeProfilerSettings(result.second);
-        DeserializeAssistantSettings(result.second);
+        const bool assistant_url_cleaned = DeserializeAssistantSettings(result.second);
         DeserializeAppWindowSettings(result.second);
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
         MigrateLegacyAssistantToken();
 #endif
+        // The file held a key inside an assistant URL. Rewritten now, as just
+        // read, so the key does not stay on disk until the next save.
+        if(assistant_url_cleaned)
+        {
+            SaveSettingsJson();
+        }
     }
     else
     {
@@ -676,15 +722,26 @@ SettingsManager::SettingsManager()
 : m_color_store(nullptr)
 , m_usersettings_default(
       { DisplaySettings{ false, 6, true, false }, UnitSettings{ TimeFormat::kTimecode },
+        TrackSettings{ TrackDecoratorMode::kTrackType, TRACK_DECORATOR_WIDTH_DEFAULT },
         false, false, LOG_VIEWER_MAX_ENTRIES_DEFAULT,
         LogViewerSettings{ LOG_VIEWER_DEFAULT_LEVEL_MASK, true, false, false, false },
-        AssistantSettings{}, false })
+        AssistantSettings{}, false,
+        get_default_remote_cache_path() })
 , m_usersettings(m_usersettings_default)
 , m_appwindowsettings({ AppWindowSettings{ true, true, true, true, false } })
 , m_json_path(GetStandardConfigPath())
 {}
 
-SettingsManager::~SettingsManager() { SaveSettingsJson(); }
+SettingsManager::~SettingsManager()
+{
+    SaveSettingsJson();
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+    for(std::pair<const std::string, std::string>& entry : m_assistant_token_session)
+    {
+        AssistantWipeSecret(entry.second);
+    }
+#endif
+}
 
 bool
 SettingsManager::Init()
@@ -861,67 +918,80 @@ SettingsManager::SerializeOtherSettings(jt::Json& json)
 {
     jt::Json& os = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_OTHER];
 
-    os[JSON_KEY_SETTINGS_DONT_ASK_BEFORE_EXIT] = m_usersettings.dont_ask_before_exit;
-    os[JSON_KEY_SETTINGS_DONT_ASK_BEFORE_TAB_CLOSE] = m_usersettings.dont_ask_before_tab_closing;
-    os[JSON_KEY_SETTINGS_LINUX_DRAG_REPAIR]         = m_usersettings.linux_drag_repair;
-    os[JSON_KEY_SETTINGS_LOG_VIEWER_MAX_ENTRIES] = m_usersettings.log_viewer_max_entries;
-
-    os[JSON_KEY_SETTINGS_LOG_VIEWER_LEVEL_MASK]    = m_usersettings.log_viewer.level_mask;
-    os[JSON_KEY_SETTINGS_LOG_VIEWER_AUTO_SCROLL]   = m_usersettings.log_viewer.auto_scroll;
-    os[JSON_KEY_SETTINGS_LOG_VIEWER_USE_REGEX]     = m_usersettings.log_viewer.use_regex;
-    os[JSON_KEY_SETTINGS_LOG_VIEWER_RELATIVE_TIME] = m_usersettings.log_viewer.relative_time;
-    os[JSON_KEY_SETTINGS_LOG_VIEWER_VISIBLE]       = m_usersettings.log_viewer.visible;
+    os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_EXIT] =
+        m_usersettings.dont_ask_before_exit;
+    os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_TAB_CLOSE] =
+        m_usersettings.dont_ask_before_tab_closing;
+    os[JSON_KEY_SETTINGS_OTHER_LINUX_DRAG_REPAIR] = m_usersettings.linux_drag_repair;
+    os[JSON_KEY_SETTINGS_OTHER_REMOTE_CACHE_PATH] = m_usersettings.remote_cache_path;
+    os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_MAX_ENTRIES] =
+        m_usersettings.log_viewer_max_entries;
+    os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_LEVEL_MASK] =
+        m_usersettings.log_viewer.level_mask;
+    os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_AUTO_SCROLL] =
+        m_usersettings.log_viewer.auto_scroll;
+    os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_USE_REGEX] =
+        m_usersettings.log_viewer.use_regex;
+    os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_RELATIVE_TIME] =
+        m_usersettings.log_viewer.relative_time;
+    os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_VISIBLE] = m_usersettings.log_viewer.visible;
 }
 
 void
 SettingsManager::DeserializeOtherSettings(jt::Json& json)
 {
     jt::Json& os = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_OTHER];
-    if(os[JSON_KEY_SETTINGS_DONT_ASK_BEFORE_EXIT].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_EXIT].isBool())
     {
         m_usersettings.dont_ask_before_exit =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_DONT_ASK_BEFORE_EXIT].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_EXIT].getBool();
     }
-    if(os[JSON_KEY_SETTINGS_DONT_ASK_BEFORE_TAB_CLOSE].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_TAB_CLOSE].isBool())
     {
         m_usersettings.dont_ask_before_tab_closing =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_DONT_ASK_BEFORE_TAB_CLOSE].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_TAB_CLOSE].getBool();
     }
-    if(os[JSON_KEY_SETTINGS_LINUX_DRAG_REPAIR].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_LINUX_DRAG_REPAIR].isBool())
     {
         m_usersettings.linux_drag_repair =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_LINUX_DRAG_REPAIR].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_LINUX_DRAG_REPAIR].getBool();
     }
-    if(os[JSON_KEY_SETTINGS_LOG_VIEWER_MAX_ENTRIES].isLong())
+    if(os[JSON_KEY_SETTINGS_OTHER_REMOTE_CACHE_PATH].isString())
     {
-        int value = static_cast<int>(os[JSON_KEY_SETTINGS_LOG_VIEWER_MAX_ENTRIES].getLong());
+        m_usersettings.remote_cache_path =
+            os[JSON_KEY_SETTINGS_OTHER_REMOTE_CACHE_PATH].getString();
+    }
+    if(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_MAX_ENTRIES].isLong())
+    {
+        int value = static_cast<int>(
+            os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_MAX_ENTRIES].getLong());
         m_usersettings.log_viewer_max_entries =
             std::clamp(value, LOG_VIEWER_MAX_ENTRIES_MIN, LOG_VIEWER_MAX_ENTRIES_MAX);
     }
-    if(os[JSON_KEY_SETTINGS_LOG_VIEWER_LEVEL_MASK].isLong())
+    if(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_LEVEL_MASK].isLong())
     {
         m_usersettings.log_viewer.level_mask =
-            static_cast<int>(os[JSON_KEY_SETTINGS_LOG_VIEWER_LEVEL_MASK].getLong());
+            static_cast<int>(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_LEVEL_MASK].getLong());
     }
-    if(os[JSON_KEY_SETTINGS_LOG_VIEWER_AUTO_SCROLL].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_AUTO_SCROLL].isBool())
     {
         m_usersettings.log_viewer.auto_scroll =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_LOG_VIEWER_AUTO_SCROLL].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_AUTO_SCROLL].getBool();
     }
-    if(os[JSON_KEY_SETTINGS_LOG_VIEWER_USE_REGEX].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_USE_REGEX].isBool())
     {
         m_usersettings.log_viewer.use_regex =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_LOG_VIEWER_USE_REGEX].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_USE_REGEX].getBool();
     }
-    if(os[JSON_KEY_SETTINGS_LOG_VIEWER_RELATIVE_TIME].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_RELATIVE_TIME].isBool())
     {
         m_usersettings.log_viewer.relative_time =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_LOG_VIEWER_RELATIVE_TIME].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_RELATIVE_TIME].getBool();
     }
-    if(os[JSON_KEY_SETTINGS_LOG_VIEWER_VISIBLE].isBool())
+    if(os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_VISIBLE].isBool())
     {
         m_usersettings.log_viewer.visible =
-            static_cast<bool>(os[JSON_KEY_SETTINGS_LOG_VIEWER_VISIBLE].getBool());
+            os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_VISIBLE].getBool();
     }
 }
 
@@ -960,6 +1030,24 @@ const float
 SettingsManager::GetEventLevelSpacing() const
 {
     return EVENT_LEVEL_SPACING;
+}
+
+// Parses a saved binding, leaving it unbound when the string is malformed or
+// does not suit the action: press actions need a key, hold actions are
+// modifiers only.
+static ImGuiKeyChord
+parse_hotkey_chord(const HotkeyActionInfo& info, const std::string& str)
+{
+    ImGuiKeyChord chord       = HotkeyManager::StringToKeyChord(str);
+    bool          has_key     = (chord & ~ImGuiMod_Mask_) != ImGuiKey_None;
+    bool          fits_action = info.type == ActionType::kPress ? has_key : !has_key;
+    bool          unparsed    = chord == ImGuiKey_None && !str.empty() && str != "None";
+    if(unparsed || (chord != ImGuiKey_None && !fits_action))
+    {
+        spdlog::warn("Ignoring invalid hotkey \"{}\" for {}", str, info.key);
+        chord = ImGuiKey_None;
+    }
+    return chord;
 }
 
 void
@@ -1006,13 +1094,11 @@ SettingsManager::DeserializeHotkeySettings(jt::Json& json)
         HotkeyBinding binding = info.default_binding;
         if(value["primary"].isString())
         {
-            binding.primary = HotkeyManager::StringToKeyChord(
-                value["primary"].getString());
+            binding.primary = parse_hotkey_chord(info, value["primary"].getString());
         }
         if(value["alternate"].isString())
         {
-            binding.alternate = HotkeyManager::StringToKeyChord(
-                value["alternate"].getString());
+            binding.alternate = parse_hotkey_chord(info, value["alternate"].getString());
         }
 
         hk_mgr.SetBinding(action_id, binding);
@@ -1037,20 +1123,69 @@ SettingsManager::GetProfilerSettings()
     return m_profilersettings;
 }
 
+std::vector<std::string>&
+SettingsManager::GetProfilerRecentTargets(ConnectionType             connection_type,
+                                          std::string const&         ssh_connection_id,
+                                          std::string const&         profiler_id,
+                                          rocprofvis_profiler_tool_t tool,
+                                          rocprofvis_profiler_operation_t operation)
+{
+    return m_profilersettings
+        .recent_targets[connection_type == ConnectionType::kLocal
+                            ? std::string(PROFILER_RECENT_TARGETS_LOCAL_ID)
+                            : ssh_connection_id][profiler_id][tool][operation];
+}
+
+void
+SettingsManager::RemoveProfilerRecentTargets(std::string const& connection_id)
+{
+    m_profilersettings.recent_targets.erase(connection_id);
+}
+
 void
 SettingsManager::SerializeProfilerSettings(jt::Json& json)
 {
     jt::Json& ps = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_PROFILER];
-    ps[JSON_KEY_SETTINGS_PROFILER_OUTPUT_DIR] = m_profilersettings.profiler_output_directory;
-    ps[JSON_KEY_SETTINGS_PROFILER_AUTO_LOAD] = m_profilersettings.auto_load_trace;
-    ps["last_preset_name"] = m_profilersettings.last_preset_name;
-    ps["last_profiler_id"] = m_profilersettings.last_profiler_id;
+    jt::Json& presets = ps["last_preset_names"];
+    presets.setObject();
+    for(std::pair<std::string const, std::string> const& entry :
+        m_profilersettings.last_preset_names)
+    {
+        presets[entry.first] = entry.second;
+    }
+    ps["last_profiler_id"]       = m_profilersettings.last_profiler_id;
     ps["last_ssh_connection_id"] = m_profilersettings.last_ssh_connection_id;
 
-    int rt_idx = 0;
-    for (auto const& t : m_profilersettings.recent_targets)
+    jt::Json& recent = ps[JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS];
+    recent.setObject();
+    for(std::pair<std::string const, ProfilerTargetsByProfiler> const& connection :
+        m_profilersettings.recent_targets)
     {
-        ps["recent_targets"][rt_idx++] = t;
+        for(std::pair<std::string const, ProfilerTargetsByTool> const& profiler :
+            connection.second)
+        {
+            for(std::pair<rocprofvis_profiler_tool_t const,
+                          ProfilerTargetsByOperation> const& tool : profiler.second)
+            {
+                for(std::pair<rocprofvis_profiler_operation_t const,
+                              std::vector<std::string>> const& operation : tool.second)
+                {
+                    if(!operation.second.empty())
+                    {
+                        jt::Json& list =
+                            recent[connection.first][profiler.first]
+                                  [std::to_string(static_cast<uint32_t>(tool.first))]
+                                  [std::to_string(
+                                      static_cast<uint32_t>(operation.first))];
+                        list.setArray();
+                        for(std::string const& target : operation.second)
+                        {
+                            list.getArray().push_back(target);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1058,17 +1193,16 @@ void
 SettingsManager::DeserializeProfilerSettings(jt::Json& json)
 {
     jt::Json& ps = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_PROFILER];
-    if(ps[JSON_KEY_SETTINGS_PROFILER_OUTPUT_DIR].isString())
+    if(ps["last_preset_names"].isObject())
     {
-        m_profilersettings.profiler_output_directory = ps[JSON_KEY_SETTINGS_PROFILER_OUTPUT_DIR].getString();
-    }
-    if(ps[JSON_KEY_SETTINGS_PROFILER_AUTO_LOAD].isBool())
-    {
-        m_profilersettings.auto_load_trace = ps[JSON_KEY_SETTINGS_PROFILER_AUTO_LOAD].getBool();
-    }
-    if(ps["last_preset_name"].isString())
-    {
-        m_profilersettings.last_preset_name = ps["last_preset_name"].getString();
+        m_profilersettings.last_preset_names.clear();
+        for(std::pair<std::string const, jt::Json>& entry : ps["last_preset_names"].getObject())
+        {
+            if(entry.second.isString())
+            {
+                m_profilersettings.last_preset_names[entry.first] = entry.second.getString();
+            }
+        }
     }
     if(ps["last_profiler_id"].isString())
     {
@@ -1078,20 +1212,59 @@ SettingsManager::DeserializeProfilerSettings(jt::Json& json)
     {
         m_profilersettings.last_ssh_connection_id = ps["last_ssh_connection_id"].getString();
     }
-    if(ps["recent_targets"].isArray())
+    if(ps[JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS].isObject())
     {
         m_profilersettings.recent_targets.clear();
-        for (jt::Json& item : ps["recent_targets"].getArray())
+        for(std::pair<std::string const, jt::Json>& connection :
+            ps[JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS].getObject())
         {
-            if (item.isString())
+            if(connection.second.isObject())
             {
-                m_profilersettings.recent_targets.push_back(item.getString());
+                for(std::pair<std::string const, jt::Json>& profiler :
+                    connection.second.getObject())
+                {
+                    if(profiler.second.isObject())
+                    {
+                        DeserializeProfilerRecentTargets(connection.first, profiler.first,
+                                                         profiler.second);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void
+SettingsManager::DeserializeProfilerRecentTargets(std::string const& connection_id,
+                                                  std::string const& profiler_id,
+                                                  jt::Json&          json)
+{
+    // Only keys naming a known tool and operation are read.
+    for(uint32_t tool = kRPVProfilerToolNone; tool < __kRPVProfilerToolLast; ++tool)
+    {
+        std::string const tool_key = std::to_string(tool);
+        if(json.contains(tool_key) && json[tool_key].isObject())
+        {
+            for(uint32_t operation = kRPVProfilerOperationDefault;
+                operation < __kRPVProfilerOperationLast; ++operation)
+            {
+                std::vector<std::string> targets =
+                    JsonUtils::GetStringArray(json[tool_key], std::to_string(operation));
+                if(!targets.empty())
+                {
+                    m_profilersettings
+                        .recent_targets[connection_id][profiler_id]
+                                       [static_cast<rocprofvis_profiler_tool_t>(tool)]
+                                       [static_cast<rocprofvis_profiler_operation_t>(
+                                           operation)] = std::move(targets);
+                }
             }
         }
     }
 }
 
 // The API keys are deliberately absent: those live in the credential store.
+// The URL is filtered here too, since Preferences may hold a half-typed one.
 void
 SettingsManager::SerializeAssistantSettings(jt::Json& json)
 {
@@ -1101,7 +1274,8 @@ SettingsManager::SerializeAssistantSettings(jt::Json& json)
     {
         jt::Json& entry = as[JSON_KEY_SETTINGS_ASSISTANT_PROVIDERS][i++];
         entry[JSON_KEY_SETTINGS_ASSISTANT_NAME]         = provider.name;
-        entry[JSON_KEY_SETTINGS_ASSISTANT_ENDPOINT_URL] = provider.endpoint_url;
+        entry[JSON_KEY_SETTINGS_ASSISTANT_ENDPOINT_URL] =
+            AssistantStorableUrl(provider.endpoint_url);
         entry[JSON_KEY_SETTINGS_ASSISTANT_MODEL]        = provider.model;
     }
     as[JSON_KEY_SETTINGS_ASSISTANT_ACTIVE] =
@@ -1113,7 +1287,7 @@ SettingsManager::SerializeAssistantSettings(jt::Json& json)
  * Makes every endpoint name distinct, and gives an unnamed one a name.
  *
  * The name is the credential-store key, so two endpoints sharing one would
- * share a key: the token entered for one host would be posted to the other's.
+ * share an entry: saving a key for one would overwrite the other's.
  * Nothing in the UI creates a duplicate, but a hand-edited settings file can,
  * and that is exactly the case where the mistake is invisible. Suffixing is
  * better than dropping the endpoint, which would silently lose a configuration.
@@ -1148,7 +1322,7 @@ SettingsManager::MakeAssistantProviderNamesUnique()
     }
 }
 
-void
+bool
 SettingsManager::DeserializeAssistantSettings(jt::Json& json)
 {
     jt::Json& as = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_ASSISTANT];
@@ -1201,6 +1375,23 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
         m_usersettings.assistant.providers.push_back(provider);
     }
 
+    // An older or hand-edited file may hold a key in the URL. Dropped from
+    // memory here, so use matches storage, and the caller rewrites the file.
+    bool url_cleaned = false;
+    for(AssistantProvider& provider : m_usersettings.assistant.providers)
+    {
+        const std::string storable = AssistantStorableUrl(provider.endpoint_url);
+        if(storable != provider.endpoint_url)
+        {
+            spdlog::warn("Removed credentials or query parameters from the saved URL "
+                         "of assistant endpoint \"{}\". Put its key in Edit > "
+                         "Preferences > Assistant.",
+                         provider.name);
+            provider.endpoint_url = storable;
+            url_cleaned           = true;
+        }
+    }
+
     m_usersettings.assistant.active = 0;
     if(as[JSON_KEY_SETTINGS_ASSISTANT_ACTIVE].isLong())
     {
@@ -1211,6 +1402,7 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
             m_usersettings.assistant.active = static_cast<size_t>(active);
         }
     }
+    return url_cleaned;
 }
 
 const AssistantProvider*
@@ -1222,6 +1414,18 @@ SettingsManager::GetActiveAssistantProvider() const
         return nullptr;
     }
     return &providers[m_usersettings.assistant.active];
+}
+
+void
+SettingsManager::SetActiveAssistantModel(const std::string& model)
+{
+    std::vector<AssistantProvider>& providers = m_usersettings.assistant.providers;
+    if(model.empty() || m_usersettings.assistant.active >= providers.size())
+    {
+        return;
+    }
+    providers[m_usersettings.assistant.active].model = model;
+    SaveSettingsJson();
 }
 
 void

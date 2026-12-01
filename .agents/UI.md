@@ -118,6 +118,13 @@ Output executable:
 
 CMake options worth knowing:
 
+- `ROCPROFVIS_ENABLE_EXPERIMENTAL` - umbrella that flips the default of
+  every in-development option below (profiler, remote, Ask Optiq,
+  scripting, trace compare, multi-window) to on; an explicit
+  `-DROCPROFVIS_ENABLE_<X>=OFF` still wins. CI experimental builds set only
+  this, so new in-development options need no workflow change. Add new ones
+  with `${ROCPROFVIS_EXPERIMENTAL_DEFAULT}` as the default.
+  `ROCPROFVIS_ENABLE_PROFILER_HUB` is intentionally excluded while unstable.
 - `ROCPROFVIS_ENABLE_INTERNAL_BANNER` - draws a watermark on internal builds.
 - `ROCPROFVIS_DEVELOPER_MODE` - enables extra menus, the Debug Window, and
   `ComputeTester`. Guarded with `#ifdef ROCPROFVIS_DEVELOPER_MODE` in code.
@@ -460,7 +467,7 @@ AppWindow (singleton, RocWidget)
 |   +-- [2] status bar (RocCustomWidget calling AppWindow::RenderStatusBar)
 +-- WelcomePage              : empty-state landing page
 +-- CompareFilesDialog       : two-trace compare modal (File > Compare, ROCPROFVIS_ENABLE_TRACE_COMPARE)
-+-- m_settings_panel        : SettingsPanel (modal, opened via menu)
++-- m_settings_panel        : SettingsPanel (modal, opened via menu or AppWindow::ShowSettings(category))
 +-- m_confirmation_dialog   : ConfirmationDialog
 +-- m_message_dialog        : MessageDialog
 +-- ProfilerLauncherDialog   : optional profiler UI
@@ -528,6 +535,14 @@ State of note:
   inline by `AppWindow::Render()` before this view, not slotted in.
 - `m_tab_container` (`shared_ptr<TabContainer>`) - the project tabs;
   source name is `TAB_CONTAINER_SRC_NAME` (`"MainTabContainer"`).
+  `RenderTabContextMenu(tab)` is wired in as its context-menu callback
+  and offers "Copy file name" (the tab label) and "Copy full path" (the
+  tab id, which is what the tab tooltip shows). A compare tab has no
+  single file - its id is the synthetic `compare://a|b` - so
+  `GetTabCompareSources(tab)` pulls the `CompareSourceInfo` list off the
+  project's `TraceDataModel` and both entries become submenus listing
+  each source by its A / B badge, plus an "All" entry that copies every
+  value one per line.
 - `m_projects` (`unordered_map<string, unique_ptr<Project>>`) - one
   entry per normal trace path or synthetic compare ID.
 - `m_provider_cleanup_jobs` - async cleanup of in-flight `DataProvider`
@@ -687,6 +702,12 @@ lands that far below the cursor.
   `m_disabled_tooltip`. `SetTabEnabled(id, enabled, disabled_tooltip)` updates
   both properties at runtime. Programmatic selection ignores disabled tabs, and
   disabling the active tab selects the first enabled tab.
+- `SetTabContextMenuCallback(cb)` - opt into a right-click menu on the
+  tab headers. The container tracks which tab was right-clicked (by id,
+  so closing a tab cannot retarget an open menu), opens the popup after
+  the tab bar with default spacing restored, and calls `cb` with that
+  `TabItem` to fill in the entries. Without a callback tabs have no
+  context menu.
 
 ### 7.6 `rocprofvis_gui_helpers.{h,cpp}` - low-level UI helpers
 
@@ -870,7 +891,14 @@ Ask Optiq offers a script through `OptiqActions::ProposeScript`, which
 fills this tab and selects it; nothing runs until the user presses Run
 or Reject. `ScriptApproval` is that state machine, and
 `ScriptExecuteCompleteEvent` is filtered by trace source id because
-every editor hears every one of them.
+every editor hears every one of them. The source is read-only while an
+offer waits, and Run is disabled for `SCRIPT_OFFER_MIN_READ_SECONDS`
+after the offer first draws: it lands under a Run button that was
+already there, so a click aimed at the user's own script must not run
+the new one. A press that began before the offer drew is ignored for the
+same reason, however long it was held. Save writes the text as it was
+when Save was pressed, so an offer that lands while the dialog is open
+is not saved under the name the user picked for their own script.
 
 ## 8. Track Item Hierarchy
 
@@ -1520,7 +1548,8 @@ layout with a missing, numeric, or duplicate block id, or an arrow whose
 `from`/`to` names no block; the caller then falls back to the next layout
 source instead of drawing disconnected arrows.
 - `MemChartMetricRef` - references a metric by its full dotted id
-  `category.table.entry` (e.g. "3.1.0").
+  `category.table.entry` (e.g. "3.1.0"), read from a content item's or
+  arrow's `metric_id` key.
 - `MemChartLayout` - the parsed set of blocks + arrows plus a `version`.
   No ImGui is pulled into the model file.
 
@@ -1529,7 +1558,7 @@ table (block rows + arrow rows keyed by block id). `LoadWorkloadLayout()`
 resolves a layout in priority order: a temporary dev override at
 `<config-dir>/memory_chart.json` (forced template, metric ids remapped; remove
 once template selection is stable) -> the per-workload JSON blob in
-`compute_workload.memory_chart_extdata` (dotted metric ids, used as authored)
+`compute_workload.memory_chart_layout_extdata` (dotted metric ids, used as authored)
 -> an **architecture-specific embedded layout** (picked from the workload's
 `gpu_arch`: an exact key such as gfx950, else a family file whose trailing
 `x` is a wildcard, e.g. `gfx115x` for gfx1151; metric ids are remapped by
@@ -1646,13 +1675,52 @@ The ISA implementation is organized as follows:
   `SourceCodeWidget`, `IsaCodeWidget`, their shared `LineSelection`, and
   `CodeLoadState` (not loaded, loading, loaded, or failed).
   `BaseCodeWidget` shares row layout, selection, hover, and cached scroll navigation.
+  Both tables scroll horizontally when the visible fixed columns plus a 40-character
+  code column exceed the pane width. The minimum follows resolved column visibility,
+  saved widths, and the current font; code stretches to fill wider panes.
   Each widget delegates sampling cells and headers to its composed
   `SamplingStateRenderer`; the cell returns clicks to the widget's row selection.
   Each widget directly balances table begin/end and style pushes, including
   skipped-table paths. Row styles begin after headers; centered line-number headers
   are rendered directly.
-- `rocprofvis_compute_sampling_state_renderer.{h,cpp}` owns the common sampling
-  column, bar, header color legend, and tooltip for `IsaDataBuilder::SamplingRow`.
+- `rocprofvis_compute_sampling_state_renderer.{h,cpp}` owns the sampling columns,
+  bars, header color legend, tooltips, and sampled-percentage cells for
+  `IsaDataBuilder::SamplingRow`.
+  Its `Metric` enum identifies Sampling State, wave occupancy, and active threads.
+  `SetupColumns`, `RenderHeaders`, and `RenderCells` share that contiguous column
+  order. Compile-time assertions check the metric array against the enum, both
+  widgets' sampling-column positions, and their total column counts. Sampling State
+  is visible by default; both percentage columns use
+  `DefaultHide` and can be enabled independently through the native header menu.
+  Each cell builds a stack-local `BarPresentation` and uses one `DrawBar` path,
+  without reaggregation. The presentation carries the fill percentage, color,
+  availability, and a `show_value` option. Only a stacked state bar borrows its input
+  row through `breakdown` for the duration of drawing; no per-row segment allocation
+  or retained row pointer is needed.
+  Line numbers use `NoReorder` and stay first. All three sampling columns are
+  resizable, hideable, and reorderable. Their normal table headers retain context
+  menus during loading/failure and share the existing header-tooltip content
+  through `RenderHeaderWithTooltip`. Sampling State restores its color legend.
+  Percentages use one
+  decimal place over a monochrome `kPcSamplingMetricBar` fill on a fixed 0-100% scale.
+  All modes share rectangular geometry, the `kBorderGray` outline around the filled
+  extent, clipping, and value-label layout. Sampling State uses `show_value = false`;
+  the two percentage modes use `true`. `DrawBarValue` uses `kTextOnAccent` inside
+  fills that fit the label, or `kTextMain` beside short fills. Narrow columns that
+  cannot fit either segment clip the same label in both colors at the fill boundary.
+  Measured zero has no fill and shows `0.0%`; unavailable percentages show only a
+  dim em dash. All modes share cell hit testing and forward clicks to row selection even
+  when unavailable, and retained state metrics render while stall details fail or
+  reload. Their availability is independent of the issued/stalled bar breakdown.
+  Metric cells and the Sampling State tooltip share `RenderMetricValue` and
+  `GetMetricStatusText`, including loading, failure, invalid, no-sample, and
+  unrecorded statuses. Metric-cell tooltips show only the percentage with any brief
+  availability status and the row's sample count. `CodePane` selects instruction
+  or source aggregation explanations for headers only; cell tooltips and the
+  Sampling State metric summary contain no descriptive paragraphs.
+  `IsaDataBuilder::FormatSamplePercentage` shares one-decimal
+  formatting between cells and tooltips, preserves measured zero, and returns an
+  em dash for missing/invalid summaries.
   Each hovered valid cell builds one local list of tooltip rows (label, color,
   formatted count, formatted percentage), ordered as issued, stall reasons,
   unclassified stalls, and unclassified progress. Layout and drawing consume that
@@ -1676,6 +1744,12 @@ The ISA implementation is organized as follows:
   `SampleCounts::invalid_counts` preserves invalid contributors and saturated
   overflow through every grouping stage; percentages and bar shares stay unavailable
   when that flag is set. Known invalid counts take precedence over missing fields.
+  Sampled wave occupancy and active-thread measurements have independent
+  `PercentageSummary` values on `SamplingRow`. `SamplePercentage` retains each
+  metric's unrounded weighted sum, sample count, and missing/invalid flags in
+  `PreparedSamplingData::metrics_by_instruction`. Both instruction and source
+  grouping reuse the same checked accumulator; progress-count validity does not
+  determine whether either sampled metric is available.
   `roc-optiq-isa-data-tests` exercises this interpretation under `BUILD_TESTING`
   without a database or GPU.
 
@@ -1686,15 +1760,15 @@ completion prepares sampling once and updates both panes from the same snapshot.
 reset. Later source/ISA layer arrivals and cached source-file changes reuse it,
 without rebuilding sample counts or normalizing OTHER_WAIT again. Source mappings
 are taken from current source-layer data rather than frozen in the sampling
-snapshot, so correlations arriving after sampling remain correct. Column visibility
-does not reaggregate rows. Instruction storage survives source and sampling updates.
+snapshot, so correlations arriving after sampling remain correct. Changing metric
+column visibility does not reaggregate rows. Instruction storage survives source and sampling updates.
 The widgets address columns through named `IsaColumn` and `SourceColumn` logical
 indices; `SetupColumns` and `RenderHeaders` keep registration and header rendering separate
 from the clipped row loop. `SamplingStateRenderer` keeps tooltip summary, table,
 footer, and size measurement separate, with one prepared tooltip-row list for
 both measurement and drawing. `SamplingStateRenderer::CodePane` identifies the
-header's ISA/source context explicitly. Single-argument widget constructors are
-explicit; value-producing APIs and click/status results use `[[nodiscard]]`.
+headers' ISA/source context explicitly. Single-argument widget
+constructors are explicit; value-producing APIs and click/status results use `[[nodiscard]]`.
 Source selection is shared through `LineSelection`, with no unused forwarding getters.
 Source-file dropdown items use the complete source UUID in their ImGui ID scope,
 so equal basenames remain independently selectable without truncating 64-bit IDs.
@@ -1721,10 +1795,9 @@ using that button's reserved width. Both icon and text
 show the standard themed tooltip explaining that profiling data interpretation,
 displayed values, layout, and controls may change in future releases. The notice
 remains visible when no source file is available or the source pane is hidden.
-The button wraps to another row when the notice would overlap it. Sampling State visibility
-is controlled only by each table's native
-header context menu; there is no sampling-details button or global visibility
-flag. PC-sampling data is fetched
+The button wraps to another row when the notice would overlap it. Each pane's
+sampling-column header selects Sampling State, Wave occupancy %, or Active threads %;
+there is no sampling-details button or global selection flag. PC-sampling data is fetched
 through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling` in three
 independent layers:
 
@@ -1741,10 +1814,10 @@ independent layers:
   of column visibility. The View asks the controller for PC sample states plus stall-reason
   rows and lookups, explicitly excluding instruction-sample metadata that this
   view does not consume. The projection uses each state's UUID, instruction
-  UUID and total count, plus nullable issued and stall counts, together with
-  the stall-reason rows and lookup text. A controller getter returns
-  `kRocProfVisResultNotLoaded` for a nullable count that was not measured, and
-  `DataProvider` preserves that distinction with `std::optional`.
+  UUID and total count, plus nullable issued/stall counts and wave-occupancy /
+  active-thread percentages, together with the stall-reason rows and lookup text.
+  A controller getter returns `kRocProfVisResultNotLoaded` for an unmeasured count
+  or percentage, and `DataProvider` preserves that distinction with `std::optional`.
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
@@ -1765,14 +1838,13 @@ instruction's usable total sample count, used to scale Sampling State bars. Both
 ISA and source maxima exclude rows with invalid counts; missing progress alone
 still permits a total-sample bar, including host-trap captures.
 
-The table uses `IsaCodeSamplingState` as its ID so the previous seven-column layout
-does not override these defaults. Subsequent visibility, width, and order choices
-use normal ImGui persistence. All four columns remain registered while sampling
-loads, and Sampling State stays available in the header menu. Hiding or showing
-columns does not start, cancel, or repeat data requests. No application-owned
-sampling visibility state overrides the saved ImGui preference. The ISA table
-enables `Reorderable`, so users can drag any visible column header to change its
-display order; headers and cells address logical indices after reordering.
+The table uses `IsaCodeSamplingColumns` as its ID so previous dropdown layouts
+cannot restore incompatible logical indices. Width, visibility, and permitted
+column-order choices use normal ImGui persistence. All six columns remain
+registered while sampling loads. Wave occupancy and active threads are hidden by
+default and appear between Sampling State and Offset when enabled. Changing
+column visibility does not start, cancel, or repeat data requests.
+The remaining headers and cells address logical indices after reordering.
 
 ISA mnemonic colouring is prepared by `IsaDataBuilder::BuildInstructions`. Each
 `IsaRow` owns its original instruction string, byte offsets for its first token,
@@ -1809,8 +1881,9 @@ uppercase hexadecimal, not an absolute runtime address. Right-clicking an offset
 ISA instruction, or source-code line opens its copy context menu. Offset and `#`
 use `NoResize` so their calculated widths follow data and font changes. The `#`
 width is measured with the active code font during rendering. ISA and Sampling
-State remain resizable; Sampling State and Offset are hideable through the header
-context menu. The source table supports the same native column menu. Both menus
+State and both percentage columns remain resizable; Offset and the three sampling
+columns are hideable through the header context menu. The source table supports the same
+native column menu. Both menus
 use the application's default window padding, matching event-table menus.
 
 Sampling State consumes the prepared `SamplingSummary` from
@@ -1821,7 +1894,9 @@ count does not exceed total samples. Genuine zero total/issued/stalled counts
 remain valid. Mismatched reason classifications are reported separately and retain
 bounded normalization when the progress counts themselves are valid.
 
-Sampling State draws a thin stacked bar: issued observations come first in the
+The common `DrawBar` draws Sampling State as a stacked bar using `SAMPLING_BAR_HEIGHT_FRACTION`
+as both percentage modes (90% of the text-line height), centered within the row.
+Issued observations come first in the
 success green, followed by every stall reason in descending count and then name
 order. Total bar length is normalized to the hottest displayed instruction.
 The issued portion uses issued samples over that maximum. Reason segments divide
@@ -1857,6 +1932,18 @@ progress rows explain gray portions. The issued row remains available when no
 stalled samples exist, including genuine zero counts. Counts use separators.
 Cell tooltips have no title or verbose reason descriptions and retain mismatch
 warnings. These are sample observations, not cycle latency.
+
+The Sampling State tooltip also includes a compact wave-occupancy / active-thread
+summary outside the scrollable reason list, regardless of the selected column metric.
+Values use the same one-decimal formatter as the columns. Unavailable values carry
+brief loading, load-failed, invalid, no-sample, or unrecorded labels. Metric-cell
+tooltips show the percentage and sample count without descriptive text; the
+Sampling State metric summary likewise omits descriptive text. Retained metrics
+remain visible when
+issued/stalled counts or stall details are unavailable. Metric headers explain the
+profiler-reported measurements, their own 0-100% scale, and aggregation; active-thread
+percent is explicitly separate from issued/stalled sample shares. Database field
+names, grouping keys, source-mapping details, and formulas remain developer-only.
 
 The Sampling State column fits its header and the widest displayed name, capped by the character limit
 and viewport width. All legend columns receive explicit fixed widths with
@@ -1910,11 +1997,10 @@ central `kPcSampling*` dark/light theme palette. Green is reserved for issued
 samples; ALU dependencies use indigo, scheduler arbitration uses the native accent
 blue, and other waits use coral. Unknown reason names are preserved in gray.
 The source table defaults to `# | Sampling State | Source code`, using table ID
-`SourceCodeSamplingState` so earlier two-column preferences do not override the new
-default. Sampling State is visible by default, hideable, resizable, and reorderable.
-Both panes use their own header context menus to hide or show Sampling State,
-including while data loads. The source text remains
-selectable and copyable when sampling is hidden or reordered.
+`SourceCodeSamplingColumns` to isolate the layout from saved dropdown column
+indices. Wave occupancy and active threads are registered between Sampling State
+and Source code, hidden by default, and independently enabled through the header
+context menu. Source text remains selectable and copyable with any visible metrics.
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
 numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
@@ -1945,9 +2031,28 @@ Returning to a cached file recomputes source-line grouping from the prepared
 sampling snapshot and current source correlations.
 Source and ISA row sampling fields share `SamplingRow`; ISA keeps instruction,
 offset, and correlation fields, while source keeps text and line numbers.
-Instruction-sample metadata, active-thread percentage, wave-occupancy
-percentage, and dispatch UUID are available on the controller handle but are
-not currently represented in `PcSamplingData` or rendered by `ComputeIsaView`.
+`PcSampleState` represents wave-occupancy and active-thread percentages as nullable
+doubles. `IsaDataBuilder` accepts finite values in [0, 100], including genuine
+zero, and computes sample-count-weighted means: `sum(total_count * percent) /
+sum(total_count)`. Zero-sample states contribute neither values nor missing/invalid
+flags; a row without observations has missing metrics. Any positive-sample
+contributor with a missing metric makes that metric unavailable; any invalid
+contributor or weight overflow makes it invalid, taking precedence over missing.
+The two metrics are validated independently of each other and of issued/stalled
+counts. Source grouping merges the unrounded numerators and weights using the
+existing primary mappings, rather than averaging instruction-level display values.
+Keep full precision in the projection; presentation should use one decimal place
+and show an em dash for unavailable values, preserving measured `0.0%`.
+These sampled percentages are separate from issued/stalled sample shares; no
+resource-pressure or divergence classification is inferred from them.
+`DataProvider::LoadPcSamplingStates` copies both percentages through the existing
+double properties, resetting the optional fields before every read. Missing values
+remain unset and measured zero remains present. The fields travel with completed
+sample states even when stall details fail, and the shared prepared snapshot feeds
+both ISA and source rows. Both code panes render the percentages through the
+shared `SamplingStateRenderer` metric cells and headers.
+Instruction-sample metadata and dispatch UUID remain available only on the
+controller handle.
 
 `PcSamplingData` also records how far each layer has got -
 `PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`
@@ -2003,7 +2108,7 @@ total-sample bars with formatted sample counts and the existing hottest-row
 percentage. Its tooltip explains the stall load failure, rather than identifying
 the capture as host-trap. Actual progress counts remain intact in the data model.
 While retrying details, the neutral bars remain and the tooltip says details are
-loading. If no sample counts loaded, the column remains registered and dimmed,
+loading. If no sample counts loaded, the column remains registered,
 with no bars; header and cell tooltips distinguish loading from failure. Disabled
 cells use `AllowWhenDisabled` for their tooltip hit targets, rather than the table
 column Disabled flag, so column visibility and ordering preferences are preserved.
@@ -2013,7 +2118,7 @@ The renderer extends ImGui's native column context menu using
 `DisableDefaultContextMenu`, `TableBeginContextMenuPopup`, and
 `TableDrawDefaultContextMenu`. Both widgets render it after their headers. Native
 column controls are retained, and a failed sampling layer adds Refetch sampling data.
-This remains accessible from another header when Sampling State is hidden. Retry
+Normal table headers open this menu on right-click. Retry
 requests are consumed during Update, and only the failed layer is queued. No
 sampling-details visibility toggle is restored.
 Source records with unknown or zero line numbers are omitted. ISA instructions
@@ -2342,6 +2447,11 @@ The modal Settings UI. Categories: `Display`, `Units`, `Other`,
 `Reset*Options()` pair. Reuse this rather than building per-feature
 preferences UI.
 
+`Show()` opens it on `Display`; `ShowAtCategory(category)` opens it on
+any page. Other widgets reach it through
+`AppWindow::ShowSettings(category)` rather than adding an opener per
+feature.
+
 ### `PresetManager` and `PresetComponent` (`rocprofvis_presets.{h,cpp}`)
 
 Save/load named layouts per trace project. Used by Compute views
@@ -2459,20 +2569,15 @@ it reports a trace with no tracks and no events, which the model then
 answers around. Compute data lives in `ComputeModel()` and shares none
 of its vocabulary.
 
-The panel is a singleton shared across tabs, so the kind is pinned in
-`m_turn_is_compute` alongside `m_turn_project_id`, and both move only
-through `PinTurnTrace` - never silently between rounds, only at the
-point the model is told the trace changed. That is what keeps the
-schema a round goes out with in step with the tables the dispatcher
-searches, which follow the tab in front. When the user switches tabs
-under a round, `AbandonBatchForNewTrace` answers every queued call
-without running it - its ids, ranges and even its tool name belong to
-the old trace - and the first reply says where to start on the new one
-(`RestartHint`, which names the other kind's tools when the kind
-changed). When the model changes traces itself with `switch_tab`,
-`FinishCurrentTool` re-pins, appends the same hint - including when the
-kind did not change - and skips the rest of that batch. Those calls
-were written against the trace it just left.
+The kind is pinned in `m_turn_is_compute` alongside `m_turn_project_id`,
+and both move only through `PinTurnTrace`, when a turn starts. A turn
+keeps its trace to the end (below), so the schema every round goes out
+with matches the tables the dispatcher searches for that trace. Compare
+tabs are turned away before a turn starts, and again by
+`StartAssistantTool`: they hold two runs in one provider, and every tool
+reads a provider as one trace, so their totals would add the runs
+together. Two runs are compared by linking their own tabs instead
+(below).
 
 **Compute support is read-only.** Five of its eight tools answer from
 memory - a compute trace loads its whole
@@ -2487,6 +2592,49 @@ kernel on open whether or not the user did. A kernel tool takes its
 and `compute_overview` with no arguments lists them. There is no compute
 equivalent of `goto`, no compute toolbar button, and no compute
 scripting (`optiq.table` positively requires a system controller).
+Linking is system-only too.
+
+**One conversation per trace, one turn at a time.** The panel keeps a
+`Conversation` (transcript, API history, next steps, composer draft) per
+`Project::GetID()` and shows the one for the tab in front, so nothing said
+about one trace is ever sent with a question about another. The tab in
+front is read in `RenderDocked()`, after the tab bar has drawn: a
+`TabContainer` applies a selection when it next renders, so during
+`Update()` the active tab can still be the one the user just left. A turn
+is pinned to the trace it was asked on (`m_turn_project_id`); its tools
+read that trace and its replies go to that conversation whichever tab is
+in front, which works because `TabContainer::Update()` drives every tab's
+provider. UI and script tools refuse to act when the pinned trace is not
+in front, rather than rearrange a tab the user cannot see. When the model
+calls `switch_tab` on another trace, the user moves and the turn does
+not: the reply says where the user went, and `m_stop_tool_queue` answers
+the rest of that batch without running it, since those calls were
+planned for the tab that was in front. The main tab
+bar's `kTabClosed` cancels a turn pinned to that trace and drops its
+conversation; other tab bars send the same event, so it is filtered on
+`GetMainTabSourceName()`.
+
+**Linked traces.** The user links two open system traces as baseline and
+target with the **Link runs** button in the panel header.
+`rocprofvis_ai_trace_links.{h,cpp}` (`TraceLinkStore`) persists the groups
+in `{config}/trace_links.json`, written to a temporary file and atomically
+replaced (`MoveFileExW` on Windows, `rename` elsewhere); a file from a newer
+build is read but never written, and
+group ids are never reused, since a model can still hold an old one. Each
+member records a fingerprint read from the trace (span and track count),
+not the file, because Optiq writes into the database it opens. The link
+block goes in the user message - with the briefing, then whenever it
+changes - never the system prompt, which must stay identical across
+rounds for prompt caching. Every single-trace data tool accepts an optional
+`trace` ref (`compare_traces` uses `with`); the dispatcher resolves it
+against the conversation's links, builds
+a fresh context with `MakeAssistantToolContext(id)`, refuses closed,
+loading, compute, or compare targets, rejects it on UI and script tools,
+and labels the result with the trace it came from. `compare_traces` diffs
+the two runs' summaries through `rocprofvis_ai_trace_compare.{h,cpp}`, a
+pure module (Catch2 target `roc-optiq-assistant-tests`) that matches names,
+signs every change, separates per-call time when call counts differ, and
+reports a name hidden in one run's "Others" row as unknown, not gone.
 
 **Gated behind `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`, default OFF**, the
 same way remote and profiler launch are gated. Everything in
@@ -2516,11 +2664,12 @@ assistant can ship for system traces alone. Off, three guards do the
 work. `rocprofvis_ai_compute_tools.cpp` compiles to stubs: an empty
 handler table, a briefing that names the trace as one this build cannot
 read, and a no-op `ResetAssistantPcRead`. `PinTurnTrace` never pins a
-compute turn, so the prompt, the schema, the Explain-this-view text and
-`RestartHint` are always the system ones; the compute versions are still
-compiled, but nothing sends them. And `StartAssistantTool` refuses every
-tool but `offer_next_steps` on a compute tab. System traces behave the
-same either way. A new compute path that does not run through one of
+compute turn, so the prompt, the schema and the Explain-this-view text
+are always the system ones; the compute versions are still compiled, but
+nothing sends them. And the panel turns a compute trace away before a
+turn starts (`CanAskTrace`, `SendCurrentInput`), with
+`StartAssistantTool` refusing every tool but `offer_next_steps` on one
+behind it. System traces behave the same either way. A new compute path that does not run through one of
 those three needs a guard of its own.
 
 Layered, transport at the bottom and the panel at the top:
@@ -2528,7 +2677,12 @@ Layered, transport at the bottom and the panel at the top:
 - `rocprofvis_ai_client.{h,cpp}` - `AssistantChatCall`. One POST to an
   OpenAI chat-completions endpoint over cpp-httplib, plus the reply
   parser (including a "harmony" inline tool-call fallback). Knows
-  nothing about traces.
+  nothing about traces. Also `AssistantModelCatalog`, the endpoint's
+  model list fetched on a worker thread: `{base}/models` beside the chat
+  route, or the host's `/v1/models` for an Azure-style gateway, with the
+  key in the chat request's own header and redirects refused. A
+  plain-http loopback URL with no path is a self-hosted server and gets
+  `/v1` for both chat and the list.
 - `rocprofvis_ai_tool_schema.{h,cpp}` - `BuildAssistantToolsJson`, the
   description of the tool set the model receives. Builds JSON out of
   string literals and touches no view state, which is what makes it
@@ -2548,12 +2702,15 @@ Layered, transport at the bottom and the panel at the top:
   operator whitelists rather than escaping, quoted string literals, and
   escaped `LIKE` wildcards paired with an explicit `ESCAPE` clause. Its
   columns must be names the returned rows carry (`node`, not the SQL
-  `nodeId`), since a filter on any other name matches nothing.
+  `nodeId`), since a filter on any other name matches nothing. `__uuid`
+  is refused for filters and `group_by` before the list is checked: the
+  table compares and groups through a `double`, which cannot hold a uuid
+  exactly, so neighbouring events would match or merge.
 - `rocprofvis_ai_tools.{h,cpp}` - the public executor surface plus
   `StartAssistantTool`, which parses the arguments, refuses everything
   but `offer_next_steps` when no trace is ready, parks while a trace is
-  still loading, then searches the tables for whichever kind of trace is
-  in front - system gets UI, data and script; compute gets shared-UI and
+  still loading, then searches the tables for the kind of trace the turn
+  is about - system gets UI, data and script; compute gets shared-UI and
   compute, or is refused outright when compute support is not built in.
   Also defines the handful of helpers every body file needs.
   Reads go through `DataProvider` and the view-side models only - never
@@ -2611,7 +2768,9 @@ Layered, transport at the bottom and the panel at the top:
   would). Every summary list is trimmed to the busiest names plus
   "Others", so the tools point at `top_events` for a full ranking.
   `AssistantSummaryLoaded` is the one "is the summary there" check,
-  shared with the panel's summary warmup. `BuildAssistantBriefing`
+  shared with the panel's summary warmup. A summary that loaded with
+  nothing in it (`AssistantSummaryCurrent`) is reported as empty by the
+  briefing and by `get_summary`, not fetched again. `BuildAssistantBriefing`
   lives here too and hands a compute trace straight to
   `BuildAssistantComputeBriefing`, so nothing system-shaped describes a
   workload.
@@ -2662,8 +2821,8 @@ Layered, transport at the bottom and the panel at the top:
   `ASSISTANT_PC_MAX_SOURCE_FILES`), parking each read as someone else's
   fetch so the panel runs it again once the slot clears; see
   `ComputeIsaView` for the slot rules it keeps. Every way a call ends -
-  `FinishCurrentTool`, `AbandonBatchForNewTrace`, `ResetTurn` - clears its
-  retry marks through `ResetAssistantPcRead`. **Its body compiles only
+  `FinishCurrentTool` or `ResetTurn` - clears its retry marks through
+  `ResetAssistantPcRead`. **Its body compiles only
   under `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**; with that off the file is
   the stubs described under the compute gate above.
 - `rocprofvis_ai_script_tools.cpp` - `run_analysis_script`, which is
@@ -2674,10 +2833,11 @@ Layered, transport at the bottom and the panel at the top:
   script. **It offers rather than runs** - `OptiqActions::ProposeScript`
   fills the Script tab of the details panel and selects it, and the user
   presses Run or Reject, so the model cannot execute code unattended.
-  That wait is on a person, so the tool sets its own `timeout_seconds`
-  instead of the 45s a fetch gets, and the panel asks
-  `AssistantScriptFetchPending` rather than polling a request id,
-  because an approval has no request behind it. **Compiled only when `ROCPROFVIS_ENABLE_SCRIPTING` is also
+  The wait is on a person reading the script, so it has its own
+  `timeout_seconds` (`ASSISTANT_SCRIPT_APPROVAL_TIMEOUT_SECONDS`, 300s),
+  separate from the data-fetch default (`ASSISTANT_FETCH_TIMEOUT_SECONDS`,
+  350s). The panel asks `AssistantScriptFetchPending` rather than polling
+  a request id, because an approval has no request behind it. **Compiled only when `ROCPROFVIS_ENABLE_SCRIPTING` is also
   on**; with it off the handler table is empty, the schema never
   registers the tool, and the prompt never names it, so the model is
   not offered something that would always fail. It owns
@@ -2701,11 +2861,11 @@ unknown tool. The label list at the top of the schema file has to grow
 with it, since that is what `AssistantToolNameList` reports and what the
 panel shows as a status line.
 - `rocprofvis_ai_assistant.{h,cpp}` - `AssistantPanel`, a lazy
-  singleton like `LogViewer`. Owns the transcript, the docked column,
-  and the turn loop. The composer shows **Explain this view** on an
-  empty chat, then replaces it with up to three stacked next-step
-  buttons from `offer_next_steps`. Clicking a step sends that text as
-  the next user message.
+  singleton like `LogViewer`. Owns the per-trace conversations, the
+  docked column, and the turn loop. The composer shows **Explain this
+  view** on an empty chat, then replaces it with up to three stacked
+  next-step buttons from `offer_next_steps`. Clicking a step sends that
+  text as the next user message.
 
 Integration points:
 
@@ -2713,8 +2873,13 @@ Integration points:
   `Update()` once a frame, reserves `DockedWidth()` on the right of the
   main view, and renders it with `RenderDocked()`. The View menu binds
   `VisiblePtr()`; the `TraceView` toolbar calls `RenderToolbarButton()`.
+- The model name in the header pill opens Preferences on the Assistant
+  page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`). With no
+  endpoint set, a `Not configured` pill takes its place and does the
+  same. When the endpoint lists models, the arrow beside the name opens
+  that list.
 - `TraceView` and `AnalysisView` expose the plain accessors
-  `OptiqActions` needs (`ZoomToRange`, `SelectAnalysisTab`,
+  `OptiqActions` needs (`ResetView`, `SelectAnalysisTab`,
   `ListBookmarks`, and friends). Reuse those rather than reaching into
   their members.
 
@@ -2732,7 +2897,17 @@ Rules that are easy to get wrong here:
 - **Tool rounds and the answer are separate HTTP calls.** When the
   model stops calling tools, `BeginFinalAnswer` discards that draft and
   spends one more round with tools off, which is the only prose the
-  user reads.
+  user reads. The draft round is skipped when a batch offered next steps
+  and everything else in it was a UI action carried out as asked
+  (`AssistantToolStartResult::settled`): nothing in those replies calls
+  for another tool, so `ContinueAfterTools` goes straight to the
+  tools-off round. A batch that read data, or in which an action
+  missed, still gets its round. A UI tool sets `settled` only on the
+  path where it did exactly what was asked.
+- **The summary preload waits ten seconds, not for the summary.** Past
+  `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
+  says the summary is still loading instead of printing zero totals,
+  and `get_summary` parks on the request already in flight.
 - **The prompt is a shared base plus one body per trace kind.**
   `AssistantSystemPrompt(is_compute)` concatenates
   `ASSISTANT_SHARED_OPENING`, then either
@@ -2839,13 +3014,15 @@ Rules that are easy to get wrong here:
   gets `/chat/completions` appended, names the model in the body, sends
   `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
   bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
-  segment in the URL, take the
+  segment in the URL or by a path that is `/openai` alone, take the
   deployment from the Model field into the path, send
   `Ocp-Apim-Subscription-Key`, omit `model` from the body, and use
   `max_tokens` at a lower cap - that is all their API version accepts,
   and it counts visible output only. `/azure` posts
   to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
   `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
+  A longer path that merely ends in `/openai`, such as Gemini's
+  `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
   place, rather than being sniffed at each use.
 - **`temperature` and `reasoning_effort` are never sent.** Reasoning
@@ -2862,19 +3039,44 @@ Rules that are easy to get wrong here:
   against the original timeout deadline. It returns a timeout rather
   than treating the other query's rows as its own.
 - **HTTP runs on a worker via `std::async`, and must stay cancellable.**
-  `AssistantChatCall::Cancel()` closes the socket; `CancelPendingRequest()`
-  is what lets the panel be destroyed without blocking on a
-  two-minute read timeout.
-- **The tool context is rebuilt every call** (`MakeToolContext()`) from
-  `AppWindow::GetCurrentProject()`, so it never holds a dead provider.
-  The flip side is that the trace in front can change mid-turn, which
-  is what `m_turn_project_id` detects - and `PinTurnTrace` moves the
-  kind with it.
+  `AssistantChatCall::Cancel()` closes the socket. One that lands before
+  httplib has a request in flight finds no socket to close, so `Send`
+  also passes an upload-progress callback that stops the body write
+  once `Cancel()` has been called. Clear and tab close move
+  the cancelled future to `m_abandoned`, which `Update()` reaps when ready,
+  rather than destroy a `std::async` future and block the UI; final panel
+  destruction cancels and joins every remaining worker.
+- **The tool context is rebuilt every call**, by id
+  (`MakeAssistantToolContext(m_turn_project_id)` through
+  `AppWindow::GetProject()`), so it never holds a dead provider: a closed
+  trace comes back empty. Never cache a `Project*`, `DataProvider*`, or
+  `TraceView*` across frames.
+- **A parked fetch names its provider.** Request ids repeat in every
+  `DataProvider`, so polling the wrong one would format another trace's
+  rows as this tool's answer. The dispatcher stamps
+  `AssistantFetchState::project_id`, and the panel polls and formats
+  against that trace - the linked one after a `trace` read.
+- **`switch_tab` reports the tab it matched.** The select calls return
+  the matched label because the tab bar only switches when it next
+  draws. Switching traces moves the user, not the turn: the turn stays
+  pinned and says where the user went.
+- **`ASSISTANT_CLIENT_ID` is 3.** The compare panes build their event,
+  sample, and top-events request ids from client ids 1 and 2, the same
+  request types the assistant reads; `static_assert`s in
+  `rocprofvis_compare_panes.cpp` and `rocprofvis_analysis_view.cpp` keep
+  them apart. `IdGenerator` starts at
+  `RequestIdBuilder::FIRST_DYNAMIC_CLIENT_ID` (16), so widget-owned
+  clients cannot enter the reserved band below it.
 - **The API key lives in `SecretStore`, never in settings JSON and
   never in a log line.** `AssistantProvider` is the saved record in
-  `UserSettings::assistant`, and holds only name, URL, and model.
-- **Messages draw through `MarkdownView`.** One view per transcript
-  line, made on first draw with the line's text, which never changes.
+  `UserSettings::assistant`, and holds only name, URL, and model. A key
+  pasted into the URL is kept out too: `AssistantStorableUrl` drops
+  userinfo, a fragment, and every query parameter but an API version,
+  when the file is read, when OK is pressed, and when it is written, and
+  the hover cards show the URL without its query.
+- **Messages draw through `MarkdownView`.** Each conversation keeps one
+  view per transcript line (`Conversation::message_views`), made on first
+  draw with the line's text, which never changes.
   Replies parse as Markdown; user messages and notices are `MARKDOWN_PLAIN`.
   Show source on a reply draws that line plain too, and the choice stays on
   the line. The view owns selection, Ctrl+A / Ctrl+C, and the
@@ -2886,6 +3088,41 @@ Rules that are easy to get wrong here:
   on Linux and macOS for the same reason.
   The prompt says to write Markdown in the `VOICE` line, not in a paragraph
   of its own.
+- **Two layers keep a key with its host.** The stored value records the
+  origin the key was saved for, and `GetAssistantToken` hands the key
+  out only while the endpoint's URL still has that origin. A key saved
+  before keys were bound is bound at its first read, and not handed out
+  while the store refuses that write: left unbound, it would follow an
+  edited URL. In Preferences, a draft URL receives the stored key only
+  while it has the saved URL's origin, and accepting another origin
+  clears the old key before saving the new URL; if that clear fails, the
+  URL change is rejected.
+- **Nothing the model reads, and nothing it sends back, may carry the
+  key.** `AssistantRedactKey` blanks the turn's key in the question
+  before it is shown or kept (`SendCurrentInput`), in every tool reply
+  before it is logged or kept (`AppendToolReply`), in every message as
+  the client serializes it, and in the reply, error text and tool calls
+  an endpoint returns. A new path that puts text in front of the model
+  or on screen has to pass one of those points.
+- **A next step is shown as it is sent.** A click sends the step as the
+  user's own message, which is what unlocks notes, bookmarks and tab
+  switches, so `PrintableStep` removes the `##` that would hide part of
+  a button label.
+- **One model list, two pickers.** The panel owns the
+  `AssistantModelCatalog` and polls it in `Update()`, requesting a render
+  while a lookup runs, since the app draws on demand. The header asks for
+  the saved endpoint each time the panel opens; the settings page asks when
+  the dialog opens, after Cancel, and after the URL or key changes.
+  Preferences keeps the Model field a text field and adds an arrow only
+  when this URL listed models; the arrow on the header pill opens the
+  same list, saved through `SettingsManager::SetActiveAssistantModel`,
+  and is dimmed mid-turn so one answer stays on one model. The model
+  name itself still opens Preferences. Both lists take their width from
+  `AssistantPanel::ModelNameWidth()`, which measures the names again only
+  when the catalog's `Revision()`, the font face, or the size changes, so
+  neither picker measures the list every frame. A turn pins its endpoint,
+  model, and key before any summary warmup, so Preferences edits cannot
+  move later rounds of that answer to another host.
 
 ## 13. Remote / SSH and Profiler Launch UI
 
@@ -2986,8 +3223,11 @@ env, or nowhere - do not assume `--output`. Caller then merges
 `LoadSettings`/`SaveSettings` (the JSON `backend_payload`), `ExportCfg`
 (native config text), and the default-implemented `GetWarnings`
 (`WarningMessage { Level {kInfo,kWarning,kError}, text }`) and
-`ParseTraceOutputPath` (scrape the trace path from stdout). Supporting
-structs: `ToolOption`, `TabDescriptor`, `WarningMessage`.
+`ProducesTrace` (whether this config writes an openable trace, judged
+from the backend's own settings; gates the auto-open checkbox and the
+request). The trace path is not parsed here: the controller scrapes it,
+and the launcher reads `rocprofvis_profiler_get_trace_path`. Supporting structs:
+`ToolOption`, `TabDescriptor`, `WarningMessage`.
 
 **`RocprofSysBackend`** is the only backend registered today (the
 `ProfilerLauncherDialog` ctor pushes one). `Id()` = `"rocprof-sys"`.
@@ -3171,9 +3411,11 @@ normalizer. It owns a local `ProfilerSession` and, for SSH, a
 deferred teardown outlives the dialog's copy. `GetState()` reports a
 normalized `rocprofvis_profiler_state_t`; `GetRawOutput()` /
 `ConsumeOutputDirty()` expose stdout; `GetTracePath()` resolves the
-produced trace; `GetRemotePhaseBadge(...)` / `GetRemoteStatusMessage()`
-surface remote progress. `Update()` runs every frame to pump normalized
-state and output.
+produced trace; `GetRemotePhaseBadge(...)` surfaces remote progress.
+`GetOutcome()` returns the run's single `RunOutcome` (a
+`ConsoleStatusLevel` plus message): success, a warning, or an error with
+its reason, set when the run settles or fails to start.
+`Update()` runs every frame to pump normalized state and output.
 
 Local:
 
@@ -3184,9 +3426,8 @@ ProfilerLauncherDialog.OnLaunchClicked
   -> ProfilerSession::Launch -> rocprofvis_profiler_launch_async
   -> AppMonitor op (ProfilerSession) -> ProfilerStatusEvent
   -> orchestrator OnProfilerStateChanged: on Completed,
-     ResolveLocalTracePath() (LaunchRequest.parse_trace ==
-     IProfilerBackend::ParseTraceOutputPath) -> AppWindow::OpenFile
-     when auto_load_trace
+     ResolveLocalTracePath() (rocprofvis_profiler_get_trace_path)
+     -> AppWindow::OpenFile when auto_load_trace
 ```
 
 Remote (`RemoteProfilerSession`, `#ifdef ROCPROFVIS_ENABLE_REMOTE`):
@@ -3206,8 +3447,10 @@ Phase machine (event-driven, main thread):
       profiler AppMonitor op
   - kProfilerStatusChanged (filtered by m_profiler_op_id):
       Completed -> StartDownload; Failed/Cancelled -> Fail
-  - StartDownload: parse the remote trace path from stdout only, then
-      SFTP-download over the same (now idle) connection
+  - StartDownload: unless launched without auto-open (fetch_trace
+      false), read the remote trace path from the controller
+      (rocprofvis_profiler_get_trace_path), then SFTP-download over the
+      same (now idle) connection
 ```
 
 Key remote rules:
@@ -3224,11 +3467,20 @@ Key remote rules:
   (passed as a raw connection handle), and the download; only one SSH
   phase is ever in flight.
 - **No trace-path guessing** in either path: the path comes only from
-  the backend's stdout scraper (or a pre-set remote path). Empty ->
-  warning notification, manual open.
+  the controller's scrape (`rocprofvis_profiler_get_trace_path`).
+  The path is only requested when `LaunchRequest::auto_load_trace` is
+  set, which the dialog clears when `IProfilerBackend::ProducesTrace` is
+  false. NotSupported (no trace file for this tool) skips the
+  open/download. A path that does not resolve (NotAvailable) is a
+  warning, not a failure: the run still ends Completed (remote: phase
+  `Done`, reason in `GetTracePathResult()`) with a
+  `ConsoleStatusLevel::kWarning` outcome. The badge turns amber with
+  the reason, the console adds a `Warning:` line, the dialog shows a
+  warning notification.
 - Auto-open differs by path: local fires from the orchestrator's
-  terminal-state handler; remote fires from the download-complete
-  callback inside `RemoteProfilerSession`.
+  terminal-state handler; remote calls `DownloadPath()` on the run's
+  `RemoteTraceOrchestrator` once the run completes, and opens the file
+  from that downloader's `on_open_file` callback.
 
 ### 13.4 Async teardown for sessions
 
@@ -3250,8 +3502,9 @@ through `AppMonitor` instead of blocking:
   `rocprofvis_profiler_cancel`.
 
 To add a backend: implement `IProfilerBackend`, register it in
-`ProfilerLauncherDialog`, map its `rocprofvis_profiler_type_t` in
-`ResolveProfilerType`, and implement `ParseTraceOutputPath`.
+`ProfilerLauncherDialog`, and map its tool in `ResolveProfilerType`.
+A new tool's trace path is a row in the controller scrape-rule table,
+not a view parser.
 
 ## 14. Data Flow: Requests, Remote Operations, and Profiler Runs
 
@@ -3776,13 +4029,21 @@ All under `agenticprofiling/`, compiled only with
 `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`.
 
 - `AssistantPanel` -> `agenticprofiling/rocprofvis_ai_assistant.h` ->
-  Docked chat panel and turn loop.
+  Docked chat panel, one conversation per trace, and the turn loop.
 - `OptiqActions`, `OptiqPanel` ->
   `agenticprofiling/rocprofvis_ai_actions.h` -> The only code that
   mutates the UI on the assistant's behalf.
+- `TraceLinkStore`, `TraceLinkGroup`, `TraceLinkMember`, `TraceLink`,
+  `TraceFingerprint` -> `agenticprofiling/rocprofvis_ai_trace_links.h` ->
+  Baseline/target links between traces, persisted in
+  `{config}/trace_links.json`. `AssistantTraceLinks()` is the instance.
+- `DiffRunCategory`, `FormatRunChange`, `FormatRunCategory` ->
+  `agenticprofiling/rocprofvis_ai_trace_compare.h` -> The arithmetic
+  behind `compare_traces`, free of the data model.
 - `AssistantToolContext`, `AssistantFetchState`, `AssistantFetchKind`,
   `AssistantToolStartResult`, `ASSISTANT_COMPUTE_WORKLOAD_SCOPE`,
-  `StartAssistantTool`, `FinishAssistantFetch`,
+  `StartAssistantTool`, `MakeAssistantToolContext`,
+  `BuildAssistantLinkBlock`, `FinishAssistantFetch`,
   `BuildAssistantBriefing` ->
   `agenticprofiling/rocprofvis_ai_tools.h`. The dispatcher lives in
   `rocprofvis_ai_tools.cpp`; the bodies are split by what they touch
@@ -3822,7 +4083,7 @@ All under `agenticprofiling/`, compiled only with
   `agenticprofiling/rocprofvis_ai_tool_query.h` -> Model arguments to
   SQL fragments, via whitelists.
 - `AssistantChatCall`, `AssistantChatRequest`, `AssistantChatResult`,
-  `AssistantMessage`, `AssistantToolCall` ->
+  `AssistantMessage`, `AssistantToolCall`, `AssistantModelCatalog` ->
   `agenticprofiling/rocprofvis_ai_client.h`.
 - `AssistantSettings`, `AssistantProvider` ->
   `rocprofvis_settings_manager.h` -> Saved URL and model; the token

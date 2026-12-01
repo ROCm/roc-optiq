@@ -594,14 +594,14 @@ TEST_CASE("The shipped rocprof-sys rules read a real database line", "[profiler]
     REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
     engine.BeginStage(0);
     engine.Feed("[rocprof-sys] Opening /tmp/decoy.db\n");
-    engine.Feed("[rocprof-sys] Database: '/tmp/real.db'\n");
+    engine.Feed("[rocprof-sys] Database: '/tmp/horrific.db path.db/real.db'\n");
     engine.EndStage("");
 
     std::string value;
     REQUIRE(engine.GetValue(artifact_key, value) == kRocProfVisResultSuccess);
     // The labelled rule is listed first, so it wins over the bare sweep even
     // though the sweep also matched a later line.
-    CHECK(value == "/tmp/real.db");
+    CHECK(value == "/tmp/horrific.db path.db/real.db");
 }
 
 TEST_CASE("The shipped rocprof-sys rules prefer Database: over a later File:",
@@ -615,20 +615,108 @@ TEST_CASE("The shipped rocprof-sys rules prefer Database: over a later File:",
     ProfilerScrapeEngine engine;
     REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
     engine.BeginStage(0);
-    engine.Feed("[database][info] Database: /run/rocpd-1234-0.db\n");
-    engine.Feed("|  RocPD database  |  File: /run/summary-copy.db  |\n");
+    engine.Feed("[database][info] Database: /run/terrible_path.db path.db/rocpd-1234-0.db\n");
+    engine.Feed("|  RocPD database  |  File: /run/terrible_path.db path.db/summary-copy.db  |\n");
     engine.EndStage("");
 
     std::string value;
     REQUIRE(engine.GetValue(artifact_key, value) == kRocProfVisResultSuccess);
-    // Same preference order the View's ParseTraceOutputPath documents. The two
-    // read the same log, so a tool that prints both labels must not lead them
-    // to different files.
+    // The rule table is the only reader of this log, so a tool that prints
+    // both labels must resolve to the database line.
+    CHECK(value == "/run/terrible_path.db path.db/rocpd-1234-0.db");
+}
+
+TEST_CASE("The shipped rocprof-sys rules read a summary File: row", "[profiler][rules]")
+{
+    ProfilerStageSpec stage;
+    stage.tool = kRPVProfilerToolRocprofSysRun;
+    std::string artifact_key;
+    ProfilerScrapeRules::Apply(stage, artifact_key);
+
+    ProfilerScrapeEngine engine;
+    REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
+    engine.BeginStage(0);
+    // No Database: line, so the summary row is the only labelled match. A miss
+    // there falls through to the bare sweep, which keeps the token before the
+    // first space.
+    engine.Feed("[rocprof-sys] Opening /tmp/decoy.db\n");
+    engine.Feed("|  RocPD database  |  File: "
+                "'/run/terrible_path.db path.db/summary-copy.db'  |\n");
+    engine.EndStage("");
+
+    std::string value;
+    REQUIRE(engine.GetValue(artifact_key, value) == kRocProfVisResultSuccess);
+    CHECK(value == "/run/terrible_path.db path.db/summary-copy.db");
+}
+
+TEST_CASE("The shipped rocprofv3 rules read the result file line", "[profiler][rules]")
+{
+    ProfilerStageSpec stage;
+    stage.tool = kRPVProfilerToolRocprofV3;
+    std::string artifact_key;
+    ProfilerScrapeRules::Apply(stage, artifact_key);
+    REQUIRE(artifact_key == ProfilerScrapeRules::kKeyTraceDb);
+
+    ProfilerScrapeEngine engine;
+    REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
+    engine.BeginStage(0);
+    engine.Feed("W1123 13:30:32.393310  451739 generateRocpd.cpp:1051] writing SQL database "
+                "for process 451739 on node 548457899\n");
+    engine.Feed("E1123 13:30:32.393997  451739 generateRocpd.cpp:1075] Opened result file: "
+                "/home/rocm/Dev/traces/bad v3.db path.db/451739_results.db "
+                "(UUID=00005be0-3087-7087-940f-9ebf290e1faf)\n");
+    engine.EndStage("");
+
+    std::string value;
+    REQUIRE(engine.GetValue(artifact_key, value) == kRocProfVisResultSuccess);
+    CHECK(value == "/home/rocm/Dev/traces/bad v3.db path.db/451739_results.db");
+}
+
+TEST_CASE("Runtime instrumentation reads the rocprof-sys trace", "[profiler][rules]")
+{
+    ProfilerStageSpec stage;
+    stage.tool = kRPVProfilerToolRocprofSysInstrument;
+    std::string artifact_key;
+    ProfilerScrapeRules::Apply(stage, artifact_key);
+    REQUIRE(artifact_key == ProfilerScrapeRules::kKeyTraceDb);
+
+    ProfilerScrapeEngine engine;
+    REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
+    engine.BeginStage(0);
+    engine.Feed("[database][info] Database: rocpd-1234-0.db\n");
+    engine.EndStage("/run", true);
+
+    std::string value;
+    REQUIRE(engine.GetValue(artifact_key, value) == kRocProfVisResultSuccess);
     CHECK(value == "/run/rocpd-1234-0.db");
 }
 
-TEST_CASE("The shipped compute rules read progress and the output directory",
-          "[profiler][rules]")
+TEST_CASE("Remote scraped paths join with POSIX rules", "[profiler][scrape]")
+{
+    auto resolve = [](std::string const& printed, std::string const& cwd) {
+        ProfilerStageSpec stage;
+        stage.working_directory = cwd;
+        stage.scrape_rules.push_back(make_rule("trace_db", R"(Database:\s*(\S+))"));
+
+        ProfilerScrapeEngine engine;
+        REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
+        engine.BeginStage(0);
+        engine.Feed("Database: " + printed + "\n");
+        engine.EndStage(stage.working_directory, true);
+
+        std::string value;
+        REQUIRE(engine.GetValue("trace_db", value) == kRocProfVisResultSuccess);
+        return value;
+    };
+
+    // A leading '/' stays absolute even on Windows, where std::filesystem
+    // would treat it as relative and join it onto a drive.
+    CHECK(resolve("out.db", "/remote/work") == "/remote/work/out.db");
+    CHECK(resolve("out.db", "/remote/work/") == "/remote/work/out.db");
+    CHECK(resolve("/remote/work/out.db", "/elsewhere") == "/remote/work/out.db");
+}
+
+TEST_CASE("The shipped compute rules read the output directory", "[profiler][rules]")
 {
     ProfilerStageSpec stage;
     stage.tool      = kRPVProfilerToolRocprofCompute;
@@ -640,18 +728,10 @@ TEST_CASE("The shipped compute rules read progress and the output directory",
     REQUIRE(engine.Compile({stage}) == kRocProfVisResultSuccess);
     engine.BeginStage(0);
     engine.Feed("Output directory: /tmp/wl\n");
-    engine.Feed("\x1b[36m[Run 1/3]\x1b[0m pass\n");
-    engine.Feed("\x1b[36m[Run 3/3]\x1b[0m pass\n");
     engine.EndStage("");
 
     std::string value;
     REQUIRE(engine.GetValue(ProfilerScrapeRules::kKeyWorkloadDir, value) ==
             kRocProfVisResultSuccess);
     CHECK(value == "/tmp/wl");
-    REQUIRE(engine.GetValue(ProfilerScrapeRules::kKeyRunIndex, value) ==
-            kRocProfVisResultSuccess);
-    CHECK(value == "3");
-    REQUIRE(engine.GetValue(ProfilerScrapeRules::kKeyRunTotal, value) ==
-            kRocProfVisResultSuccess);
-    CHECK(value == "3");
 }

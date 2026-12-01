@@ -6,6 +6,7 @@
 #include "rocprofvis_hotkey_manager.h"
 #include "rocprofvis_settings_manager.h"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -17,32 +18,39 @@ namespace View
 class SettingsPanel
 {
 public:
+    // The pages of the dialog, in the order its list shows them.
+    enum Category : int
+    {
+        Display,
+        Tracks,
+        Units,
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+        Assistant,
+#endif
+        Hotkeys,
+        Other,
+    };
+
     SettingsPanel(SettingsManager& settings);
     ~SettingsPanel();
 
     void Show();
+    // Opens the dialog on the given page.
+    void ShowAtCategory(Category category);
     void Render();
 
 private:
-    enum Category
-    {
-        Display,
-        Units,
-        Other,
-#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-        Assistant,
-#endif
-        Hotkeys
-    };
-
     void RenderDisplayOptions();
+    void RenderTrackOptions();
     void RenderUnitOptions();
     void RenderOtherSettings();
     void RenderHotkeySettings();
 
     void ResetDisplayOptions();
+    void ResetTrackOptions();
     void ResetUnitOptions();
     void ResetHotkeySettings();
+    void ResetOtherSettings();
     // The Assistant page. Defined in
     // agenticprofiling/rocprofvis_ai_settings.cpp.
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
@@ -53,6 +61,12 @@ private:
     void DiscardAssistantTokenEdits();
     // Name of the saved endpoint, used to key its stored API key.
     std::string ActiveAssistantProviderName() const;
+    // True when OK will treat the edited URL as another host and remove the key.
+    bool AssistantOriginChanged() const;
+    // Looks up the models of the endpoint as this page has it, with the key OK
+    // would save. `saved_settings` is true only before editing or after
+    // OK/Cancel, when the stored key is known to belong to this URL.
+    void RequestAssistantModels(bool saved_settings = false);
 #endif
     void StealChord(HotkeyActionId from, ImGuiKeyChord chord);
 
@@ -77,6 +91,9 @@ private:
     bool           m_rebinding_primary = true;
     bool           m_hotkeys_changed   = false;
 
+    // Bindings in effect when the panel opened, restored on Cancel.
+    std::array<HotkeyBinding, kHotkeyActionCount> m_hotkeys_initial;
+
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
     // Key edits are held here and applied on OK, like every other page. The
     // draft is the replacement key, and the orphan list names endpoints whose
@@ -86,6 +103,10 @@ private:
     std::vector<std::string> m_assistant_orphaned_providers;
     bool                     m_assistant_show_token  = false;
     bool                     m_assistant_clear_token = false;
+    // Credential-store answers, asked once per dialog open rather than per
+    // frame because asking is a blocking OS call; -1 = not asked yet.
+    int  m_assistant_token_stored    = -1;
+    bool m_assistant_store_available = false;
 #endif
 };
 

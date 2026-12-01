@@ -5,12 +5,16 @@
 
 #include "imgui.h"
 #include "json.h"
+#include "rocprofvis_assistant_url.h"
+#include "rocprofvis_controller_enums.h"
 #include "rocprofvis_font_manager.h"
 #include <array>
 #include <filesystem>
 #include <list>
 #include <map>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace RocProfVis
@@ -19,6 +23,17 @@ namespace View
 {
 
 enum class TimeFormat;
+enum class ConnectionType;
+
+// What the color strip on a track's left edge encodes. Persisted as an int, so
+// append new modes before kCount.
+enum class TrackDecoratorMode : uint32_t
+{
+    kNone,
+    kTrackType,
+    kProcess,
+    kCount
+};
 
 typedef struct DisplaySettings
 {
@@ -33,6 +48,16 @@ typedef struct UnitSettings
 {
     TimeFormat time_format;
 } UnitSettings;
+
+constexpr int TRACK_DECORATOR_WIDTH_MIN     = 1;
+constexpr int TRACK_DECORATOR_WIDTH_MAX     = 10;
+constexpr int TRACK_DECORATOR_WIDTH_DEFAULT = 3;
+
+typedef struct TrackSettings
+{
+    TrackDecoratorMode decorator;        // what the strip on a track's left edge color-codes
+    int                decorator_width;  // strip width in pixels
+} TrackSettings;
 
 // Persisted UI state for the log viewer window. level_mask packs one bit per
 // spdlog severity level (bit i => level i enabled).
@@ -92,6 +117,7 @@ typedef struct UserSettings
 {
     DisplaySettings   display_settings;
     UnitSettings      unit_settings;
+    TrackSettings     track_settings;
     bool              dont_ask_before_tab_closing;
     bool              dont_ask_before_exit;
     int               log_viewer_max_entries;
@@ -101,7 +127,8 @@ typedef struct UserSettings
     // dragged, at the cost of a brief flicker on each drag-release. Set with
     // --drag-repair and ignored on other platforms. See
     // raise_dragged_viewport_after_release() in rocprofvis_platform_helpers.cpp.
-    bool              linux_drag_repair;
+    bool        linux_drag_repair;
+    std::string remote_cache_path;
 } UserSettings;
 
 typedef struct InternalSettings
@@ -115,12 +142,18 @@ typedef struct InternalSettings
 // in a non-standard location is handled by LaunchConfig::tool_directory, which
 // names a directory rather than an executable and belongs to the launch profile
 // because a remote profile needs a directory on the remote host.
+typedef std::unordered_map<rocprofvis_profiler_operation_t, std::vector<std::string>>
+    ProfilerTargetsByOperation;
+typedef std::unordered_map<rocprofvis_profiler_tool_t, ProfilerTargetsByOperation>
+    ProfilerTargetsByTool;
+typedef std::unordered_map<std::string, ProfilerTargetsByTool> ProfilerTargetsByProfiler;
+
 typedef struct ProfilerSettings
 {
-    std::string profiler_output_directory;
-    bool        auto_load_trace = true;
-    std::vector<std::string> recent_targets;
-    std::string last_preset_name;
+    // Most recent first, keyed by connection, profiler id, tool, then operation.
+    std::unordered_map<std::string, ProfilerTargetsByProfiler> recent_targets;
+    // Each profiler's last selected launch profile, keyed by profiler id.
+    std::unordered_map<std::string, std::string> last_preset_names;
     std::string last_profiler_id;
     std::string last_ssh_connection_id;
 } ProfilerSettings;
@@ -266,7 +299,7 @@ enum class Colors
     kLogError,
     kLogCritical,
 
-    // PC-sampling stall-reason palette
+    // PC-sampling stall reasons and measured percentages
     kPcSamplingInstructionFetch,
     kPcSamplingAluDependency,
     kPcSamplingWaitcnt,
@@ -276,6 +309,7 @@ enum class Colors
     kPcSamplingPipelineStall,
     kPcSamplingOtherWait,
     kPcSamplingSleeping,
+    kPcSamplingMetricBar,
 
     // ISA mnemonic palette; operands retain the normal text colour.
     kIsaInternal,
@@ -306,14 +340,22 @@ constexpr const char* JSON_KEY_SETTINGS_DISPLAY_COMPACT_SIDEBAR = "compact_sideb
 
 constexpr const char* JSON_KEY_SETTINGS_UNITS_TIME_FORMAT = "time_format";
 
+constexpr const char* JSON_KEY_SETTINGS_CATEGORY_TRACKS        = "tracks";
+constexpr const char* JSON_KEY_SETTINGS_TRACKS_DECORATOR       = "decorator";
+constexpr const char* JSON_KEY_SETTINGS_TRACKS_DECORATOR_WIDTH = "decorator_width";
+
 constexpr const char* JSON_KEY_SETTINGS_INTERNAL_RECENT_FILES = "recent_files";
 constexpr size_t      MAX_RECENT_FILES                       = 5;
 
-constexpr const char* JSON_KEY_SETTINGS_DONT_ASK_BEFORE_EXIT = "dont_ask_before_exit";
-constexpr const char* JSON_KEY_SETTINGS_DONT_ASK_BEFORE_TAB_CLOSE = "dont_ask_before_tab_close";
-constexpr const char* JSON_KEY_SETTINGS_LINUX_DRAG_REPAIR         = "linux_drag_repair";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_EXIT =
+    "dont_ask_before_exit";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_TAB_CLOSE =
+    "dont_ask_before_tab_close";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LINUX_DRAG_REPAIR = "linux_drag_repair";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_REMOTE_CACHE_PATH = "remote_cache_path";
 
-constexpr const char* JSON_KEY_SETTINGS_LOG_VIEWER_MAX_ENTRIES = "log_viewer_max_entries";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_MAX_ENTRIES =
+    "log_viewer_max_entries";
 // Bounds for the log viewer's in-memory cache size. Older lines fall off the
 // ring buffer once the cap is reached; the full history lives in the log file.
 constexpr int LOG_VIEWER_MAX_ENTRIES_DEFAULT   = 512;
@@ -322,11 +364,15 @@ constexpr int LOG_VIEWER_MAX_ENTRIES_MAX       = 100000;
 constexpr int LOG_VIEWER_MAX_ENTRIES_STEP      = 64;
 constexpr int LOG_VIEWER_MAX_ENTRIES_STEP_FAST = 512;
 
-constexpr const char* JSON_KEY_SETTINGS_LOG_VIEWER_LEVEL_MASK    = "log_viewer_level_mask";
-constexpr const char* JSON_KEY_SETTINGS_LOG_VIEWER_AUTO_SCROLL   = "log_viewer_auto_scroll";
-constexpr const char* JSON_KEY_SETTINGS_LOG_VIEWER_USE_REGEX     = "log_viewer_use_regex";
-constexpr const char* JSON_KEY_SETTINGS_LOG_VIEWER_RELATIVE_TIME = "log_viewer_relative_time";
-constexpr const char* JSON_KEY_SETTINGS_LOG_VIEWER_VISIBLE       = "log_viewer_visible";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_LEVEL_MASK =
+    "log_viewer_level_mask";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_AUTO_SCROLL =
+    "log_viewer_auto_scroll";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_USE_REGEX =
+    "log_viewer_use_regex";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_RELATIVE_TIME =
+    "log_viewer_relative_time";
+constexpr const char* JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_VISIBLE = "log_viewer_visible";
 // All six severity levels enabled (bits 0..5).
 constexpr int LOG_VIEWER_DEFAULT_LEVEL_MASK = 0x3F;
 
@@ -347,9 +393,9 @@ constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_NAME         = "name";
 constexpr const char* ASSISTANT_TOKEN_SECRET_KEY = "assistant-api-token";
 
 constexpr const char* JSON_KEY_SETTINGS_CATEGORY_HOTKEYS = "hotkeys";
-constexpr const char* JSON_KEY_SETTINGS_CATEGORY_PROFILER = "profiler";
-constexpr const char* JSON_KEY_SETTINGS_PROFILER_OUTPUT_DIR = "profiler_output_directory";
-constexpr const char* JSON_KEY_SETTINGS_PROFILER_AUTO_LOAD = "auto_load_trace";
+
+constexpr const char* JSON_KEY_SETTINGS_CATEGORY_PROFILER       = "profiler";
+constexpr const char* JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS = "recent_targets";
 
 class SettingsManager
 {
@@ -367,6 +413,11 @@ public:
     // Styling
     bool ShowNodeColors() const { return m_usersettings.display_settings.show_node_colors; }
     bool CompactSidebar() const { return m_usersettings.display_settings.compact_sidebar; }
+    TrackDecoratorMode GetTrackDecoratorMode() const
+    {
+        return m_usersettings.track_settings.decorator;
+    }
+    int GetTrackDecoratorWidth() const { return m_usersettings.track_settings.decorator_width; }
     ImU32                     GetColor(Colors color) const;
     const std::vector<ImU32>& GetColorWheel() const;
     const std::vector<ImU32>& GetHighlightedEventColorWheel() const;
@@ -397,16 +448,42 @@ public:
     void SaveHotkeySettings();
     // Profiler settings
     ProfilerSettings& GetProfilerSettings();
-    void SaveProfilerSettings();
+    void              SaveProfilerSettings();
+
+    /*
+     * The recent target list for a profiler on one run destination, tool and
+     * operation; created empty on first use. A caller that leaves tool or
+     * operation at its default gets one list shared across them. The reference
+     * stays valid as other lists are added.
+     * @param connection_type: whether the destination is this machine or SSH.
+     * @param ssh_connection_id: the SSH connection's id. Ignored for this machine.
+     */
+    std::vector<std::string>& GetProfilerRecentTargets(
+        ConnectionType connection_type, std::string const& ssh_connection_id,
+        std::string const&              profiler_id,
+        rocprofvis_profiler_tool_t      tool      = kRPVProfilerToolNone,
+        rocprofvis_profiler_operation_t operation = kRPVProfilerOperationDefault);
+    /*
+     * Drops every recent target list of a connection, across all profilers,
+     * tools and operations. Does not persist.
+     * @param connection_id: the SSH connection's id.
+     */
+    void RemoveProfilerRecentTargets(std::string const& connection_id);
 
     // The route the assistant should use, or nullptr when none is configured.
     const AssistantProvider* GetActiveAssistantProvider() const;
+    // Points the active route at another model and saves, for the model picker
+    // in the assistant panel. The URL and key stay as they are.
+    void SetActiveAssistantModel(const std::string& model);
 
     // Assistant API token, one per provider. Stored in the OS credential vault
     // when available, otherwise held in process memory only. Never written to
     // settings JSON. Guarded because these are the only users of SecretStore
     // outside remote; the provider URL and model above stay compiled either way,
     // so a settings file survives a build that has the assistant switched off.
+    // A key is saved with the origin of the provider's URL and handed back only
+    // while the URL still has that origin, so an edited URL cannot carry it to
+    // another host.
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
     bool HasAssistantToken(const std::string& provider_name) const;
     bool GetAssistantToken(const std::string& provider_name, std::string& out_token) const;
@@ -444,6 +521,9 @@ private:
     void DeserializeUnitSettings(jt::Json& json);
     void ApplyUserUnitSettings(const UserSettings& old_settings);
 
+    void SerializeTrackSettings(jt::Json& json);
+    void DeserializeTrackSettings(jt::Json& json);
+
     void SerializeInternalSettings(jt::Json& json);
     void DeserializeInternalSettings(jt::Json& json);
 
@@ -454,8 +534,12 @@ private:
     void DeserializeHotkeySettings(jt::Json& json);
     void SerializeProfilerSettings(jt::Json& json);
     void DeserializeProfilerSettings(jt::Json& json);
+    void DeserializeProfilerRecentTargets(std::string const& connection_id,
+                                          std::string const& profiler_id, jt::Json& json);
     void SerializeAssistantSettings(jt::Json& json);
-    void DeserializeAssistantSettings(jt::Json& json);
+    // True when a saved URL held something AssistantStorableUrl drops, which
+    // the file then still holds.
+    bool DeserializeAssistantSettings(jt::Json& json);
     // The endpoint name is the credential-store key, so it has to be unique.
     void MakeAssistantProviderNamesUnique();
     void SerializeAppWindowSettings(jt::Json& json);
@@ -471,8 +555,9 @@ private:
     InternalSettings   m_internalsettings;
     AppWindowSettings  m_appwindowsettings;
     ProfilerSettings   m_profilersettings;
-    // Provider name -> token, used only when no OS credential store exists.
-    std::map<std::string, std::string> m_assistant_token_session;
+    // Provider name -> origin and token, held only when no OS credential store
+    // exists or a write to it failed. Mutable: a const read may add the origin.
+    mutable std::map<std::string, std::string> m_assistant_token_session;
 
     std::filesystem::path m_json_path;
 };

@@ -48,6 +48,7 @@ const AssistantToolLabel ASSISTANT_TOOL_LABELS[] = {
     { "measure", "Measuring..." },
     { "reset_view", "Resetting the view..." },
     { "offer_next_steps", "Offering next steps..." },
+    { "compare_traces", "Comparing the linked runs..." },
 #ifdef ROCPROFVIS_ENABLE_SCRIPTING
     { "run_analysis_script", "Running an analysis script..." },
 #endif
@@ -126,8 +127,9 @@ AddScopeParams(jt::Json& params)
 }
 
 // The structured stand-in for a SQL query: filters, sort, paging, grouping.
+// Only the track tables honour group_by.
 void
-AddQueryParams(jt::Json& params)
+AddQueryParams(jt::Json& params, bool with_group_by = false)
 {
     jt::Json filter_item = ObjectParams();
     AddParam(filter_item, "column", "string",
@@ -154,8 +156,22 @@ AddQueryParams(jt::Json& params)
     AddParam(params, "limit", "integer", "Rows to return (default 20, max 200).");
     AddParam(params, "offset", "integer",
              "Rows to skip. Use with limit to page through a big result.");
-    AddParam(params, "group_by", "string",
-             "Optional column to aggregate rows by, e.g. name.");
+    if(with_group_by)
+    {
+        AddParam(params, "group_by", "string",
+                 "Optional column to aggregate rows by, e.g. name. Returns one row "
+                 "per value with its count and the average, min and max duration "
+                 "(value for samples). No sums.");
+    }
+}
+
+// The linked trace a read tool can look at instead of this one.
+void
+AddTraceParam(jt::Json& params)
+{
+    AddParam(params, "trace", "string",
+             "Optional ref of a linked trace, from linked_traces, to read that trace "
+             "instead of this one. Omit to read this trace.");
 }
 
 }  // namespace
@@ -210,6 +226,7 @@ MakeAssistantToolsJson()
         MakeStringEnum({ "trace", "node", "processor", "process", "thread" });
     AddParam(summary_params, "id", "integer",
              "Sub-metric id from the same sub_metrics line as level.");
+    AddTraceParam(summary_params);
     AddTool(tools, 0, "get_summary",
             "Load the prebuilt trace summary for one scope: the top kernels, memory "
             "operations and thread (CPU) operations by total time - each with "
@@ -224,8 +241,8 @@ MakeAssistantToolsJson()
             "that line's level and id to see the same breakdown for one device, "
             "process or thread, without running a query.\n"
             "Each top list keeps only the busiest names plus an Others row; use "
-            "top_events for a full ranking. Call this first when the briefing is "
-            "empty or its totals are 0.",
+            "top_events for a full ranking. Call this first when the briefing "
+            "says the summary is not loaded.",
             summary_params);
 
     jt::Json top_params = ObjectParams();
@@ -235,6 +252,7 @@ MakeAssistantToolsJson()
                          "sampled" });
     AddScopeParams(top_params);
     AddQueryParams(top_params);
+    AddTraceParam(top_params);
     top_params["required"][0] = "category";
     AddTool(tools, 1, "top_events",
             "Rank the hottest event names of one category, optionally narrowed to "
@@ -261,8 +279,11 @@ MakeAssistantToolsJson()
         MakeStringEnum({ "trace", "node", "processor", "process", "thread" });
     AddParam(inst_params, "id", "integer",
              "Sub-metric id from a get_summary sub_metrics line, paired with level.");
-    AddScopeParams(inst_params);
+    AddParam(inst_params, "start_ns", "number",
+             "Window start in nanoseconds. Defaults to the whole trace.");
+    AddParam(inst_params, "end_ns", "number", "Window end in nanoseconds.");
     AddQueryParams(inst_params);
+    AddTraceParam(inst_params);
     inst_params["required"][0] = "name";
     AddTool(tools, 2, "event_instances",
             "List individual events for one name - kernel dispatches, memory "
@@ -289,6 +310,7 @@ MakeAssistantToolsJson()
         MakeStringEnum({ "trace", "node", "processor", "process", "thread" });
     AddParam(metrics_params, "id", "integer",
              "Sub-metric id from a get_summary sub_metrics line, paired with level.");
+    AddTraceParam(metrics_params);
     AddTool(tools, 3, "get_summary_event_metrics",
             "Return duration and call statistics for one kernel, memory operation "
             "or thread operation from the summary, at the trace or at one "
@@ -299,6 +321,7 @@ MakeAssistantToolsJson()
             metrics_params);
 
     jt::Json tracks_params = ObjectParams();
+    AddTraceParam(tracks_params);
     AddTool(tools, 4, "list_tracks",
             "List timeline tracks with ids, names, and event families. Use before goto "
             "if you need a track_id.",
@@ -310,7 +333,8 @@ MakeAssistantToolsJson()
              "event's own start and end from its row, not a wider window around "
              "it: the timeline merges neighbouring events into one bar until it "
              "is zoomed in far enough, and a merged bar cannot be selected. "
-             "Optional - omitted, the event's own span is looked up instead.");
+             "Optional for an event whose row you read last or whose "
+             "event_details you loaded: its own span is used instead.");
     AddParam(goto_params, "end_ns", "number", "Range end in nanoseconds.");
     AddParam(goto_params, "track_id", "integer",
              "__trackId of the event. Pass it whenever you pass event_uuid; without "
@@ -330,10 +354,6 @@ MakeAssistantToolsJson()
              "columns. They stay highlighted while the user reads, and the first "
              "one gets selected so its flow arrows and call stack expand.");
     goto_params["properties"]["events"]["items"] = goto_event_item;
-    AddParam(goto_params, "zoom", "boolean",
-             "Also zoom the timeline to the range, not just select it. Use this "
-             "when the range is small enough that the user would have to zoom in "
-             "by hand.");
 
     AddTool(tools, 5, "goto",
             "Point the UI at what you are talking about: move the timeline to a "
@@ -348,7 +368,8 @@ MakeAssistantToolsJson()
 
     jt::Json track_events_params = ObjectParams();
     AddScopeParams(track_events_params);
-    AddQueryParams(track_events_params);
+    AddQueryParams(track_events_params, true);
+    AddTraceParam(track_events_params);
     AddTool(tools, 6, "track_events",
             "Read raw events off specific timeline tracks. This is the closest thing "
             "to querying the database: pick tracks with track_ids, a window with "
@@ -358,7 +379,8 @@ MakeAssistantToolsJson()
 
     jt::Json track_samples_params = ObjectParams();
     AddScopeParams(track_samples_params);
-    AddQueryParams(track_samples_params);
+    AddQueryParams(track_samples_params, true);
+    AddTraceParam(track_samples_params);
     AddTool(tools, 7, "track_samples",
             "Read counter/PMC samples off specific counter tracks over a window. "
             "Use track_ids from list_tracks where type=Counter. Same filtering, "
@@ -373,11 +395,12 @@ MakeAssistantToolsJson()
              "silently asks about a different event.");
     AddParam(event_details_params, "track_id", "integer",
              "Optional owning track id, which fills in the event name and duration.");
+    AddTraceParam(event_details_params);
     event_details_params["required"][0] = "event_uuid";
     AddTool(tools, 8, "event_details",
             "Drill into one event: its arguments, extended data, flow links to and "
-            "from other events, and its call stack. Use after track_events or "
-            "top_events gives you a __uuid.",
+            "from other events, and its call stack. Use after event_instances, "
+            "search_events or track_events gives you a __uuid.",
             event_details_params);
 
     jt::Json track_stats_params = ObjectParams();
@@ -387,6 +410,7 @@ MakeAssistantToolsJson()
     AddParam(track_stats_params, "start_ns", "number",
              "Window start in nanoseconds. Defaults to the selection or whole trace.");
     AddParam(track_stats_params, "end_ns", "number", "Window end in nanoseconds.");
+    AddTraceParam(track_stats_params);
     track_stats_params["required"][0] = "track_id";
     AddTool(tools, 9, "track_statistics",
             "Compute statistics for one track over a window: queue busy percentage "
@@ -417,6 +441,7 @@ MakeAssistantToolsJson()
              "Window start in nanoseconds. Defaults to the whole trace.");
     AddParam(search_params, "end_ns", "number", "Window end in nanoseconds.");
     AddQueryParams(search_params);
+    AddTraceParam(search_params);
     search_params["required"][0] = "terms";
     AddTool(tools, 10, "search_events",
             "Search the whole trace by event name, the same as the search box in "
@@ -430,6 +455,7 @@ MakeAssistantToolsJson()
              "Optional: profile one track instead of the whole trace.");
     AddParam(overview_params, "bins", "integer",
              "Time buckets to report (default 32).");
+    AddTraceParam(overview_params);
     AddTool(tools, 11, "trace_overview",
             "Preliminary analysis. Reads the timeline histogram and minimap that "
             "Optiq already built: where activity is concentrated in time, the "
@@ -452,8 +478,8 @@ MakeAssistantToolsJson()
 
     jt::Json tab_params = ObjectParams();
     AddParam(tab_params, "name", "string",
-             "Tab to switch to. Part of the name is enough. Omit to list every "
-             "tab that is available.");
+             "Tab to switch to. Use its tab_ ref when listed; a unique part of "
+             "its name also works. Omit to list every tab that is available.");
     AddTool(tools, 13, "switch_tab",
             "Switch tabs among open traces or the details panel. Only call this "
             "when the user asked you to change tabs. Call with no name to list "
@@ -490,7 +516,8 @@ MakeAssistantToolsJson()
     note_params["required"][2] = "text";
     AddTool(tools, 15, "annotate",
             "Pin a sticky note on the timeline. Notes are saved with the project. "
-            "Only call this when the user asked you to leave a note.\n"
+            "Only call this when the user asked you to leave a note. A turn may "
+            "pin at most five, and a long title or text is cut to fit.\n"
             "The note goes at an absolute timestamp, and the user can pan, zoom "
             "or change the selection between your turns - so a number you "
             "worked out earlier may no longer be where they are looking. The "
@@ -562,6 +589,7 @@ MakeAssistantToolsJson()
              "Names to list when no name is given (default 20, max 200).");
     AddParam(counter_params, "offset", "integer",
              "Names to skip. Use with limit to page through a long counter list.");
+    AddTraceParam(counter_params);
     AddTool(tools, 20, "get_summary_counter_stats",
             "Read the summarized hardware counters at the trace, one node or one "
             "device (GPU/CPU) - processes and threads have none: mean, min, max "
@@ -574,6 +602,26 @@ MakeAssistantToolsJson()
             "track_samples.",
             counter_params);
 
+    jt::Json compare_params = ObjectParams();
+    AddParam(compare_params, "with", "string",
+             "Ref of the linked trace to compare against, from linked_traces. May be "
+             "omitted when exactly one trace is linked.");
+    AddParam(compare_params, "category", "string",
+             "One event family to compare. Omit to compare all three.");
+    compare_params["properties"]["category"]["enum"] =
+        MakeStringEnum({ "kernel", "memory", "thread" });
+    AddParam(compare_params, "limit", "integer",
+             "Names to list per family, largest change first (default 10, max 50).");
+    AddTool(tools, 21, "compare_traces",
+            "Compare this trace with a linked run, baseline against target, from the two "
+            "traces' summaries. No query is run. Returns each run's span and each event "
+            "family's total, then the names whose time changed most with calls and "
+            "totals for both runs, the time per call when the call counts differ, and "
+            "names that are new in the target, gone from it, or hidden in one run's "
+            "Others row so their change is unknown. The arithmetic is done for you: "
+            "quote these figures rather than working out your own.",
+            compare_params);
+
 #ifdef ROCPROFVIS_ENABLE_SCRIPTING
     // This description is the only account the model gets of what a script may
     // use. Anything left out of it gets invented, so it names the whole surface
@@ -583,12 +631,16 @@ MakeAssistantToolsJson()
              "Python source, shown to the user before it runs. Report findings "
              "with optiq.result.text(...); nothing else is returned.");
     script_params["required"][0] = "script";
-    AddTool(tools, 21, "run_analysis_script",
+    AddTool(tools, 22, "run_analysis_script",
             "Offer a Python script that analyses this trace. It does not run on "
             "its own: the editor opens with your source and the user presses Run "
-            "or Reject, so write it to be read as well as executed - clear names, "
-            "and a comment where the intent is not obvious. You get back what it "
-            "computed, or that they declined.\n"
+            "or Reject. Once approved it runs inside Optiq with the user's own "
+            "permissions, and they are told so, which makes their reading of it "
+            "the safeguard - so write it to be read as well as executed: clear "
+            "names, and a comment where the intent is not obvious. You get back "
+            "what it computed, or that they declined. An offer that is declined "
+            "or left unanswered is the last one that turn, and a script is not "
+            "offered over the user's own unsaved work in the Script tab.\n"
             "Use it when the answer needs arithmetic across many rows - gaps "
             "between events, totals, percentiles, overlap between two tracks, "
             "per-name rollups, call-depth analysis - because one script costs a "
@@ -856,8 +908,8 @@ MakeAssistantComputeToolsJson()
 
     jt::Json tab_params = ObjectParams();
     AddParam(tab_params, "name", "string",
-             "Tab to switch to. Part of the name is enough. Omit to list every "
-             "tab that is available.");
+             "Tab to switch to. Use its tab_ ref when listed; a unique part of "
+             "its name also works. Omit to list every tab that is available.");
     AddTool(tools, 8, "switch_tab",
             "Switch between the open traces. Only call this when the user asked "
             "you to change tabs. Call with no name to list what is open.",

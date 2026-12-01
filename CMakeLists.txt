@@ -184,6 +184,7 @@ set(VIEW_FILES
     src/view/src/rocprofvis_timeline_arrow.cpp 
     src/view/src/rocprofvis_events_view.cpp 
     src/view/src/rocprofvis_settings_manager.cpp
+    src/view/src/rocprofvis_assistant_url.cpp
     src/view/src/rocprofvis_font_manager.cpp 
     src/view/src/rocprofvis_annotations.cpp
     src/view/src/rocprofvis_settings_panel.cpp
@@ -296,6 +297,8 @@ list(APPEND VIEW_FILES
     src/view/src/profiler/rocprofvis_rocprof_sys_backend.h
     src/view/src/profiler/rocprofvis_rocprof_compute_backend.cpp
     src/view/src/profiler/rocprofvis_rocprof_compute_backend.h
+    src/view/src/profiler/rocprofvis_rocprofv3_backend.cpp
+    src/view/src/profiler/rocprofvis_rocprofv3_backend.h
     src/view/src/profiler/rocprofvis_launch_preset_manager.cpp
     src/view/src/profiler/rocprofvis_launch_preset_manager.h
     src/view/src/profiler/rocprofvis_launch_shared_tabs.cpp
@@ -540,16 +543,19 @@ if(BUILD_TESTING)
     target_link_libraries(${ISA_DATA_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
     add_test(NAME ${ISA_DATA_TEST_NAME} COMMAND ${ISA_DATA_TEST_NAME})
 
-    # The trace link store and run diff behind compare_traces need no GPU,
-    # trace, UI, endpoint, or feature define, so every test build covers them.
+    # The trace link store, the run diff behind compare_traces, and what of an
+    # endpoint URL may be saved need no GPU, trace, UI, endpoint, or feature
+    # define, so every test build covers them.
     set(ASSISTANT_TEST_NAME ${TARGET_NAME}-assistant-tests)
     add_executable(${ASSISTANT_TEST_NAME}
         src/view/test/rocprofvis_ai_assistant_tests.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_compare.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_links.cpp
+        src/view/src/rocprofvis_assistant_url.cpp
         src/view/src/rocprofvis_json_utils.cpp)
     target_include_directories(${ASSISTANT_TEST_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc)
     target_link_libraries(${ASSISTANT_TEST_NAME} PRIVATE json spdlog
                           Catch2::Catch2WithMain)
     add_test(NAME ${ASSISTANT_TEST_NAME} COMMAND ${ASSISTANT_TEST_NAME})

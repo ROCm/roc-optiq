@@ -68,6 +68,15 @@ sanitize_base_dir(const std::string& raw)
     }
     return normalized;
 }
+
+// The working directory, or empty if it can't be read (e.g. it was deleted).
+static std::filesystem::path
+current_path_or_empty()
+{
+    std::error_code ec;
+    std::filesystem::path path = std::filesystem::current_path(ec);
+    return ec ? std::filesystem::path() : path;
+}
 }  // namespace View
 }  // namespace RocProfVis
 
@@ -397,27 +406,30 @@ RocProfVis::View::get_application_config_path(bool create_dirs)
     const char*           app_config_dir_name = "AMD\\ROCm-Optiq";
     std::filesystem::path base                = sanitize_base_dir(safe_getenv("LOCALAPPDATA"));
     std::filesystem::path config_dir =
-        !base.empty() ? base : std::filesystem::current_path();
+        !base.empty() ? base : current_path_or_empty();
 #elif defined(__APPLE__)
     const char*           app_config_dir_name = "ROCm-Optiq";
     std::filesystem::path home                = sanitize_base_dir(safe_getenv("HOME"));
     std::filesystem::path config_dir =
         !home.empty() ? (home / "Library" / "Application Support")
-                       : std::filesystem::current_path();
+                       : current_path_or_empty();
 #else
     const char*           app_config_dir_name = "rocm-optiq";
     std::filesystem::path config_dir          = sanitize_base_dir(safe_getenv("XDG_CONFIG_HOME"));
     if(config_dir.empty())
     {
         std::filesystem::path home = sanitize_base_dir(safe_getenv("HOME"));
-        config_dir = !home.empty() ? (home / ".config") : std::filesystem::current_path();
+        config_dir = !home.empty() ? (home / ".config") : current_path_or_empty();
     }
 #endif
     config_dir /= app_config_dir_name;
     config_dir = config_dir.lexically_normal();
     if(create_dirs)
     {
-        std::filesystem::create_directories(config_dir);
+        // A folder that can't be created must not stop the app from starting;
+        // it runs without saved settings or a log file instead.
+        std::error_code ec;
+        std::filesystem::create_directories(config_dir, ec);
     }
 
     return config_dir.string();
@@ -488,12 +500,13 @@ RocProfVis::View::get_application_log_path(bool create_dirs)
 #ifdef __APPLE__
     std::filesystem::path home = sanitize_base_dir(safe_getenv("HOME"));
     std::filesystem::path log_dir =
-        !home.empty() ? (home / "Library" / "Logs") : std::filesystem::current_path();
+        !home.empty() ? (home / "Library" / "Logs") : current_path_or_empty();
     log_dir /= "ROCm-Optiq";
     log_dir = log_dir.lexically_normal();
     if(create_dirs)
     {
-        std::filesystem::create_directories(log_dir);
+        std::error_code ec;
+        std::filesystem::create_directories(log_dir, ec);
     }
 
     return log_dir.string();

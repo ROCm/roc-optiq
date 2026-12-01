@@ -15,12 +15,11 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "imgui.h"
-#include "textselect.hpp"
+#include "widgets/rocprofvis_markdown.h"
 
 #include "icons/rocprovfis_icon_defines.h"
 #include "model/rocprofvis_summary_model.h"
@@ -30,6 +29,7 @@
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_settings_panel.h"
 #include "rocprofvis_timeline_selection.h"
+#include "rocprofvis_utils.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 #include "widgets/rocprofvis_notification_manager.h"
 #include "widgets/rocprofvis_tab_container.h"
@@ -271,23 +271,41 @@ WrapButtonLabel(const std::string& text, float wrap_width)
     return out.empty() ? text : out;
 }
 
-std::vector<std::string>
-SplitMessageLines(const std::string& text)
+// Replies come from a model, so only web links open. The callback is also
+// asked while drawing, with activate false, and must not open anything then.
+// A click asks again and confirms before the browser is launched, because a
+// reply can be steered by names and paths in the trace.
+bool
+OpenReplyLink(const std::string& url, bool activate)
 {
-    std::vector<std::string> lines;
-    size_t                   start = 0;
-    do
+    const bool web = url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
+    if(web && activate)
     {
-        const size_t end = text.find('\n', start);
-        if(end == std::string::npos)
+        AppWindow* window = AppWindow::GetInstance();
+        if(window != nullptr)
         {
-            lines.emplace_back(text, start, text.size() - start);
-            break;
+            window->ShowConfirmationDialog("Open link",
+                                           "Open this link in your browser?\n\n" + url,
+                                           [url]() { open_url(url); });
         }
-        lines.emplace_back(text, start, end - start);
-        start = end + 1;
-    } while(start <= text.size());
-    return lines;
+    }
+    return web;
+}
+
+MarkdownStyle
+MessageStyle(Colors text_color)
+{
+    SettingsManager& settings = SettingsManager::GetInstance();
+    MarkdownStyle    style;
+    style.code_font         = settings.GetFontManager().GetFont(FontType::kCode);
+    style.text_color        = settings.GetColor(text_color);
+    style.link_color        = settings.GetColor(Colors::kAccent);
+    style.code_background   = settings.GetColor(Colors::kBgFrame);
+    style.quote_color       = settings.GetColor(Colors::kTextDim);
+    style.line_color        = settings.GetColor(Colors::kBorderColor);
+    style.header_background = settings.GetColor(Colors::kTableHeaderBg);
+    style.open_link         = OpenReplyLink;
+    return style;
 }
 
 // The endpoint as a hover card may show it: no userinfo, query or fragment,
@@ -1470,128 +1488,61 @@ AssistantPanel::RenderMessageCard(Conversation& conversation, size_t index,
     ImGui::PopID();
 }
 
-TextSelect*
-AssistantPanel::MessageSelect(Conversation& conversation, size_t index)
+uint32_t
+AssistantPanel::MessageFlags(const ChatLine& line) const
+{
+    // Replies are Markdown until Show source; everything else is already plain.
+    const bool plain = line.speaker != Speaker::kAssistant || line.show_source;
+    return MARKDOWN_SELECTABLE | (plain ? MARKDOWN_PLAIN : 0u);
+}
+
+MarkdownView*
+AssistantPanel::MessageView(Conversation& conversation, size_t index)
 {
     if(index >= conversation.lines.size())
     {
         return nullptr;
     }
-    if(conversation.message_select.size() < conversation.lines.size())
+    if(conversation.message_views.size() < conversation.lines.size())
     {
-        conversation.message_select.resize(conversation.lines.size());
+        conversation.message_views.resize(conversation.lines.size());
     }
-    if(conversation.message_lines.size() < conversation.lines.size())
+    if(conversation.message_views[index] == nullptr)
     {
-        conversation.message_lines.resize(conversation.lines.size());
+        conversation.message_views[index] = std::make_unique<MarkdownView>();
+        conversation.message_views[index]->SetText(
+            conversation.lines[index].text, MessageFlags(conversation.lines[index]));
     }
-    if(conversation.message_select[index] == nullptr)
-    {
-        // The conversation is heap-held by the map, so its address is stable for
-        // as long as these callbacks, which it owns, can run.
-        Conversation* owner                = &conversation;
-        conversation.message_select[index] = std::make_unique<TextSelect>(
-            [owner, index](size_t line_index) {
-                if(index >= owner->message_lines.size() ||
-                   line_index >= owner->message_lines[index].size())
-                {
-                    return std::string_view();
-                }
-                return std::string_view(owner->message_lines[index][line_index]);
-            },
-            [owner, index]() {
-                return index < owner->message_lines.size()
-                           ? owner->message_lines[index].size()
-                           : size_t{ 0 };
-            },
-            true);
-    }
-    return conversation.message_select[index].get();
+    return conversation.message_views[index].get();
 }
 
 void
 AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index,
                                         const std::string& text, Colors text_color)
 {
-    const ImU32 color  = SettingsManager::GetInstance().GetColor(text_color);
-    TextSelect* select = MessageSelect(conversation, index);
-    if(select == nullptr)
+    MarkdownView* view = MessageView(conversation, index);
+    if(view == nullptr)
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushStyleColor(ImGuiCol_Text,
+                              SettingsManager::GetInstance().GetColor(text_color));
         ImGui::TextWrapped("%s", text.c_str());
         ImGui::PopStyleColor();
         return;
     }
-    if(conversation.message_lines[index].empty())
-    {
-        conversation.message_lines[index] = SplitMessageLines(text);
-    }
 
-    // TextSelect expects a text-only window whose first glyph is at its origin.
-    // Splitting on explicit newlines preserves blank paragraphs while its word
-    // wrapping handles each visual line.
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    const ImVec2 message_spacing = ImGui::GetStyle().ItemSpacing;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                        ImVec2(message_spacing.x, 0.0f));
-    const bool text_visible = ImGui::BeginChild(
-        "##message_text", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY,
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-            ImGuiWindowFlags_NoScrollWithMouse);
-    // Scoped to the text so the copy menu below keeps the theme's text color.
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
-    for(const std::string& line : conversation.message_lines[index])
-    {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(line.data(), line.data() + line.size());
-        ImGui::PopTextWrapPos();
-    }
-    ImGui::PopStyleColor();
-
-    // Only one message keeps a highlight, so Ctrl+C copies what is on screen.
-    // Ctrl+C reaches only the focused window, and right-click does not focus
-    // on its own. The popup flag keeps this working when the click lands while
-    // another message's menu is still open.
-    if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
-       (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-        ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
-    {
-        ImGui::SetWindowFocus();
-        for(const std::unique_ptr<TextSelect>& other : conversation.message_select)
-        {
-            if(other != nullptr && other.get() != select)
-            {
-                other->clearSelection();
-            }
-        }
-    }
-    // update() word-wraps the whole message, so a clipped one skips it. Mouse
-    // frames still run, so a drag that ends off screen releases its state.
-    const bool update_select = text_visible || select->hasSelection() ||
-                               ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
-                               ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-    if(update_select)
-    {
-        select->update();
-    }
-    // update() copies on Ctrl+C but does not report it. The same chord in the
-    // same window fires on the same press.
-    bool copied_selection = update_select &&
-                            ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C) &&
-                            select->hasSelection();
+    bool copied_selection = view->Render(MessageStyle(text_color));
 
     PushContextMenuStyles();
-    if(ImGui::BeginPopupContextWindow("##message_copy"))
+    if(ImGui::BeginPopupContextItem("##message_copy"))
     {
-        if(IconMenuItem(ICON_COPY, "Copy", select->hasSelection()))
+        if(IconMenuItem(ICON_COPY, "Copy", view->HasSelection()))
         {
-            select->copy();
+            view->Copy();
             copied_selection = true;
         }
         if(IconMenuItem(ICON_LIST, "Select all"))
         {
-            select->selectAll();
+            view->SelectAll();
         }
         ImGui::Separator();
         if(IconMenuItem(ICON_DOCUMENT, "Copy message"))
@@ -1599,6 +1550,15 @@ AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index
             ImGui::SetClipboardText(text.c_str());
             NotificationManager::GetInstance().Show("Message copied to clipboard",
                                                     NotificationLevel::Info);
+        }
+        ChatLine& line = conversation.lines[index];
+        if(line.speaker == Speaker::kAssistant)
+        {
+            if(IconMenuItem(ICON_EYE, "Show source", true, line.show_source))
+            {
+                line.show_source = !line.show_source;
+                view->SetText(text, MessageFlags(line));
+            }
         }
         ImGui::EndPopup();
     }
@@ -1608,9 +1568,6 @@ AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index
         NotificationManager::GetInstance().Show("Selection copied to clipboard",
                                                 NotificationLevel::Info);
     }
-    ImGui::EndChild();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
 }
 
 // Stacked follow-ups under the transcript: Explain this view on an empty chat,
@@ -1836,8 +1793,7 @@ AssistantPanel::ClearConversation()
     }
     Conversation& conversation = ViewConversation();
     conversation.lines.clear();
-    conversation.message_select.clear();
-    conversation.message_lines.clear();
+    conversation.message_views.clear();
     conversation.input.clear();
     conversation.next_steps.clear();
     ResetHistory(conversation);

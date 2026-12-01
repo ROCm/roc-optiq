@@ -16,9 +16,9 @@
 
 #include "imgui.h"
 #include "spdlog/spdlog.h"
-// ~AssistantPanel() destroys every conversation's TextSelects, which needs the
-// complete type.
-#include "textselect.hpp"
+// ~AssistantPanel() destroys every conversation's MarkdownViews, which needs
+// the complete type.
+#include "widgets/rocprofvis_markdown.h"
 
 #include "rocprofvis_ai_actions.h"
 #include "rocprofvis_ai_prompts.h"

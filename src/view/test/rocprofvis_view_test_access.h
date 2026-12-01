@@ -36,8 +36,8 @@
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
 #    include "agenticprofiling/rocprofvis_ai_assistant.h"
 #    include "agenticprofiling/rocprofvis_ai_trace_links.h"
-// Dropping a conversation destroys its TextSelects, which needs the full type.
-#    include "textselect.hpp"
+// Dropping a conversation destroys its MarkdownViews, which needs the full type.
+#    include "widgets/rocprofvis_markdown.h"
 #endif
 
 #include <memory>

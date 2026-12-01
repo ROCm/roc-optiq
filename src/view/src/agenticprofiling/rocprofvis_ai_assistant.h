@@ -17,12 +17,12 @@
 #include <unordered_map>
 #include <vector>
 
-class TextSelect;
-
 namespace RocProfVis
 {
 namespace View
 {
+
+class MarkdownView;
 
 enum class Colors;
 
@@ -81,7 +81,8 @@ private:
     {
         Speaker     speaker;
         std::string text;
-        uint64_t    track_id = 0;  // kChart only
+        uint64_t    track_id    = 0;      // kChart only
+        bool        show_source = false;  // reply drawn with its markers
         // kChart only: the trace the chart draws, which a read of a linked
         // trace makes different from the conversation's own.
         std::string project_id;
@@ -102,9 +103,8 @@ private:
         std::vector<ChatLine> lines;
         // Parallel to lines. Text rows create one; charts do not. Cleared with
         // the transcript so a new conversation does not keep an old highlight.
-        std::vector<std::unique_ptr<TextSelect>> message_select;
-        std::vector<std::vector<std::string>>    message_lines;
-        std::vector<AssistantMessage>            messages;
+        std::vector<std::unique_ptr<MarkdownView>> message_views;
+        std::vector<AssistantMessage>              messages;
         // Clickable follow-ups from offer_next_steps. Cleared on a new turn.
         std::vector<std::string> next_steps;
         std::string              input;
@@ -214,8 +214,10 @@ private:
                                   ChatLine& line);
     void        RenderSelectableMessage(Conversation& conversation, size_t index,
                                         const std::string& text, Colors text_color);
-    TextSelect* MessageSelect(Conversation& conversation, size_t index);
-    void        RenderComposer();
+    MarkdownView* MessageView(Conversation& conversation, size_t index);
+    // Selectable, and plain unless this is a reply left in its formatted view.
+    uint32_t MessageFlags(const ChatLine& line) const;
+    void     RenderComposer();
     // Explain this view on an empty chat, or the model's offered follow-ups
     // after a turn.
     void RenderSuggestedActions();
@@ -309,7 +311,7 @@ private:
     float m_composer_height;
 
     // Every open trace's conversation, keyed by Project::GetID(). Held by
-    // pointer so a TextSelect callback can keep its conversation's address.
+    // pointer so a Conversation& stays valid when another trace's is added.
     std::unordered_map<std::string, std::unique_ptr<Conversation>> m_conversations;
     // The trace whose conversation is on screen. Read while drawing, after the
     // tab bar has applied a switch: during Update() the active tab can still be

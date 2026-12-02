@@ -898,6 +898,9 @@ typedef enum rocprofvis_event_data_category_enum_t
 
     // Event argument data
     kRocProfVisEventArgumentData,
+    // What the event did: launch dimensions, segment sizes, transfer sizes and
+    // addresses
+    kRocProfVisEventWorkloadData,
 
 } rocprofvis_event_data_category_enum_t;
 

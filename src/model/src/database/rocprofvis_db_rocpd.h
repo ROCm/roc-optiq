@@ -180,6 +180,25 @@ private:
                         { "start", kRocProfVisEventEssentialDataStart },
                         { "end", kRocProfVisEventEssentialDataEnd },
                         { "duration", kRocProfVisEventEssentialDataDuration },
+                        { "sequenceId", kRocProfVisEventEssentialDataInternal },
+                        { "gridX", kRocProfVisEventWorkloadData },
+                        { "gridY", kRocProfVisEventWorkloadData },
+                        { "gridZ", kRocProfVisEventWorkloadData },
+                        { "workgroupX", kRocProfVisEventWorkloadData },
+                        { "workgroupY", kRocProfVisEventWorkloadData },
+                        { "workgroupZ", kRocProfVisEventWorkloadData },
+                        { "groupSegmentSize", kRocProfVisEventWorkloadData },
+                        { "privateSegmentSize", kRocProfVisEventWorkloadData },
+                        { "size", kRocProfVisEventWorkloadData },
+                        { "width", kRocProfVisEventWorkloadData },
+                        { "height", kRocProfVisEventWorkloadData },
+                        { "kind", kRocProfVisEventWorkloadData },
+                        { "src", kRocProfVisEventWorkloadData },
+                        { "dst", kRocProfVisEventWorkloadData },
+                        { "srcDevice", kRocProfVisEventWorkloadData },
+                        { "dstDevice", kRocProfVisEventWorkloadData },
+                        { "sync", kRocProfVisEventWorkloadData },
+                        { "pinned", kRocProfVisEventWorkloadData },
                     },
                 },
                 {
@@ -188,6 +207,7 @@ private:
                         { "apiName", kRocProfVisEventEssentialDataName },
                         { "pid", kRocProfVisEventEssentialDataProcess },
                         { "tid", kRocProfVisEventEssentialDataThread },
+                        { "stream", kRocProfVisEventEssentialDataStream },
                     },
                 },
                 {
@@ -199,6 +219,8 @@ private:
                         { "gpuId", kRocProfVisEventEssentialDataAgentIndex },
                         { "queueId", kRocProfVisEventEssentialDataQueue },
                         { "stream", kRocProfVisEventEssentialDataStream },
+                        // Same string as description.
+                        { "kernelName", kRocProfVisEventEssentialDataInternal },
                     }
                 }
             };

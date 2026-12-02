@@ -1095,6 +1095,40 @@ CopyableTextUnformatted(const char* text, std::string_view unique_id,
     return clicked;
 }
 
+bool
+CopyableElidedText(const std::string& text, std::string_view unique_id,
+                   const std::string* tooltip_extra)
+{
+    const float       avail_width = ImGui::GetContentRegionAvail().x;
+    const bool        is_elided   = ImGui::CalcTextSize(text.c_str()).x > avail_width;
+    const std::string elided_text =
+        is_elided ? ElideWithEllipsis(text, avail_width) : std::string();
+
+    const bool clicked =
+        CopyableTextUnformatted(is_elided ? elided_text.c_str() : text.c_str(), unique_id,
+                                COPY_DATA_NOTIFICATION, false, false);
+
+    const bool has_extra = tooltip_extra && !tooltip_extra->empty();
+    if((is_elided || has_extra) && ImGui::IsItemHovered())
+    {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
+                                            ImVec2(CELL_TOOLTIP_MAX_WIDTH, FLT_MAX));
+        BeginTooltipStyled();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + CELL_TOOLTIP_MAX_WIDTH);
+        if(is_elided)
+        {
+            ImGui::TextUnformatted(text.c_str());
+        }
+        if(has_extra)
+        {
+            ImGui::TextUnformatted(tooltip_extra->c_str());
+        }
+        ImGui::PopTextWrapPos();
+        EndTooltipStyled();
+    }
+    return clicked;
+}
+
 void
 PositionCell(int col)
 {

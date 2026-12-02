@@ -678,6 +678,33 @@ rocprofvis_dm_result_t  rocprofvis_db_execute_query_async(
 }
 
 /****************************************************************************************************
+ * @brief Asynchronous call to read groups of related events
+ *
+ * @param database database object handle
+ * @param request selects the groups, see rocprofvis_dm_event_group_request_t
+ * @param object future handle allocated by rocprofvis_db_future_alloc
+ * @param id new id is assigned to the event groups object and returned using this reference pointer
+ * @return status of operation. kRocProfVisDmResultNotSupported when the database has no event groups
+ *
+ * @note Object will stay in trace memory until deleted. Use rocprofvis_dm_delete_event_groups
+ *          or rocprofvis_dm_delete_all_event_groups for deletion
+ *
+ ***************************************************************************************************/
+rocprofvis_dm_result_t  rocprofvis_db_read_event_groups_async(
+                                        rocprofvis_dm_database_t database,
+                                        const rocprofvis_dm_event_group_request_t* request,
+                                        rocprofvis_db_future_t object,
+                                        rocprofvis_dm_event_groups_id_t* id)
+{
+    PROFILE;
+    ROCPROFVIS_ASSERT_MSG_RETURN(database,
+                                 RocProfVis::DataModel::ERROR_DATABASE_CANNOT_BE_NULL,
+                                 kRocProfVisDmResultInvalidParameter);
+    RocProfVis::DataModel::SystemDatabase* db = (RocProfVis::DataModel::SystemDatabase*) database;
+    return db->ReadEventGroupsAsync(request, object, id);
+}
+
+/****************************************************************************************************
 * @brief Asynchronous call to read a table result of specified compute SQL query
 *                                                     
 * @param database database object handle
@@ -934,6 +961,42 @@ rocprofvis_dm_result_t  rocprofvis_dm_delete_all_tables(
     ROCPROFVIS_ASSERT_MSG_RETURN(trace, RocProfVis::DataModel::ERROR_TRACE_CANNOT_BE_NULL,
                                  kRocProfVisDmResultInvalidParameter);
     return ((RocProfVis::DataModel::Trace*)trace)->DeleteAllTables();
+}
+
+/****************************************************************************************************
+ * @brief Delete an event groups object by specified id.
+ *        The object is created by rocprofvis_db_read_event_groups_async method
+ *
+ * @param trace trace object handle created with rocprofvis_dm_create_trace()
+ * @param id id of the event groups object
+ *
+ * @return status of operation
+ *
+ ***************************************************************************************************/
+rocprofvis_dm_result_t  rocprofvis_dm_delete_event_groups(
+                                        rocprofvis_dm_trace_t trace,
+                                        rocprofvis_dm_event_groups_id_t id){
+    PROFILE;
+    ROCPROFVIS_ASSERT_MSG_RETURN(trace, RocProfVis::DataModel::ERROR_TRACE_CANNOT_BE_NULL,
+                                 kRocProfVisDmResultInvalidParameter);
+    return ((RocProfVis::DataModel::Trace*)trace)->DeleteEventGroups(id);
+}
+
+/****************************************************************************************************
+ * @brief Delete all event groups objects.
+ *        The objects are created by rocprofvis_db_read_event_groups_async method
+ *
+ * @param trace trace object handle created with rocprofvis_dm_create_trace()
+ *
+ * @return status of operation
+ *
+ ***************************************************************************************************/
+rocprofvis_dm_result_t  rocprofvis_dm_delete_all_event_groups(
+                                        rocprofvis_dm_trace_t trace){
+    PROFILE;
+    ROCPROFVIS_ASSERT_MSG_RETURN(trace, RocProfVis::DataModel::ERROR_TRACE_CANNOT_BE_NULL,
+                                 kRocProfVisDmResultInvalidParameter);
+    return ((RocProfVis::DataModel::Trace*)trace)->DeleteAllEventGroups();
 }
 
 rocprofvis_dm_hashed_timestamp rocprofvis_dm_hash_combine_timestamp(

@@ -162,6 +162,17 @@ struct SummaryFailureFixture
         ArmUnchangedOutput();
     }
 
+    // Reopens the trace from a fresh copy, so a table dropped by an earlier
+    // section does not fail the next query first.
+    void Reload() const
+    {
+        metrics.reset();
+        args.reset();
+        controller.reset();
+        database.Remove();
+        Initialize();
+    }
+
     // A failed fetch must leave this caller-owned output unchanged. Earlier
     // sections share this object and a successful fetch replaces it, so each
     // failure section starts from the same node sentinel Initialize() used.
@@ -282,10 +293,11 @@ TEST_CASE_PERSISTENT_FIXTURE(SummaryFailureFixture, "Summary reports",
         }
     }
 
-    // Irreversible: these drop backing tables from the open database. They
-    // must run last because the damage persists on the persistent fixture.
+    // These drop backing tables, so they run last. Each starts from a fresh
+    // copy, so only its own dropped table can fail the fetch.
     SECTION("Memory query fails")
     {
+        Reload();
         DropTable("rocpd_memory_copy");
         INFO("Dropped table: " << broken_table);
         ArmUnchangedOutput();
@@ -294,6 +306,7 @@ TEST_CASE_PERSISTENT_FIXTURE(SummaryFailureFixture, "Summary reports",
     }
     SECTION("Thread launch query fails")
     {
+        Reload();
         DropTable("rocpd_region");
         INFO("Dropped table: " << broken_table);
         ArmUnchangedOutput();

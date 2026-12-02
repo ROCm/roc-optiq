@@ -203,6 +203,62 @@ typedef enum rocprofvis_analysis_summary_arguments_t : uint32_t
 } rocprofvis_analysis_summary_arguments_t;
 
 /*
+ * Arguments to fetch groups of related events. Every argument is optional.
+ * With events set, the groups of those events are returned: the time range only
+ * sets kRPVAnalysisEventGroupMemberInWindow, and tracks and operations are ignored.
+ * Otherwise a group is returned when one of its members overlaps the time range,
+ * is on one of the tracks and has one of the operations.
+ */
+typedef enum rocprofvis_analysis_event_group_arguments_t : uint32_t
+{
+    // Start of the time range in ns, double. Used together with the end
+    kRPVAnalysisEventGroupArgsStartTimestamp = 0x12100000,
+    // End of the time range in ns, double. Used together with the start
+    kRPVAnalysisEventGroupArgsEndTimestamp,
+    // Number of tracks, uint64
+    kRPVAnalysisEventGroupArgsNumTracks,
+    // Track handles, object
+    kRPVAnalysisEventGroupArgsTracksIndexed,
+    // Number of operations, uint64
+    kRPVAnalysisEventGroupArgsNumOperations,
+    // Operations, uint64 (rocprofvis_dm_event_operation_t)
+    kRPVAnalysisEventGroupArgsOperationsIndexed,
+    // Number of events, uint64
+    kRPVAnalysisEventGroupArgsNumEvents,
+    // Event ids, uint64, as returned by kRPVControllerEventId
+    kRPVAnalysisEventGroupArgsEventIdsIndexed,
+    // Maximum number of whole groups to return, uint64. 0 returns every group
+    kRPVAnalysisEventGroupArgsMaxGroups,
+    // What answers the request, uint64 (rocprofvis_analysis_event_group_source_t)
+    kRPVAnalysisEventGroupArgsSource,
+} rocprofvis_analysis_event_group_arguments_t;
+
+/*
+ * What answers an event group request. Both return the same groups.
+ */
+typedef enum rocprofvis_analysis_event_group_source_t : uint32_t
+{
+    // Group index built when the trace is loaded
+    kRPVAnalysisEventGroupSourceIndex = 0,
+    // Database queries at request time
+    kRPVAnalysisEventGroupSourceDatabase = 1,
+} rocprofvis_analysis_event_group_source_t;
+
+/*
+ * Bits of kRPVControllerEventGroupMemberFlagsIndexed.
+ */
+typedef enum rocprofvis_analysis_event_group_member_flags_t : uint32_t
+{
+    // First member of the group in start order
+    kRPVAnalysisEventGroupMemberSource = 0x1,
+    // Member overlaps the time range. Set on every member without a time range
+    kRPVAnalysisEventGroupMemberInWindow = 0x2,
+    // Member selected its group: it is a requested event, or it matched the
+    // time range, tracks and operations
+    kRPVAnalysisEventGroupMemberRequested = 0x4,
+} rocprofvis_analysis_event_group_member_flags_t;
+
+/*
 * Duration-weighted statistics for a counter track over a time range.
 */
 typedef struct rocprofvis_analysis_counter_statistics_t
@@ -246,6 +302,20 @@ rocprofvis_result_t rocprofvis_analysis_fetch_queue_utilization(rocprofvis_contr
 * @returns kRocProfVisResultSuccess or an error code.
 */
 rocprofvis_result_t rocprofvis_analysis_fetch_summary(rocprofvis_controller_t* controller, rocprofvis_controller_arguments_t* args, rocprofvis_controller_future_t* result, rocprofvis_controller_summary_metrics_t* output);
+
+/*
+* Fetches complete groups of related events selected by 'args'.
+* Groups are ordered by the start of their first member. The future result is
+* kRocProfVisResultNotSupported when the trace has no event groups.
+* @param controller The system trace controller instance.
+* @param args The arguments that select the groups, see rocprofvis_analysis_event_group_arguments_t.
+* @param result The future to wait on.
+* @param output Array that receives one kRPVControllerObjectTypeEventGroup object per group.
+* @param matched_groups Optional output for the number of groups that matched before
+*        kRPVAnalysisEventGroupArgsMaxGroups was applied. Must stay valid until the future completes.
+* @returns kRocProfVisResultSuccess or an error code.
+*/
+rocprofvis_result_t rocprofvis_analysis_fetch_event_groups(rocprofvis_controller_t* controller, rocprofvis_controller_arguments_t* args, rocprofvis_controller_future_t* result, rocprofvis_controller_array_t* output, uint64_t* matched_groups);
 
 /*
 * Returns the summary kernel-instance table.

@@ -124,6 +124,8 @@ typedef enum rocprofvis_controller_object_type_t
     kRPVControllerObjectTypePCSampling = 29,
     // Result of a Python analysis script
     kRPVControllerObjectTypeScriptResult = 30,
+    // Group of related events
+    kRPVControllerObjectTypeEventGroup = 31,
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     // Remote connection object
     kRPVControllerObjectTypeRemoteConnection = 205,
@@ -1148,6 +1150,38 @@ typedef enum rocprofvis_controller_script_context_properties_t : uint32_t
     kRPVControllerScriptContextTracksIndexed,
     __kRPVControllerScriptContextPropertiesLast
 } rocprofvis_controller_script_context_properties_t;
+
+/*
+ * Properties for a group of related events, returned by
+ * rocprofvis_analysis_fetch_event_groups. Members are ordered by start time.
+ */
+typedef enum rocprofvis_controller_event_group_properties_t : uint32_t
+{
+    __kRPVControllerEventGroupPropertiesFirst = 0x16000000,
+    // Group id (rocpd stack id), uint64. Unique only together with the node index
+    kRPVControllerEventGroupId = __kRPVControllerEventGroupPropertiesFirst,
+    // Index of the trace source holding the group, uint64
+    kRPVControllerEventGroupNodeIndex,
+    // Number of members, uint64
+    kRPVControllerEventGroupNumMembers,
+    // Member event id, uint64, the same value as kRPVControllerEventId
+    kRPVControllerEventGroupMemberIdIndexed,
+    // Member track id, uint64
+    kRPVControllerEventGroupMemberTrackIdIndexed,
+    // Member operation, uint64 (rocprofvis_dm_event_operation_t)
+    kRPVControllerEventGroupMemberOperationIndexed,
+    // Member start timestamp in ns, double
+    kRPVControllerEventGroupMemberStartTimestampIndexed,
+    // Member end timestamp in ns, double
+    kRPVControllerEventGroupMemberEndTimestampIndexed,
+    // Member level in its track, uint64
+    kRPVControllerEventGroupMemberLevelIndexed,
+    // Member flags, uint64 (rocprofvis_analysis_event_group_member_flags_t bits)
+    kRPVControllerEventGroupMemberFlagsIndexed,
+    // Member name, string
+    kRPVControllerEventGroupMemberNameIndexed,
+    __kRPVControllerEventGroupPropertiesLast
+} rocprofvis_controller_event_group_properties_t;
 
 /*
  * Properties for a metrics container.

@@ -314,6 +314,85 @@ rocprofvis_dm_result_t  SystemDatabase::ExecuteQueryAsync(
     return kRocProfVisDmResultSuccess;
 }
 
+static bool
+IsEventGroupOperation(uint32_t op)
+{
+    return op != kRocProfVisDmOperationNoOp && op < kRocProfVisDmNumOperation;
+}
+
+rocprofvis_dm_result_t SystemDatabase::ReadEventGroupsAsync(
+                                                    const rocprofvis_dm_event_group_request_t* request,
+                                                    rocprofvis_db_future_t object,
+                                                    rocprofvis_dm_event_groups_id_t* id)
+{
+    Future* future = (Future*) object;
+    ROCPROFVIS_ASSERT_MSG_RETURN(future, ERROR_FUTURE_CANNOT_BE_NULL, kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(!future->IsWorking(), ERROR_FUTURE_CANNOT_BE_USED, kRocProfVisDmResultResourceBusy);
+    ROCPROFVIS_ASSERT_MSG_RETURN(request, "Event group request cannot be NULL.", kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(id, ERROR_REFERENCE_POINTER_CANNOT_BE_NULL, kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(request->num_tracks == 0 || request->tracks,
+                                 "Event group tracks cannot be NULL.", kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(request->num_operations == 0 || request->operations,
+                                 "Event group operations cannot be NULL.", kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(request->num_events == 0 || request->events,
+                                 "Event group events cannot be NULL.", kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(!request->has_window || request->start <= request->end,
+                                 "Event group window ends before it starts.", kRocProfVisDmResultInvalidParameter);
+    ROCPROFVIS_ASSERT_MSG_RETURN(request->source == kRPVDMEventGroupSourceIndex ||
+                                     request->source == kRPVDMEventGroupSourceDatabase,
+                                 "Unknown event group source.", kRocProfVisDmResultInvalidParameter);
+    for(uint32_t i = 0; i < request->num_operations; i++)
+    {
+        ROCPROFVIS_ASSERT_MSG_RETURN(IsEventGroupOperation(request->operations[i]),
+                                     "Event group operation is not an event operation.",
+                                     kRocProfVisDmResultInvalidParameter);
+    }
+    for(uint32_t i = 0; i < request->num_events; i++)
+    {
+        ROCPROFVIS_ASSERT_MSG_RETURN(IsEventGroupOperation(request->events[i].bitfield.event_op),
+                                     "Event group event has no event operation.",
+                                     kRocProfVisDmResultInvalidParameter);
+    }
+    if(!SupportsEventGroups())
+    {
+        return future->SetPromise(kRocProfVisDmResultNotSupported);
+    }
+
+    rocprofvis_db_event_group_query_t query;
+    query.has_window = request->has_window != 0;
+    query.start      = query.has_window ? request->start : 0;
+    query.end        = query.has_window ? request->end : 0;
+    query.tracks.assign(request->tracks, request->tracks + request->num_tracks);
+    query.operations.assign(request->operations, request->operations + request->num_operations);
+    query.events.assign(request->events, request->events + request->num_events);
+    query.max_groups = request->max_groups;
+    query.source     = request->source;
+
+    *id = m_next_event_groups_id.fetch_add(1);
+    rocprofvis_dm_event_groups_id_t new_id = *id;
+    try {
+        future->SetWorker(std::move(std::thread([this, query = std::move(query), new_id, future] {
+            return ReadEventGroups(query, new_id, future);
+            })));
+    }
+    catch (std::exception& ex)
+    {
+        ROCPROFVIS_ASSERT_ALWAYS_MSG_RETURN(ex.what(), kRocProfVisDmResultUnknownError);
+    }
+    return kRocProfVisDmResultSuccess;
+}
+
+rocprofvis_dm_result_t SystemDatabase::ReadEventGroups(
+                                                    const rocprofvis_db_event_group_query_t& query,
+                                                    rocprofvis_dm_event_groups_id_t id,
+                                                    Future* future)
+{
+    (void) query;
+    (void) id;
+    ROCPROFVIS_ASSERT_MSG_RETURN(future, ERROR_FUTURE_CANNOT_BE_NULL, kRocProfVisDmResultInvalidParameter);
+    return future->SetPromise(kRocProfVisDmResultNotSupported);
+}
+
 
 const char* SystemDatabase::SubProcessNameSuffixFor(rocprofvis_dm_track_category_t category){
     switch(category){

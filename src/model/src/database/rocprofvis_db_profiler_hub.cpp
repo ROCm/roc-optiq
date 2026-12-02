@@ -1915,6 +1915,250 @@ ProfilerHub::ReadFlowTraceInfo(rocprofvis_dm_event_id_t event_id, Future* future
                                                     : kRocProfVisDmResultDbAccessFailed);
 }
 
+// One group and its members, before the groups of every source are ordered together
+struct hub_event_group_t
+{
+    rocprofvis_db_event_group_data_t                     group;
+    std::vector<rocprofvis_db_event_group_member_data_t> members;
+};
+
+static uint32_t
+convert_ph_dm_group_flags(uint32_t ph_flags)
+{
+    uint32_t flags = 0;
+    if(ph_flags & PH_EVENT_GROUP_MEMBER_SOURCE) flags |= kRPVDMEventGroupMemberSource;
+    if(ph_flags & PH_EVENT_GROUP_MEMBER_IN_WINDOW)
+        flags |= kRPVDMEventGroupMemberInWindow;
+    if(ph_flags & PH_EVENT_GROUP_MEMBER_REQUESTED)
+        flags |= kRPVDMEventGroupMemberRequested;
+    return flags;
+}
+
+rocprofvis_dm_result_t
+ProfilerHub::ReadEventGroups(const rocprofvis_db_event_group_query_t& query,
+                             rocprofvis_dm_event_groups_id_t id, Future* future)
+{
+    ROCPROFVIS_ASSERT_MSG_RETURN(future, ERROR_FUTURE_CANNOT_BE_NULL,
+                                 kRocProfVisDmResultInvalidParameter);
+    rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
+
+    std::vector<uint32_t> ph_types;
+    for(rocprofvis_dm_event_operation_t op : query.operations)
+    {
+        ph_event_type_t type;
+        if(!convert_dm_ph_event_type(op, type))
+        {
+            return future->SetPromise(kRocProfVisDmResultInvalidParameter);
+        }
+        if(std::find(ph_types.begin(), ph_types.end(), type) == ph_types.end())
+        {
+            ph_types.push_back(type);
+        }
+    }
+
+    // Each source has its own time origin, so a request is split by source
+    // when the trace has several of them.
+    std::unordered_map<uint32_t, uint32_t>              source_of_track;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> tracks_of_source;
+    for(int index = 0; index < NumTracks(); ++index)
+    {
+        rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+        if(props == nullptr) continue;
+        DbInstance* instance =
+            static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+        if(instance == nullptr) continue;
+        source_of_track[props->track_indentifiers.track_id] = instance->GuidIndex();
+        tracks_of_source[instance->GuidIndex()].push_back(
+            props->track_indentifiers.track_id);
+    }
+    const bool split_by_source = DbInstances().size() > 1;
+
+    uint64_t                       matched_count = 0;
+    std::vector<hub_event_group_t> groups;
+    for(auto& instance : DbInstances())
+    {
+        const uint32_t source = instance.first.GuidIndex();
+        if(source >= TraceProperties()->db_inst_start_time.size()) continue;
+        const uint64_t origin = TraceProperties()->db_inst_start_time[source];
+        if(origin == UINT64_MAX) continue;
+
+        std::vector<ph_event_t> events;
+        for(const rocprofvis_dm_event_id_t& event_id : query.events)
+        {
+            if(event_id.bitfield.event_node != source) continue;
+            ph_event_t event{};
+            event.id       = event_id.bitfield.event_id;
+            event.track_id = TrackOnSource(source);
+            if(!convert_dm_ph_event_type(
+                   (rocprofvis_dm_event_operation_t) event_id.bitfield.event_op,
+                   event.type))
+            {
+                return future->SetPromise(kRocProfVisDmResultInvalidParameter);
+            }
+            events.push_back(event);
+        }
+        if(!query.events.empty() && events.empty()) continue;
+
+        std::vector<uint32_t> tracks;
+        if(events.empty())
+        {
+            if(!query.tracks.empty())
+            {
+                for(rocprofvis_dm_track_id_t track : query.tracks)
+                {
+                    auto it = source_of_track.find(track);
+                    if(it != source_of_track.end() && it->second == source)
+                    {
+                        tracks.push_back(track);
+                    }
+                }
+                if(tracks.empty()) continue;
+            }
+            else if(split_by_source)
+            {
+                tracks = tracks_of_source[source];
+                if(tracks.empty()) continue;
+            }
+        }
+
+        ph_event_group_filter_t filter{};
+        filter.size = sizeof(filter);
+        if(query.has_window)
+        {
+            filter.time.start    = query.start + origin;
+            filter.time.end      = query.end + origin;
+            filter.time.is_valid = 1;
+        }
+        filter.tracks           = tracks.empty() ? nullptr : tracks.data();
+        filter.track_count      = static_cast<uint32_t>(tracks.size());
+        filter.event_types      = ph_types.empty() ? nullptr : ph_types.data();
+        filter.event_type_count = static_cast<uint32_t>(ph_types.size());
+        filter.events           = events.empty() ? nullptr : events.data();
+        filter.event_count      = static_cast<uint32_t>(events.size());
+        filter.max_groups       = query.max_groups;
+        filter.source           = query.source == kRPVDMEventGroupSourceDatabase
+                                      ? PH_EVENT_GROUP_SOURCE_DATABASE
+                                      : PH_EVENT_GROUP_SOURCE_INDEX;
+
+        ph_future_t ph_future = future->AddProfilerHubFuture(Path());
+        if(ph_future == nullptr)
+        {
+            result = kRocProfVisDmResultUnknownError;
+            break;
+        }
+        ph_event_group_list_t list{};
+        ph_result_t           ph_result =
+            ph_get_event_groups(m_ph_trace, &filter, &list, ph_future);
+        if(ph_result != PH_RESULT_SUCCESS)
+        {
+            future->DeleteProfilerHubFuture(ph_future);
+            result = hub_query_result(ph_result);
+            break;
+        }
+        result = future->WaitAndDeleteProfilerHubFuture(ph_future);
+        if(result == kRocProfVisDmResultSuccess)
+        {
+            matched_count += list.matched_group_count;
+            for(uint32_t g = 0; g < list.group_count; g++)
+            {
+                const ph_event_group_t& ph_group = list.groups[g];
+                hub_event_group_t       entry;
+                entry.group.group_id     = ph_group.group_id;
+                entry.group.node         = ph_group.source_index;
+                entry.group.first_member = 0;
+                entry.group.num_members  = ph_group.member_count;
+                for(uint32_t m = 0; m < ph_group.member_count; m++)
+                {
+                    const ph_event_group_member_t& ph_member =
+                        list.members[ph_group.first_member + m];
+                    rocprofvis_dm_event_operation_t         op;
+                    rocprofvis_db_event_group_member_data_t member{};
+                    if(!convert_ph_dm_event_type(ph_member.event.type, op))
+                    {
+                        result = kRocProfVisDmResultUnknownError;
+                        break;
+                    }
+                    member.id.bitfield.event_id   = ph_member.event.id;
+                    member.id.bitfield.event_node = ph_group.source_index;
+                    member.id.bitfield.event_op   = op;
+                    member.time                   = ph_member.event.start - origin;
+                    member.end_time               = ph_member.event.end - origin;
+                    member.track_id               = ph_member.event.track_id;
+                    member.symbol_id              = BindObject()->FuncAddString(
+                        BindObject()->trace_object,
+                        ph_member.event.name == nullptr ? "" : ph_member.event.name);
+                    member.flags = convert_ph_dm_group_flags(ph_member.flags);
+                    member.level = static_cast<rocprofvis_dm_event_level_t>(
+                        ph_member.event.nesting_depth > 0
+                            ? ph_member.event.nesting_depth - 1
+                            : 0);
+                    entry.members.push_back(member);
+                }
+                if(result != kRocProfVisDmResultSuccess) break;
+                groups.push_back(std::move(entry));
+            }
+        }
+        ph_release_event_groups(m_ph_trace, &list);
+        if(result != kRocProfVisDmResultSuccess) break;
+    }
+
+    if(result == kRocProfVisDmResultSuccess)
+    {
+        std::stable_sort(groups.begin(), groups.end(),
+                         [](const hub_event_group_t& a, const hub_event_group_t& b) {
+                             if(a.members[0].time != b.members[0].time)
+                             {
+                                 return a.members[0].time < b.members[0].time;
+                             }
+                             if(a.group.node != b.group.node)
+                             {
+                                 return a.group.node < b.group.node;
+                             }
+                             return a.group.group_id < b.group.group_id;
+                         });
+        if(query.max_groups != 0 && groups.size() > query.max_groups)
+        {
+            groups.resize(query.max_groups);
+        }
+
+        rocprofvis_db_event_groups_data_t data;
+        data.matched_count = matched_count;
+        data.groups.reserve(groups.size());
+        for(hub_event_group_t& entry : groups)
+        {
+            const uint32_t group_index = static_cast<uint32_t>(data.groups.size());
+            entry.group.first_member   = static_cast<uint32_t>(data.members.size());
+            data.groups.push_back(entry.group);
+            for(rocprofvis_db_event_group_member_data_t& member : entry.members)
+            {
+                member.group_index = group_index;
+                data.members.push_back(member);
+            }
+        }
+        if(BindObject()->FuncAddEventGroups(BindObject()->trace_object, id, data) ==
+           nullptr)
+        {
+            result = kRocProfVisDmResultAllocFailure;
+        }
+    }
+
+    if(result != kRocProfVisDmResultSuccess)
+    {
+        ShowProgress(0, "Failed reading event groups!", kRPVDbError, future);
+        if(result == kRocProfVisDmResultInvalidParameter ||
+           result == kRocProfVisDmResultAllocFailure)
+        {
+            return future->SetPromise(result);
+        }
+        return future->SetPromise(future->Interrupted()
+                                      ? kRocProfVisDmResultDbAbort
+                                      : kRocProfVisDmResultDbAccessFailed);
+    }
+    ShowProgress(100 - future->Progress(), "Successfully read event groups!",
+                 kRPVDbSuccess, future);
+    return future->SetPromise(kRocProfVisDmResultSuccess);
+}
+
 rocprofvis_dm_result_t
 ProfilerHub::ReadStackTraceInfo(rocprofvis_dm_event_id_t event_id, Future* future)
 {

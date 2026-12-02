@@ -146,6 +146,17 @@ AnalysisView::AnalysisView(DataProvider&                       dp,
     m_timeline_event_selection_changed_token = EventManager::GetInstance()->Subscribe(
         static_cast<int>(RocEvents::kTimelineEventSelectionChanged),
         time_line_selection_changed_handler);
+
+    // Only timeline picks send this, so a selection made by Ask Optiq leaves the
+    // tab it chose alone.
+    m_reveal_event_details_token = EventManager::GetInstance()->Subscribe(
+        static_cast<int>(RocEvents::kRevealEventDetails),
+        [this](std::shared_ptr<RocEvent> e) {
+            if(e && e->GetSourceId() == m_data_provider.GetTraceFilePath())
+            {
+                m_tab_container->SetActiveTab("event_details");
+            }
+        });
 }
 
 AnalysisView::~AnalysisView()
@@ -160,6 +171,8 @@ AnalysisView::~AnalysisView()
     EventManager::GetInstance()->Unsubscribe(
         static_cast<int>(RocEvents::kTimelineEventSelectionChanged),
         m_timeline_event_selection_changed_token);
+    EventManager::GetInstance()->Unsubscribe(
+        static_cast<int>(RocEvents::kRevealEventDetails), m_reveal_event_details_token);
 }
 
 void

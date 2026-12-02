@@ -56,14 +56,14 @@ enum class ComputeLayoutTemplate : int32_t
     kCount
 };
 
-// Per-kernel workspace. A kernel rail on the left lists every workload's
-// kernels as vertical tabs (or the full kernel metric table) and is where A and
-// B are chosen; the rest is a box layout
-// picked from ComputeLayoutTemplate, each box showing one panel. Panels move by
-// dragging a box's title onto another box (the two swap) or by the box's panel
-// picker; an empty box offers the panels not shown; any box can be maximized to
-// fill the tab. Template, box contents and maximize belong to this view, so
-// each open trace has its own; user presets save and restore them.
+// Per-kernel workspace. A kernel rail lists every workload's kernels, as
+// vertical tabs (List) or the full kernel metric table (Table, left of the
+// workspace or above it), and is where A and B are chosen; both views show the
+// table's rows, in its order. The rest is a box layout picked from
+// ComputeLayoutTemplate, each box showing one panel. Panels move by dragging a
+// box's title onto another box (the two swap) or by the box's panel picker;
+// boxes are never left empty. Template, box contents and the rail belong to
+// this view, so each open trace has its own; user presets save and restore them.
 //
 // Each panel is a ComputeKernelDetailsPane; this view handles the boxes, the
 // kernel rail and the comparison, and reaches the panels only through that
@@ -82,7 +82,7 @@ public:
     void Render() override;
     void Update() override;
 
-    // The Layout combo, for ComputeView's toolbar.
+    // The Layout combo and the kernel rail's controls, for ComputeView's toolbar.
     void RenderLayoutControls();
     // Whether the kernel rail is shown, for the View menu.
     bool& KernelListVisible() { return m_layout.show_kernel_list; }
@@ -96,20 +96,28 @@ private:
     struct LayoutSettings
     {
         int32_t layout_template = static_cast<int32_t>(ComputeLayoutTemplate::kMainBelow);
-        // Pane per box; -1 = empty.
+        // Pane per box; -1 = none yet (FillEmptySlots gives it one).
         int32_t slots[COMPUTE_LAYOUT_MAX_SLOTS] = { 0, 1, 2, 3 };
-        bool    maximized         = false;  // maximized_pane fills the tab.
-        int32_t maximized_pane    = 0;
         bool    show_kernel_list  = true;
         bool    kernel_list_table = false;  // The rail shows the full metric table.
+        bool    kernel_table_top  = false;  // The table sits above the workspace.
+    };
+
+    // Where the kernel rail is and what it shows; each keeps its own size.
+    enum class RailMode : int32_t
+    {
+        kList,
+        kTableLeft,
+        kTableTop,
+        kCount
     };
 
     // Everything the split tree depends on; it is rebuilt when this changes.
     struct LayoutState
     {
         ComputeLayoutTemplate layout      = ComputeLayoutTemplate::kMainBelow;
-        bool                  maximized   = false;
         bool                  kernel_rail = false;
+        bool                  rail_top    = false;
     };
 
     // A node of the current template's split tree: a box, or a split of two
@@ -136,9 +144,14 @@ private:
         // A as last seen, so a repeated notification is not a change.
         uint32_t baseline_workload_id;
         uint32_t baseline_kernel_id;
+        // A's and B's GPU architectures and whether B - A can be drawn, as of the
+        // last RefreshCompareArch (A or B changed).
+        std::string a_arch;
+        std::string b_arch;
+        bool        delta_available = false;
     };
 
-    // Saves the layout (template, boxes, maximize, kernel rail, the panels' own
+    // Saves the layout (template, boxes, kernel rail, the panels' own
     // settings) with user presets; Reset() restores the default arrangement.
     class Preset : public PresetComponent
     {
@@ -165,12 +178,13 @@ private:
     ComputePane    AvailablePane(int32_t value) const;
     ComputeLayoutTemplate CurrentTemplate() const;
     int32_t        ActiveSlotCount() const;
+    int32_t        AvailablePaneCount() const;
     ComputePane    SlotPane(int32_t slot) const;
     int32_t        ActiveSlotOf(ComputePane pane) const;
-    ComputePane    MaximizedPane() const;
     void           AssignSlot(int32_t slot, ComputePane pane);
     void           SwapSlots(int32_t a, int32_t b);
-    void           ClearSlot(int32_t slot);
+    // Gives every box of the template without a panel one not shown yet.
+    void           FillEmptySlots();
     void           SetTemplate(ComputeLayoutTemplate layout);
     void           ResetLayout();
 
@@ -188,29 +202,38 @@ private:
     // minimum widths scaled by `width_scale`; returns the node's own minimum size.
     ImVec2      ApplyNodeMinSizes(int32_t node, float width_scale);
     ImVec2      SlotMinSize(int32_t slot) const;
+    RailMode    CurrentRailMode() const;
+    // Shows the rail as `table` (above the workspace when `top`), each mode at the
+    // size it last had.
+    void        SetKernelRailMode(bool table, bool top);
     void        SetKernelRailTableMode(bool table);
+    void        ResetRailSizes();
 
     // Drawing.
     void RenderLayoutMenu();
-    // Title (a drag handle for box `slot` when `draggable`, followed by the
-    // box's panel picker when `pickable`), then buttons right-aligned. Returns
-    // the clicked button's index or -1; title_double_clicked reports a
-    // double-click on the title, and row_width (when set) the width the row
-    // needs to fit without clipping.
-    int32_t RenderPaneHeader(const char* title, int32_t slot, bool draggable,
-                             bool pickable,
+    // List / Table, the table's placement and show / hide of the kernel rail.
+    void RenderKernelRailControls();
+    // Title (a drag handle for box `slot`) and its panel picker, then buttons
+    // right-aligned. Returns the clicked button's index or -1; row_width gets the
+    // width the row needs to fit without clipping.
+    int32_t RenderPaneHeader(const char* title, int32_t slot,
                              const ComputeKernelDetailsPane::HeaderButton* buttons,
-                             int32_t count, bool& title_double_clicked,
-                             float* row_width = nullptr);
+                             int32_t count, float& row_width);
     void RenderPanelPicker(int32_t slot);
     void RenderSlot(int32_t slot);
     void RenderPane(ComputePane pane, int32_t slot);
+    // A box left without a panel: the database has fewer panels than the
+    // template has boxes (a preset from another database).
     void RenderEmptySlot(int32_t slot);
     // Makes the last item, box `slot`'s card, the drop target for box titles.
     void HandleSlotDrop(int32_t slot);
     void RenderKernelRail();
     void RenderKernelList();
-    // `can_compare` is CanCompare().
+    // The list's filter (shared with the table) and sort menu.
+    void RenderKernelListToolbar();
+    // The table's sort, chosen from the list.
+    void RenderKernelSortMenu();
+    // `can_compare` is m_can_compare.
     void RenderKernelTab(const KernelInfo& kernel, uint32_t workload_id, bool selected,
                          bool can_compare, float total_duration);
     // The tab's body and marker column buttons, at the cursor: selects, sets or
@@ -225,7 +248,7 @@ private:
     uint32_t CompareWorkloadId() const override;
     uint32_t CompareKernelId() const override;
     bool     DeltaAvailable() const override;
-    bool CanCompare() const;
+    void     RefreshCompareArch();
     void EnableCompare();
     void DisableCompare();
     void SetCompareTarget(uint32_t workload_id, uint32_t kernel_id);
@@ -253,24 +276,25 @@ private:
     uint64_t m_client_id;
 
     LayoutSettings m_layout;
-    // Card widths that fit the kernel rail's and each box's header row, as last
-    // drawn; the rail and boxes are kept at least this wide.
-    float                                       m_rail_header_width = 0.0f;
+    // Card widths that fit each box's header row, as last drawn; the boxes are
+    // kept at least this wide.
     std::array<float, COMPUTE_LAYOUT_MAX_SLOTS> m_slot_header_widths{};
+    // The rail's share of the tab per RailMode, kept while another mode shows.
+    std::array<float, static_cast<size_t>(RailMode::kCount)> m_rail_sizes{};
 
-    // One pane per box, the maximized pane, and the kernel rail.
+    // One pane per box, and the kernel rail.
     std::array<LayoutItem::Ptr, COMPUTE_LAYOUT_MAX_SLOTS> m_slot_panes;
-    LayoutItem::Ptr                                      m_maximized_pane;
     LayoutItem::Ptr                                      m_rail_pane;
 
-    std::shared_ptr<HSplitContainer> m_root_split;  // rail | workspace
+    std::shared_ptr<HSplitContainer> m_root_split;   // rail | workspace
+    std::shared_ptr<VSplitContainer> m_root_vsplit;  // rail over workspace (table on top)
     std::vector<LayoutNode>          m_layout_nodes;  // Current template's tree.
     int32_t                          m_layout_root;  // Its root node, or -1.
     LayoutState                      m_built_layout;
     bool                             m_layout_built = false;
 
     // Kernel rail, the one place kernels (A and B) are chosen: every workload's
-    // kernels by total duration, and the list's search text.
+    // kernels by total duration, until the kernel table's rows arrive.
     struct KernelGroup
     {
         const WorkloadInfo*            workload;
@@ -278,22 +302,26 @@ private:
         float                          total_duration;
     };
     std::vector<KernelGroup> m_kernel_groups;
-    // The list keeps its own order whatever the kernel table's sort and filters:
-    // the groups' kernels, workload by workload.
+    // More than one kernel in all, so there is a B to pick.
+    bool                     m_can_compare = false;
+    // The list shows the kernel table's rows (its sort and column filters),
+    // workload by workload.
     struct ListedKernel
     {
         const WorkloadInfo* workload;
         const KernelInfo*   kernel;
         float               workload_duration;
     };
+    // Before the name filter.
     std::vector<ListedKernel> ListedKernels() const;
-    // Rebuilds m_shown_kernels when the groups or the search text changed.
-    void                      RefreshShownKernels(bool filter_changed);
-    std::string               m_kernel_filter;
-    // ListedKernels() after the search, as the list draws it.
+    // Rebuilds m_shown_kernels when the groups, the table's rows or the name
+    // filter changed.
+    void                      RefreshShownKernels();
+    // ListedKernels() after the name filter, as the list draws it.
     std::vector<ListedKernel> m_shown_kernels;
     bool                      m_shown_kernels_dirty = true;
-    // Whether anything was listed before the search narrowed it.
+    uint64_t                  m_shown_kernels_version = 0;
+    // Whether anything was listed before the name filter narrowed it.
     bool                      m_any_kernels_listed  = false;
     // Last selection the list showed; a change from elsewhere scrolls it into view.
     uint32_t                 m_kernel_list_selection;

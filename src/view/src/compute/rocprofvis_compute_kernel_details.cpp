@@ -32,21 +32,24 @@ constexpr float PANE_GUTTER = 3.0f;
 constexpr float WORKSPACE_SCROLLBAR_SIZE = 8.0f;
 
 // Share of the large box in the "main" templates, and the kernel rail's share.
-constexpr float MAIN_SPLIT_RATIO = 0.62f;
-constexpr float HALF             = 0.5f;
-constexpr float THIRD            = 1.0f / 3.0f;
-constexpr float TWO_THIRDS       = 2.0f / 3.0f;
-constexpr float RAIL_LIST_RATIO  = 0.17f;  // kernel tabs | workspace
-constexpr float RAIL_TABLE_RATIO = 0.45f;  // kernel table | workspace
+constexpr float MAIN_SPLIT_RATIO     = 0.62f;
+constexpr float HALF                 = 0.5f;
+constexpr float THIRD                = 1.0f / 3.0f;
+constexpr float TWO_THIRDS           = 2.0f / 3.0f;
+constexpr float RAIL_LIST_RATIO      = 0.17f;  // kernel tabs | workspace
+constexpr float RAIL_TABLE_RATIO     = 0.45f;  // kernel table | workspace
+constexpr float RAIL_TABLE_TOP_RATIO = 0.35f;  // kernel table over workspace
 
-// Smallest rail and workspace widths, in font sizes so they scale with the UI
-// font; the panels set their own (ComputeKernelDetailsPane::MinSize).
+// Smallest rail and workspace sizes, in font sizes (or frame heights) so they
+// scale with the UI font; the panels set their own
+// (ComputeKernelDetailsPane::MinSize).
 constexpr float WORKSPACE_MIN_WIDTH_EMS  = 20.0f;
 // Most of the workspace's width the panels' minimum widths may claim, so a
 // gutter always has room to move.
 constexpr float PANE_MIN_MAX_WORKSPACE_SHARE = 0.85f;
 constexpr float RAIL_LIST_MIN_WIDTH_EMS  = 11.0f;
 constexpr float RAIL_TABLE_MIN_WIDTH_EMS = 24.0f;
+constexpr float RAIL_TOP_MIN_HEIGHT_FRAMES = 6.0f;
 
 // Toolbar combos, in frame heights, and the Layout menu's row / thumbnail sizes.
 constexpr float LAYOUT_COMBO_WIDTH_FRAMES = 11.0f;
@@ -57,17 +60,12 @@ constexpr float THUMBNAIL_LABEL_GAP       = 8.0f;
 constexpr float THUMBNAIL_GAP             = 1.0f;
 constexpr float THUMBNAIL_ROUNDING        = 1.5f;
 constexpr float THUMBNAIL_FILL_ALPHA      = 0.3f;
-// An empty box's panel combo, in frame heights.
-constexpr float EMPTY_BOX_COMBO_WIDTH_FRAMES = 9.0f;
-
 // Box title handle and drop feedback.
 constexpr const char* PANE_DRAG_PAYLOAD      = "COMPUTE_PANE_BOX";
 constexpr float       TITLE_HANDLE_PAD_X     = 4.0f;
 constexpr float       DROP_FILL_ALPHA        = 0.14f;
 constexpr float       DROP_BORDER_THICKNESS  = 2.0f;
 constexpr float       DROP_LABEL_PAD         = 6.0f;
-constexpr int32_t     MAXIMIZED_SLOT         = -1;
-constexpr int32_t     EMPTY_SLOT_VALUE       = -1;
 constexpr int32_t     NO_LAYOUT_NODE         = -1;
 
 // Kernel tab geometry.
@@ -92,16 +90,12 @@ constexpr float COMPARE_BADGE_ROUNDING     = 3.0f;
 constexpr float COMPARE_BADGE_HOVER_ALPHA  = 0.5f;
 // Most of a kernel tab the A / B marker column may take on a narrow rail.
 constexpr float KERNEL_TAB_SLOT_MAX_SHARE  = 0.5f;
-// Header buttons every box's panel carries after its own: maximize (or
-// restore) and hide.
-constexpr int32_t COMMON_PANE_HEADER_BUTTONS = 2;
 
 constexpr const char* JSON_KEY_LAYOUT_TEMPLATE          = "template";
 constexpr const char* JSON_KEY_LAYOUT_SLOTS             = "slots";
-constexpr const char* JSON_KEY_LAYOUT_MAXIMIZED         = "maximized";
-constexpr const char* JSON_KEY_LAYOUT_MAXIMIZED_PANE    = "maximized_pane";
 constexpr const char* JSON_KEY_LAYOUT_KERNEL_LIST       = "kernel_list";
 constexpr const char* JSON_KEY_LAYOUT_KERNEL_LIST_TABLE = "kernel_list_table";
+constexpr const char* JSON_KEY_LAYOUT_KERNEL_TABLE_TOP  = "kernel_table_top";
 constexpr const char* JSON_KEY_COMPARE_FOLLOW_BY_NAME   = "compare_follow_by_name";
 }  // namespace
 
@@ -159,8 +153,6 @@ static const ComputeLayoutTemplate LAYOUT_MENU_ORDER[] = {
 constexpr int32_t PANE_COUNT = static_cast<int32_t>(ComputePane::kCount);
 static_assert(COMPUTE_LAYOUT_MAX_SLOTS <= PANE_COUNT,
               "ResetLayout gives each box a distinct panel");
-constexpr int32_t MAX_PANE_HEADER_BUTTONS =
-    ComputeKernelDetailsPane::MAX_HEADER_BUTTONS + COMMON_PANE_HEADER_BUTTONS;
 
 static const LayoutTemplateInfo&
 TemplateInfo(ComputeLayoutTemplate layout)
@@ -180,12 +172,20 @@ IsSlotIndex(int32_t slot)
     return slot >= 0 && slot < COMPUTE_LAYOUT_MAX_SLOTS;
 }
 
-// The kernel rail's share of the tab; the full table needs far more width than
-// the tab list.
-static float
-RailSplitRatio(bool table)
+// A text button drawn as pressed while `active`, like the box header buttons.
+static bool
+ToggleButton(const char* label, bool active, const char* tooltip)
 {
-    return table ? RAIL_TABLE_RATIO : RAIL_LIST_RATIO;
+    SettingsManager& settings = SettingsManager::GetInstance();
+    ImGui::PushStyleColor(ImGuiCol_Button,
+                          settings.GetColor(active ? Colors::kButton : Colors::kTransparent));
+    const bool pressed = ImGui::Button(label);
+    ImGui::PopStyleColor();
+    if(tooltip && ImGui::IsItemHovered())
+    {
+        SetTooltipStyled("%s", tooltip);
+    }
+    return pressed;
 }
 
 // Draws a template's boxes into [min, min + size].
@@ -210,7 +210,8 @@ DrawLayoutThumbnail(ImDrawList* draw_list, ImVec2 min, ImVec2 size,
 // A pane drawn by `render`. The pane carries no item spacing: a vertical split
 // advances past each pane with the pane's spacing, which would widen that
 // gutter. The content still gets the normal spacing, and the default window
-// padding for the card it paints.
+// padding for the card it paints. The card fills the pane and scrolls its own
+// body, so the pane itself never scrolls.
 static LayoutItem::Ptr
 MakeRenderPane(const std::function<void()>& render)
 {
@@ -223,6 +224,7 @@ MakeRenderPane(const std::function<void()>& render)
         });
     LayoutItem::Ptr pane   = LayoutItem::CreateFromWidget(wrapper);
     pane->m_child_flags    = ImGuiChildFlags_None;
+    pane->m_window_flags   = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     pane->m_window_padding = SettingsManager::GetInstance().GetDefaultStyle().WindowPadding;
     return pane;
 }
@@ -339,6 +341,29 @@ SameLineRightAligned(float width)
     ImGui::SetCursorPosX(std::max(x, x + ImGui::GetContentRegionAvail().x - width));
 }
 
+// Makes the last item a handle that drags box `slot`'s panel (titled `title`)
+// onto another box.
+static void
+PaneDragSource(const char* title, int32_t slot)
+{
+    if(ImGui::IsItemHovered() || ImGui::IsItemActive())
+    {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    }
+    if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
+    {
+        ImGui::SetDragDropPayload(PANE_DRAG_PAYLOAD, &slot, sizeof(slot));
+        ImGui::TextUnformatted(title);
+        ImGui::TextDisabled("Drop on another box to swap");
+        ImGui::EndDragDropSource();
+    }
+    else if(BeginItemTooltipStyled())
+    {
+        ImGui::TextUnformatted("Drag onto another box to swap panels");
+        EndTooltipStyled();
+    }
+}
+
 // Whether the mouse is over the trailing ellipsis of `shown`, a name elided
 // from `full` and drawn from `pos` on a line `height` tall.
 static bool
@@ -407,6 +432,7 @@ ComputeKernelDetailsView::ComputeKernelDetailsView(
             SetCompareTarget(workload_id, kernel_id);
         });
     CreatePanes(data_provider, has_available_metrics, has_isa_lines);
+    FillEmptySlots();
     SubscribeToEvents();
 
     CreateLayoutItems();
@@ -464,18 +490,14 @@ ComputeKernelDetailsView::CreateLayoutItems()
         m_slot_panes[static_cast<size_t>(slot)] =
             MakeRenderPane([this, slot]() { RenderSlot(slot); });
     }
-    m_maximized_pane = MakeRenderPane([this]() {
-        const ComputePane pane = MaximizedPane();
-        if(pane != ComputePane::kCount)
-        {
-            RenderPane(pane, MAXIMIZED_SLOT);
-        }
-    });
     m_rail_pane = MakeRenderPane([this]() { RenderKernelRail(); });
 
+    // Only one of the two holds the rail and workspace at a time (RebuildLayout).
     m_root_split = std::make_shared<HSplitContainer>(m_rail_pane, nullptr);
-    m_root_split->SetSplit(RailSplitRatio(m_layout.kernel_list_table));
     m_root_split->SetSplitterSize(PANE_GUTTER);
+    m_root_vsplit = std::make_shared<VSplitContainer>(m_rail_pane, nullptr);
+    m_root_vsplit->SetSplitterSize(PANE_GUTTER);
+    ResetRailSizes();
 }
 
 void
@@ -561,6 +583,9 @@ ComputeKernelDetailsView::SubscribeToEvents()
             m_kernel_metric_table->SetExternalQuery(
                 MetricId{ evt->GetCategoryId(), evt->GetTableId(), evt->GetEntryId() },
                 evt->GetValueName());
+            // The new column is only seen in the table.
+            m_layout.show_kernel_list = true;
+            SetKernelRailTableMode(true);
         }
     };
 
@@ -618,6 +643,17 @@ ComputeKernelDetailsView::ActiveSlotCount() const
     return TemplateInfo(CurrentTemplate()).slots;
 }
 
+int32_t
+ComputeKernelDetailsView::AvailablePaneCount() const
+{
+    int32_t count = 0;
+    for(int32_t i = 0; i < PANE_COUNT; ++i)
+    {
+        count += IsPaneAvailable(PaneAt(i)) ? 1 : 0;
+    }
+    return count;
+}
+
 ComputePane
 ComputeKernelDetailsView::SlotPane(int32_t slot) const
 {
@@ -637,12 +673,6 @@ ComputeKernelDetailsView::ActiveSlotOf(ComputePane pane) const
         }
     }
     return -1;
-}
-
-ComputePane
-ComputeKernelDetailsView::MaximizedPane() const
-{
-    return m_layout.maximized ? AvailablePane(m_layout.maximized_pane) : ComputePane::kCount;
 }
 
 void
@@ -676,26 +706,10 @@ ComputeKernelDetailsView::SwapSlots(int32_t a, int32_t b)
 }
 
 void
-ComputeKernelDetailsView::ClearSlot(int32_t slot)
+ComputeKernelDetailsView::FillEmptySlots()
 {
-    if(!IsSlotIndex(slot))
-    {
-        return;
-    }
-    if(m_layout.maximized && m_layout.maximized_pane == m_layout.slots[slot])
-    {
-        m_layout.maximized = false;
-    }
-    m_layout.slots[slot] = EMPTY_SLOT_VALUE;
-}
-
-void
-ComputeKernelDetailsView::SetTemplate(ComputeLayoutTemplate layout)
-{
-    m_layout.layout_template = static_cast<int32_t>(layout);
-    m_layout.maximized       = false;
-    // Boxes keep their panels in order; empty boxes take panels not yet shown, so
-    // a larger arrangement starts full.
+    // A box keeps its panel; one without (or with a panel this database lacks)
+    // takes the first panel not shown yet.
     const int32_t count = ActiveSlotCount();
     for(int32_t slot = 0; slot < count; ++slot)
     {
@@ -716,10 +730,18 @@ ComputeKernelDetailsView::SetTemplate(ComputeLayoutTemplate layout)
 }
 
 void
+ComputeKernelDetailsView::SetTemplate(ComputeLayoutTemplate layout)
+{
+    m_layout.layout_template = static_cast<int32_t>(layout);
+    FillEmptySlots();
+}
+
+void
 ComputeKernelDetailsView::ResetLayout()
 {
     m_layout = LayoutSettings();
-    SetKernelRailTableMode(false);
+    ResetRailSizes();
+    FillEmptySlots();
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_panes)
     {
         pane->ResetLayout();
@@ -731,8 +753,8 @@ ComputeKernelDetailsView::CurrentLayoutState() const
 {
     LayoutState state;
     state.layout      = CurrentTemplate();
-    state.maximized   = MaximizedPane() != ComputePane::kCount;
     state.kernel_rail = m_layout.show_kernel_list;
+    state.rail_top    = CurrentRailMode() == RailMode::kTableTop;
     return state;
 }
 
@@ -740,19 +762,19 @@ void
 ComputeKernelDetailsView::RebuildLayout(const LayoutState& state)
 {
     m_layout_nodes.clear();
-    m_layout_root = NO_LAYOUT_NODE;
-    if(state.maximized)
+    m_layout_root = BuildTemplate(state.layout);
+    const LayoutItem::Ptr& workspace = m_layout_nodes[static_cast<size_t>(m_layout_root)].item;
+    if(state.rail_top)
     {
-        m_root_split->SetRight(m_maximized_pane);
+        m_root_split->SetRight(nullptr);
+        m_root_vsplit->SetBottom(workspace);
     }
     else
     {
-        m_layout_root = BuildTemplate(state.layout);
-        m_root_split->SetRight(m_layout_nodes[static_cast<size_t>(m_layout_root)].item);
+        m_root_vsplit->SetBottom(nullptr);
+        m_root_split->SetRight(workspace);
     }
-    // Maximize fills the whole tab, so the kernel rail steps aside too; kernels
-    // are picked again once restored.
-    m_rail_pane->m_visible = state.kernel_rail && !state.maximized;
+    m_rail_pane->m_visible = state.kernel_rail;
     m_built_layout         = state;
     m_layout_built         = true;
 }
@@ -828,41 +850,49 @@ ComputeKernelDetailsView::BuildTemplate(ComputeLayoutTemplate layout)
 void
 ComputeKernelDetailsView::UpdatePaneMinSizes()
 {
-    const float em       = ImGui::GetFontSize();
-    const float rail_min = std::max(
-        em * (m_layout.kernel_list_table ? RAIL_TABLE_MIN_WIDTH_EMS : RAIL_LIST_MIN_WIDTH_EMS),
-        m_rail_header_width);
-    m_root_split->SetMinLeftWidth(rail_min);
-    float workspace_min = em * WORKSPACE_MIN_WIDTH_EMS;
-    if(m_layout_root != NO_LAYOUT_NODE)
+    const float em      = ImGui::GetFontSize();
+    const bool  top     = m_built_layout.rail_top;
+    const float total_w = ImGui::GetContentRegionAvail().x;
+    float       rail_w  = 0.0f;
+    if(top)
     {
-        // Panels that want more room than the workspace has would pin every
-        // gutter between them, so their minimums shrink together to fit.
-        const float total_w = ImGui::GetContentRegionAvail().x;
-        const float rail_w =
-            m_rail_pane->m_visible
-                ? std::max(rail_min, total_w * m_root_split->GetSplit()) + PANE_GUTTER
-                : 0.0f;
-        const float limit  = (total_w - rail_w) * PANE_MIN_MAX_WORKSPACE_SHARE;
-        float       needed = ApplyNodeMinSizes(m_layout_root, 1.0f).x;
-        if(limit > 0.0f && needed > limit)
-        {
-            needed = ApplyNodeMinSizes(m_layout_root, limit / needed).x;
-        }
-        workspace_min = std::max(workspace_min, needed);
+        m_root_vsplit->SetMinTopHeight(ImGui::GetFrameHeight() * RAIL_TOP_MIN_HEIGHT_FRAMES);
     }
-    m_root_split->SetMinRightWidth(workspace_min);
+    else
+    {
+        const float rail_min =
+            em * (m_layout.kernel_list_table ? RAIL_TABLE_MIN_WIDTH_EMS : RAIL_LIST_MIN_WIDTH_EMS);
+        m_root_split->SetMinLeftWidth(rail_min);
+        rail_w = m_rail_pane->m_visible
+                     ? std::max(rail_min, total_w * m_root_split->GetSplit()) + PANE_GUTTER
+                     : 0.0f;
+    }
+
+    // Panels that want more room than the workspace has would pin every gutter
+    // between them, so their minimums shrink together to fit.
+    const float limit  = (total_w - rail_w) * PANE_MIN_MAX_WORKSPACE_SHARE;
+    ImVec2      needed = ApplyNodeMinSizes(m_layout_root, 1.0f);
+    if(limit > 0.0f && needed.x > limit)
+    {
+        needed = ApplyNodeMinSizes(m_layout_root, limit / needed.x);
+    }
+    if(top)
+    {
+        m_root_vsplit->SetMinBottomHeight(needed.y);
+    }
+    else
+    {
+        m_root_split->SetMinRightWidth(std::max(em * WORKSPACE_MIN_WIDTH_EMS, needed.x));
+    }
 }
 
 void
 ComputeKernelDetailsView::UpdatePanesShown()
 {
-    const ComputePane maximized = MaximizedPane();
     for(int32_t i = 0; i < PANE_COUNT; ++i)
     {
         const ComputePane pane = PaneAt(i);
-        Pane(pane).SetShown(maximized != ComputePane::kCount ? pane == maximized
-                                                              : ActiveSlotOf(pane) >= 0);
+        Pane(pane).SetShown(ActiveSlotOf(pane) >= 0);
     }
 }
 
@@ -904,11 +934,53 @@ ComputeKernelDetailsView::SlotMinSize(int32_t slot) const
     return size;
 }
 
+ComputeKernelDetailsView::RailMode
+ComputeKernelDetailsView::CurrentRailMode() const
+{
+    if(!m_layout.kernel_list_table)
+    {
+        return RailMode::kList;
+    }
+    return m_layout.kernel_table_top ? RailMode::kTableTop : RailMode::kTableLeft;
+}
+
+void
+ComputeKernelDetailsView::SetKernelRailMode(bool table, bool top)
+{
+    // The split ratio is what the user dragged it to; keep it for this mode.
+    const RailMode old_mode = CurrentRailMode();
+    m_rail_sizes[static_cast<size_t>(old_mode)] = old_mode == RailMode::kTableTop
+                                                      ? m_root_vsplit->GetSplit()
+                                                      : m_root_split->GetSplit();
+    m_layout.kernel_list_table = table;
+    m_layout.kernel_table_top  = top;
+    const RailMode mode        = CurrentRailMode();
+    const float    size        = m_rail_sizes[static_cast<size_t>(mode)];
+    if(mode == RailMode::kTableTop)
+    {
+        m_root_vsplit->SetSplit(size);
+    }
+    else
+    {
+        m_root_split->SetSplit(size);
+    }
+}
+
 void
 ComputeKernelDetailsView::SetKernelRailTableMode(bool table)
 {
-    m_layout.kernel_list_table = table;
-    m_root_split->SetSplit(RailSplitRatio(table));
+    SetKernelRailMode(table, m_layout.kernel_table_top);
+}
+
+void
+ComputeKernelDetailsView::ResetRailSizes()
+{
+    m_rail_sizes[static_cast<size_t>(RailMode::kList)]      = RAIL_LIST_RATIO;
+    m_rail_sizes[static_cast<size_t>(RailMode::kTableLeft)] = RAIL_TABLE_RATIO;
+    m_rail_sizes[static_cast<size_t>(RailMode::kTableTop)]  = RAIL_TABLE_TOP_RATIO;
+    const RailMode mode = CurrentRailMode();
+    m_root_split->SetSplit(mode == RailMode::kTableLeft ? RAIL_TABLE_RATIO : RAIL_LIST_RATIO);
+    m_root_vsplit->SetSplit(RAIL_TABLE_TOP_RATIO);
 }
 
 void
@@ -919,7 +991,57 @@ ComputeKernelDetailsView::RenderLayoutControls()
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                         SettingsManager::GetInstance().GetDefaultStyle().ItemSpacing);
     RenderLayoutMenu();
+    ImGui::SameLine();
+    VerticalSeparator();
+    ImGui::SameLine();
+    RenderKernelRailControls();
     ImGui::PopStyleVar();
+}
+
+void
+ComputeKernelDetailsView::RenderKernelRailControls()
+{
+    const bool shown = m_layout.show_kernel_list;
+    const bool table = m_layout.kernel_list_table;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Kernels:");
+    ImGui::SameLine();
+    if(ToggleButton("List", shown && !table, "Kernels as tabs"))
+    {
+        m_layout.show_kernel_list = true;
+        SetKernelRailTableMode(false);
+    }
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 0.5f);
+    if(ToggleButton("Table", shown && table,
+                    "The full kernel table: sort, filter, metric columns"))
+    {
+        m_layout.show_kernel_list = true;
+        SetKernelRailTableMode(true);
+    }
+    if(shown && table)
+    {
+        // Where the table goes: beside the panels, or above them with the full
+        // width for its columns.
+        const bool top = m_layout.kernel_table_top;
+        ImGui::SameLine();
+        if(ToggleButton("Left", !top, "Kernel table left of the panels"))
+        {
+            SetKernelRailMode(true, false);
+        }
+        ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 0.5f);
+        if(ToggleButton("Top", top, "Kernel table above the panels, at full width"))
+        {
+            SetKernelRailMode(true, true);
+        }
+    }
+    ImGui::SameLine();
+    SettingsManager& settings = SettingsManager::GetInstance();
+    if(FramedIconButton(shown ? ICON_EYE : ICON_EYE_SLASH,
+                        shown ? "Hide the kernels" : "Show the kernels",
+                        settings.GetColor(Colors::kTransparent)))
+    {
+        m_layout.show_kernel_list = !shown;
+    }
 }
 
 void
@@ -937,18 +1059,28 @@ ComputeKernelDetailsView::RenderLayoutMenu()
     PushComboStyles();
     if(ImGui::BeginCombo("##compute_layout", "", ImGuiComboFlags_HeightLargest))
     {
-        const float row_h   = ImGui::GetFrameHeight() * LAYOUT_ROW_HEIGHT_FRAMES;
-        const float thumb_h = row_h - THUMBNAIL_INSET * 2.0f;
-        const float thumb_w = thumb_h * THUMBNAIL_ASPECT;
+        const float   row_h     = ImGui::GetFrameHeight() * LAYOUT_ROW_HEIGHT_FRAMES;
+        const float   thumb_h   = row_h - THUMBNAIL_INSET * 2.0f;
+        const float   thumb_w   = thumb_h * THUMBNAIL_ASPECT;
+        const int32_t available = AvailablePaneCount();
         for(ComputeLayoutTemplate layout : LAYOUT_MENU_ORDER)
         {
             ImGui::PushID(static_cast<int>(layout));
             const bool   selected = layout == current;
+            // Every box shows a panel, so a template needs as many panels.
+            const bool   fits     = TemplateInfo(layout).slots <= available;
             const ImVec2 row_min  = ImGui::GetCursorScreenPos();
-            if(ImGui::Selectable("##layout", selected, ImGuiSelectableFlags_None,
+            if(ImGui::Selectable("##layout", selected,
+                                 fits ? ImGuiSelectableFlags_None
+                                      : ImGuiSelectableFlags_Disabled,
                                  ImVec2(0.0f, row_h)))
             {
                 SetTemplate(layout);
+            }
+            if(!fits && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                SetTooltipStyled("Needs %d panels; this database has data for %d.",
+                                 TemplateInfo(layout).slots, available);
             }
             ImDrawList*  draw_list = ImGui::GetWindowDrawList();
             const ImVec2 thumb_min(row_min.x + THUMBNAIL_INSET, row_min.y + THUMBNAIL_INSET);
@@ -958,7 +1090,7 @@ ComputeKernelDetailsView::RenderLayoutMenu()
             draw_list->AddText(
                 ImVec2(thumb_min.x + thumb_w + THUMBNAIL_LABEL_GAP,
                        row_min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
-                settings.GetColor(Colors::kTextMain), name);
+                settings.GetColor(fits ? Colors::kTextMain : Colors::kTextDim), name);
             ImGui::PopID();
         }
         ImGui::Separator();
@@ -1002,17 +1134,16 @@ ComputeKernelDetailsView::RenderLayoutMenu()
 
 int32_t
 ComputeKernelDetailsView::RenderPaneHeader(
-    const char* title, int32_t slot, bool draggable, bool pickable,
-    const ComputeKernelDetailsPane::HeaderButton* buttons, int32_t count,
-    bool& title_double_clicked, float* row_width)
+    const char* title, int32_t slot, const ComputeKernelDetailsPane::HeaderButton* buttons,
+    int32_t count, float& row_width)
 {
     SettingsManager&  settings   = SettingsManager::GetInstance();
     const ImGuiStyle& style      = settings.GetDefaultStyle();
     const float       button_gap = style.ItemSpacing.x * 0.5f;
 
-    // Title: in a box it is the drag handle (move cursor) - dragging it onto
-    // another box swaps their panels. PushFont takes an unscaled size; the
-    // title is drawn at the scaled size it was measured at.
+    // The header's free space, the title included, is the drag handle (move
+    // cursor): dragging it onto another box swaps their panels. PushFont takes an
+    // unscaled size; the title is drawn at the scaled size it was measured at.
     ImGui::PushFont(settings.GetFontManager().GetFont(FontType::kDefault),
                     settings.GetFontManager().GetFontSize(FontSize::kMedLarge));
     ImFont*      title_font = ImGui::GetFont();
@@ -1023,65 +1154,54 @@ ComputeKernelDetailsView::RenderPaneHeader(
     const ImVec2 title_size(text_size.x + TITLE_HANDLE_PAD_X * 2.0f,
                             std::max(ImGui::GetFrameHeight(), text_size.y));
     ImGui::InvisibleButton("##pane_title", title_size);
-    const bool title_hovered = ImGui::IsItemHovered();
-    const bool title_active  = ImGui::IsItemActive();
-    title_double_clicked     = title_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-    ImDrawList* draw_list    = ImGui::GetWindowDrawList();
-    if(draggable && (title_hovered || title_active))
+    const bool  title_hovered = ImGui::IsItemHovered();
+    const bool  title_active  = ImGui::IsItemActive();
+    ImDrawList* draw_list     = ImGui::GetWindowDrawList();
+    if(title_hovered || title_active)
     {
         draw_list->AddRectFilled(title_min,
                                  ImVec2(title_min.x + title_size.x, title_min.y + title_size.y),
                                  settings.GetColor(Colors::kButtonHovered), style.FrameRounding);
-        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     }
-    // An empty box (a picker but nothing to drag) has a placeholder title.
-    const bool placeholder_title = pickable && !draggable;
     draw_list->AddText(title_font, title_px,
                        ImVec2(title_min.x + TITLE_HANDLE_PAD_X,
                               title_min.y + (title_size.y - text_size.y) * 0.5f),
-                       settings.GetColor(placeholder_title ? Colors::kTextDim
-                                                           : Colors::kTextMain),
-                       title);
-    if(draggable)
-    {
-        if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
-        {
-            ImGui::SetDragDropPayload(PANE_DRAG_PAYLOAD, &slot, sizeof(slot));
-            ImGui::TextUnformatted(title);
-            ImGui::TextDisabled("Drop on another box to swap");
-            ImGui::EndDragDropSource();
-        }
-        else if(BeginItemTooltipStyled())
-        {
-            ImGui::TextUnformatted("Drag onto another box to swap panels");
-            ImGui::TextDisabled("Double-click to maximize or restore");
-            EndTooltipStyled();
-        }
-    }
-    float row_w = title_size.x;
-    if(pickable)
-    {
-        ImGui::SameLine(0.0f, button_gap);
-        if(FramedIconButton(ICON_CHEVRON_DOWN, "Choose this box's panel",
-                            settings.GetColor(Colors::kTransparent)))
-        {
-            ImGui::OpenPopup("panel_picker");
-        }
-        row_w = ImGui::GetItemRectMax().x - title_min.x;
-        RenderPanelPicker(slot);
-    }
+                       settings.GetColor(Colors::kTextMain), title);
+    PaneDragSource(title, slot);
 
-    int32_t clicked = -1;
+    ImGui::SameLine(0.0f, button_gap);
+    if(FramedIconButton(ICON_CHEVRON_DOWN, "Choose this box's panel",
+                        settings.GetColor(Colors::kTransparent)))
+    {
+        ImGui::OpenPopup("panel_picker");
+    }
+    float row_w = ImGui::GetItemRectMax().x - title_min.x;
+    RenderPanelPicker(slot);
+
+    float buttons_w = 0.0f;
     if(count > 0)
     {
-        // Right-align the buttons on the title's row.
-        float buttons_w = button_gap * static_cast<float>(count - 1);
+        buttons_w = button_gap * static_cast<float>(count - 1);
         for(int32_t i = 0; i < count; ++i)
         {
             buttons_w += buttons[i].icon ? IconWidth(buttons[i].icon)
                                          : ImGui::CalcTextSize(buttons[i].label).x;
             buttons_w += ImGui::GetStyle().FramePadding.x * 2.0f;
         }
+    }
+    ImGui::SameLine();
+    const float space_w = ImGui::GetContentRegionAvail().x -
+                          (count > 0 ? buttons_w + ImGui::GetStyle().ItemSpacing.x : 0.0f);
+    if(space_w > 0.0f)
+    {
+        ImGui::InvisibleButton("##pane_drag_space", ImVec2(space_w, title_size.y));
+        PaneDragSource(title, slot);
+    }
+
+    int32_t clicked = -1;
+    if(count > 0)
+    {
+        // Right-align the buttons on the title's row.
         row_w += ImGui::GetStyle().ItemSpacing.x + buttons_w;
         SameLineRightAligned(buttons_w);
         for(int32_t i = 0; i < count; ++i)
@@ -1091,24 +1211,13 @@ ComputeKernelDetailsView::RenderPaneHeader(
             {
                 ImGui::SameLine(0.0f, button_gap);
             }
-            const ImU32 bg =
-                settings.GetColor(button.active ? Colors::kButton : Colors::kTransparent);
             ImGui::PushID(i);
-            bool pressed = false;
-            if(button.icon)
-            {
-                pressed = FramedIconButton(button.icon, button.tooltip, bg);
-            }
-            else
-            {
-                ImGui::PushStyleColor(ImGuiCol_Button, bg);
-                pressed = ImGui::Button(button.label);
-                ImGui::PopStyleColor();
-                if(button.tooltip && ImGui::IsItemHovered())
-                {
-                    SetTooltipStyled("%s", button.tooltip);
-                }
-            }
+            const bool pressed =
+                button.icon
+                    ? FramedIconButton(button.icon, button.tooltip,
+                                       settings.GetColor(button.active ? Colors::kButton
+                                                                       : Colors::kTransparent))
+                    : ToggleButton(button.label, button.active, button.tooltip);
             ImGui::PopID();
             if(pressed)
             {
@@ -1117,10 +1226,7 @@ ComputeKernelDetailsView::RenderPaneHeader(
         }
     }
 
-    if(row_width)
-    {
-        *row_width = row_w;
-    }
+    row_width = row_w;
     ImGui::PushStyleColor(ImGuiCol_Separator, settings.GetColor(Colors::kBorderColor));
     ImGui::Separator();
     ImGui::PopStyleColor();
@@ -1150,14 +1256,6 @@ ComputeKernelDetailsView::RenderPanelPicker(int32_t slot)
         if(ImGui::MenuItem(Pane(pane).Title(), hint, pane == current))
         {
             AssignSlot(slot, pane);
-        }
-    }
-    if(current != ComputePane::kCount)
-    {
-        ImGui::Separator();
-        if(ImGui::MenuItem("Empty this box"))
-        {
-            ClearSlot(slot);
         }
     }
     ImGui::EndPopup();
@@ -1226,71 +1324,23 @@ ComputeKernelDetailsView::HandleSlotDrop(int32_t slot)
 void
 ComputeKernelDetailsView::RenderPane(ComputePane pane, int32_t slot)
 {
-    ComputeKernelDetailsPane& panel     = Pane(pane);
-    const bool                maximized = slot == MAXIMIZED_SLOT;
+    ComputeKernelDetailsPane& panel = Pane(pane);
 
-    // The panel's own buttons, then maximize (or restore) and hide.
-    ComputeKernelDetailsPane::HeaderButton buttons[MAX_PANE_HEADER_BUTTONS];
-    const int32_t maximize_button = panel.HeaderButtons(buttons);
-    const int32_t hide_button     = maximize_button + 1;
-    IM_ASSERT(maximize_button <= ComputeKernelDetailsPane::MAX_HEADER_BUTTONS);
-    if(maximized)
-    {
-        buttons[maximize_button] = { ICON_ARROWS_SHRINK, nullptr, "Restore the layout",
-                                     false, maximize_button };
-    }
-    else
-    {
-        buttons[maximize_button] = {
-            ICON_ARROWS_EXPAND, nullptr,
-            "Maximize: fill the tab, hiding the other boxes and kernels", false,
-            maximize_button
-        };
-    }
-    buttons[hide_button] = { ICON_X_CIRCLED, nullptr, "Hide (empties the box)", false,
-                             hide_button };
+    ComputeKernelDetailsPane::HeaderButton buttons[ComputeKernelDetailsPane::MAX_HEADER_BUTTONS];
+    const int32_t count = panel.HeaderButtons(buttons);
+    IM_ASSERT(count <= ComputeKernelDetailsPane::MAX_HEADER_BUTTONS);
 
     BeginPaneCard("pane_card");
-    bool          title_double_clicked = false;
-    float         header_w             = 0.0f;
-    const int32_t clicked =
-        RenderPaneHeader(panel.Title(), slot, !maximized, !maximized, buttons,
-                         hide_button + 1, title_double_clicked, &header_w);
-    if(IsSlotIndex(slot))
-    {
-        m_slot_header_widths[static_cast<size_t>(slot)] = PaneCardWidth(header_w);
-    }
+    float         header_w = 0.0f;
+    const int32_t clicked  = RenderPaneHeader(panel.Title(), slot, buttons, count, header_w);
+    m_slot_header_widths[static_cast<size_t>(slot)] = PaneCardWidth(header_w);
     ImGui::BeginChild("pane_body", ImVec2(0, 0));
-    panel.RenderBody(maximized);
+    panel.RenderBody();
     ImGui::EndChild();
     EndPaneCard();
-    if(!maximized)
-    {
-        HandleSlotDrop(slot);
-    }
+    HandleSlotDrop(slot);
 
-    // Layout changes take effect as a relayout on the next frame. Double-clicking
-    // the title toggles maximize.
-    const bool toggle_maximize = title_double_clicked || clicked == maximize_button;
-    if(toggle_maximize && maximized)
-    {
-        m_layout.maximized = false;
-    }
-    else if(toggle_maximize)
-    {
-        m_layout.maximized_pane = static_cast<int32_t>(pane);
-        m_layout.maximized      = true;
-    }
-    else if(clicked == hide_button)
-    {
-        const int32_t box = ActiveSlotOf(pane);
-        if(box >= 0)
-        {
-            ClearSlot(box);
-        }
-        m_layout.maximized = false;
-    }
-    else if(clicked >= 0)
+    if(clicked >= 0)
     {
         panel.OnHeaderButton(buttons[clicked].id);
     }
@@ -1300,88 +1350,25 @@ void
 ComputeKernelDetailsView::RenderEmptySlot(int32_t slot)
 {
     BeginPaneCard("empty_card");
-    bool title_double_clicked = false;
-    float header_w = 0.0f;
-    RenderPaneHeader("Empty box", slot, false, true, nullptr, 0, title_double_clicked,
-                     &header_w);
-    if(IsSlotIndex(slot))
-    {
-        m_slot_header_widths[static_cast<size_t>(slot)] = PaneCardWidth(header_w);
-    }
-
-    ImGui::BeginChild("empty_body", ImVec2(0, 0));
-    // Offer the panels not shown anywhere in a centred dropdown, which stays one
-    // width however many there are.
-    bool any_unshown = false;
-    for(int32_t i = 0; i < PANE_COUNT && !any_unshown; ++i)
-    {
-        const ComputePane pane = PaneAt(i);
-        any_unshown            = IsPaneAvailable(pane) && ActiveSlotOf(pane) < 0;
-    }
-    const char* hint = any_unshown ? "Drag a panel here, or show:"
-                                   : "Drag a panel's title here to move it.";
+    constexpr const char* HINT = "No other panel to show. Pick a layout with fewer boxes.";
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
-    CenterNextTextItem(hint);
-    ImGui::TextDisabled("%s", hint);
-    if(any_unshown)
-    {
-        const float combo_w = std::min(ImGui::GetFrameHeight() * EMPTY_BOX_COMBO_WIDTH_FRAMES,
-                                       ImGui::GetContentRegionAvail().x);
-        CenterNextItem(combo_w);
-        ImGui::SetNextItemWidth(combo_w);
-        PushComboStyles();
-        if(ImGui::BeginCombo("##empty_box_panel", "Choose a panel"))
-        {
-            for(int32_t i = 0; i < PANE_COUNT; ++i)
-            {
-                const ComputePane pane = PaneAt(i);
-                if(IsPaneAvailable(pane) && ActiveSlotOf(pane) < 0 &&
-                   ImGui::Selectable(Pane(pane).Title()))
-                {
-                    AssignSlot(slot, pane);
-                }
-            }
-            ImGui::EndCombo();
-        }
-        PopComboStyles();
-    }
-    ImGui::EndChild();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", HINT);
+    ImGui::PopStyleColor();
     EndPaneCard();
+    m_slot_header_widths[static_cast<size_t>(slot)] = 0.0f;
     HandleSlotDrop(slot);
 }
 
 void
 ComputeKernelDetailsView::RenderKernelRail()
 {
-    // Indices of the header buttons below.
-    constexpr int32_t LIST_BUTTON  = 0;
-    constexpr int32_t TABLE_BUTTON = 1;
-    constexpr int32_t HIDE_BUTTON  = 2;
-
-    const bool table = m_layout.kernel_list_table;
-    const ComputeKernelDetailsPane::HeaderButton buttons[] = {
-        { nullptr, "List", "Kernels as tabs, by total duration", !table, LIST_BUTTON },
-        { nullptr, "Table", "Full kernel table: sort, filter and add metric columns",
-          table, TABLE_BUTTON },
-        { ICON_X_CIRCLED, nullptr, "Hide (turn it back on from View > Show Kernel List)",
-          false, HIDE_BUTTON },
-    };
-
     BeginPaneCard("kernel_rail_card");
-    bool          title_double_clicked = false;
-    float         header_w             = 0.0f;
-    const int32_t clicked =
-        RenderPaneHeader("Kernels", -1, false, false, buttons,
-                         static_cast<int32_t>(IM_ARRAYSIZE(buttons)),
-                         title_double_clicked, &header_w);
-    m_rail_header_width = PaneCardWidth(header_w);
-    ImGui::BeginChild("kernel_rail_body", ImVec2(0, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if(m_compare.enabled)
     {
         RenderCompareCard();
     }
-    if(table)
+    if(m_layout.kernel_list_table)
     {
         m_kernel_metric_table->Render();
     }
@@ -1389,21 +1376,7 @@ ComputeKernelDetailsView::RenderKernelRail()
     {
         RenderKernelList();
     }
-    ImGui::EndChild();
     EndPaneCard();
-
-    if(clicked == LIST_BUTTON && table)
-    {
-        SetKernelRailTableMode(false);
-    }
-    else if(clicked == TABLE_BUTTON && !table)
-    {
-        SetKernelRailTableMode(true);
-    }
-    else if(clicked == HIDE_BUTTON)
-    {
-        m_layout.show_kernel_list = false;
-    }
 }
 
 void
@@ -1414,6 +1387,7 @@ ComputeKernelDetailsView::RefreshKernelList()
     {
         return;
     }
+    size_t kernel_count = 0;
     for(const WorkloadInfo* workload : m_data_provider.ComputeModel().GetWorkloadList())
     {
         if(!workload)
@@ -1427,39 +1401,109 @@ ComputeKernelDetailsView::RefreshKernelList()
             total += static_cast<double>(kernel->dispatch_metrics[KernelInfo::DurationTotal]);
         }
         group.total_duration = static_cast<float>(total);
+        kernel_count += group.kernels.size();
         m_kernel_groups.push_back(std::move(group));
     }
+    m_can_compare         = kernel_count > 1;
     m_shown_kernels_dirty = true;
 }
 
 void
-ComputeKernelDetailsView::RefreshShownKernels(bool filter_changed)
+ComputeKernelDetailsView::RefreshShownKernels()
 {
-    if(!m_shown_kernels_dirty && !filter_changed)
+    const uint64_t version = m_kernel_metric_table->GetRowsVersion();
+    if(!m_shown_kernels_dirty && version == m_shown_kernels_version)
     {
         return;
     }
-    m_shown_kernels_dirty = false;
+    m_shown_kernels_dirty   = false;
+    m_shown_kernels_version = version;
 
     m_shown_kernels      = ListedKernels();
     m_any_kernels_listed = !m_shown_kernels.empty();
     m_shown_kernels.erase(std::remove_if(m_shown_kernels.begin(), m_shown_kernels.end(),
                                          [this](const ListedKernel& item) {
-                                             return !contains_ignore_case(
-                                                 item.kernel->name, m_kernel_filter);
+                                             return !m_kernel_metric_table->MatchesNameFilter(
+                                                 item.kernel->name);
                                          }),
                           m_shown_kernels.end());
+}
+
+void
+ComputeKernelDetailsView::RenderKernelListToolbar()
+{
+    const ImGuiStyle& style  = ImGui::GetStyle();
+    const bool        asc    = m_kernel_metric_table->IsSortAscending();
+    const char*       icon   = asc ? ICON_ARROW_UP : ICON_ARROW_DOWN;
+    const float       sort_w = IconWidth(icon) + style.FramePadding.x * 2.0f;
+
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - sort_w -
+                                               style.ItemSpacing.x));
+    m_kernel_metric_table->RenderNameFilterInput("##kernel_filter");
+    ImGui::SameLine();
+    if(FramedIconButton(icon, "Sort the kernels (the kernel table sorts the same way)",
+                        SettingsManager::GetInstance().GetColor(Colors::kTransparent)))
+    {
+        ImGui::OpenPopup("kernel_sort_menu");
+    }
+    RenderKernelSortMenu();
+
+    // The table's column filters narrow the list too; say so, as they are only
+    // edited in the table.
+    const size_t column_filters = m_kernel_metric_table->GetActiveFilterCount();
+    if(column_filters > 0)
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%zu table filter%s applied", column_filters,
+                            column_filters == 1 ? "" : "s");
+        ImGui::SameLine();
+        if(ImGui::SmallButton("Clear"))
+        {
+            m_kernel_metric_table->ClearAllFilters();
+        }
+    }
+}
+
+void
+ComputeKernelDetailsView::RenderKernelSortMenu()
+{
+    if(!ImGui::BeginPopup("kernel_sort_menu"))
+    {
+        return;
+    }
+    const int  current = m_kernel_metric_table->GetSortColumn();
+    const bool asc     = m_kernel_metric_table->IsSortAscending();
+    std::vector<std::pair<int, std::string>> columns;
+    m_kernel_metric_table->GetSortColumns(columns);
+    ImGui::TextDisabled("Sort by");
+    for(const std::pair<int, std::string>& column : columns)
+    {
+        // A new column starts the way its values read best: names A to Z,
+        // numbers largest first.
+        if(ImGui::MenuItem(column.second.c_str(), nullptr, column.first == current) &&
+           column.first != current)
+        {
+            m_kernel_metric_table->SetSort(column.first, column.first == columns.front().first);
+        }
+    }
+    ImGui::Separator();
+    if(ImGui::MenuItem("Ascending", nullptr, asc))
+    {
+        m_kernel_metric_table->SetSort(current, true);
+    }
+    if(ImGui::MenuItem("Descending", nullptr, !asc))
+    {
+        m_kernel_metric_table->SetSort(current, false);
+    }
+    ImGui::EndPopup();
 }
 
 void
 ComputeKernelDetailsView::RenderKernelList()
 {
     RefreshKernelList();
-
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    const bool filter_changed =
-        InputTextStringWithHint("##kernel_filter", "Search kernels", m_kernel_filter);
-    RefreshShownKernels(filter_changed);
+    RenderKernelListToolbar();
+    RefreshShownKernels();
     ImGui::Spacing();
 
     ImGui::BeginChild("kernel_list_scroll", ImVec2(0, 0));
@@ -1471,7 +1515,7 @@ ComputeKernelDetailsView::RenderKernelList()
 
     // Several workloads get a header per workload.
     const bool grouped         = m_kernel_groups.size() > 1;
-    const bool can_compare     = CanCompare();
+    const bool can_compare     = m_can_compare;
     uint32_t   header_workload = ComputeSelection::INVALID_SELECTION_ID;
     for(const ListedKernel& item : m_shown_kernels)
     {
@@ -1494,8 +1538,16 @@ ComputeKernelDetailsView::RenderKernelList()
     }
     if(m_shown_kernels.empty())
     {
-        ImGui::TextDisabled("%s", m_any_kernels_listed ? "No kernels match the search."
-                                                       : "No kernels.");
+        const char* message = "No kernels.";
+        if(m_any_kernels_listed)
+        {
+            message = "No kernels match the filter.";
+        }
+        else if(m_kernel_metric_table->GetActiveFilterCount() > 0)
+        {
+            message = "No kernels pass the table's filters.";
+        }
+        ImGui::TextDisabled("%s", message);
     }
     m_kernel_list_selection          = m_compute_selection->GetSelectedKernel();
     m_kernel_list_selection_workload = m_compute_selection->GetSelectedWorkload();
@@ -1506,11 +1558,32 @@ std::vector<ComputeKernelDetailsView::ListedKernel>
 ComputeKernelDetailsView::ListedKernels() const
 {
     std::vector<ListedKernel> listed;
+    if(!m_kernel_metric_table->HasRows())
+    {
+        for(const KernelGroup& group : m_kernel_groups)
+        {
+            for(const KernelInfo* kernel : group.kernels)
+            {
+                listed.push_back({ group.workload, kernel, group.total_duration });
+            }
+        }
+        return listed;
+    }
+    // The table's rows, in its order, under their workload's header.
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    m_kernel_metric_table->GetRowKernels(rows);
+    const ComputeDataModel& model = m_data_provider.ComputeModel();
     for(const KernelGroup& group : m_kernel_groups)
     {
-        for(const KernelInfo* kernel : group.kernels)
+        for(const std::pair<uint32_t, uint32_t>& row : rows)
         {
-            listed.push_back({ group.workload, kernel, group.total_duration });
+            const KernelInfo* kernel = row.first == group.workload->id
+                                           ? model.GetKernelInfo(row.first, row.second)
+                                           : nullptr;
+            if(kernel)
+            {
+                listed.push_back({ group.workload, kernel, group.total_duration });
+            }
         }
     }
     return listed;
@@ -1709,17 +1782,6 @@ ComputeKernelDetailsView::HandleKernelTabInput(const KernelInfo& kernel, uint32_
     }
 }
 
-bool
-ComputeKernelDetailsView::CanCompare() const
-{
-    size_t kernels = 0;
-    for(const WorkloadInfo* workload : m_data_provider.ComputeModel().GetWorkloadList())
-    {
-        kernels += workload ? workload->kernels.size() : 0;
-    }
-    return kernels > 1;
-}
-
 std::vector<const KernelInfo*>
 ComputeKernelDetailsView::KernelsByDuration(uint32_t workload_id) const
 {
@@ -1767,23 +1829,22 @@ ComputeKernelDetailsView::CompareKernelId() const
 bool
 ComputeKernelDetailsView::DeltaAvailable() const
 {
-    if(!m_compare.enabled)
-    {
-        return false;
-    }
-    const uint32_t a_workload = m_compute_selection->GetSelectedWorkload();
-    if(a_workload == m_compare.workload_id)
-    {
-        return true;
-    }
+    return m_compare.enabled && m_compare.delta_available;
+}
+
+void
+ComputeKernelDetailsView::RefreshCompareArch()
+{
+    const ComputeDataModel& model      = m_data_provider.ComputeModel();
+    const uint32_t          a_workload = m_compute_selection->GetSelectedWorkload();
+    m_compare.a_arch = ComputeMemoryChartView::WorkloadArch(model.GetWorkload(a_workload));
+    m_compare.b_arch =
+        ComputeMemoryChartView::WorkloadArch(model.GetWorkload(m_compare.workload_id));
     // B - A draws on A's chart, so both need the same layout; an unknown
     // architecture can not show that.
-    const ComputeDataModel& model = m_data_provider.ComputeModel();
-    const std::string       a_arch =
-        ComputeMemoryChartView::WorkloadArch(model.GetWorkload(a_workload));
-    return !a_arch.empty() &&
-           a_arch ==
-               ComputeMemoryChartView::WorkloadArch(model.GetWorkload(m_compare.workload_id));
+    m_compare.delta_available =
+        a_workload == m_compare.workload_id ||
+        (!m_compare.a_arch.empty() && m_compare.a_arch == m_compare.b_arch);
 }
 
 void
@@ -1801,6 +1862,7 @@ ComputeKernelDetailsView::EnableCompare()
     m_compare.enabled              = true;
     m_compare.baseline_workload_id = a_workload;
     m_compare.baseline_kernel_id   = a_kernel;
+    RefreshCompareArch();
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_panes)
     {
         pane->OnCompareStarted();
@@ -1918,6 +1980,7 @@ ComputeKernelDetailsView::OnBaselineChanged()
 void
 ComputeKernelDetailsView::ApplyCompare(bool target_changed)
 {
+    RefreshCompareArch();
     if(m_compare.enabled)
     {
         m_kernel_metric_table->SetMarkedKernel(m_compare.workload_id,
@@ -2023,8 +2086,8 @@ ComputeKernelDetailsView::RenderCompareCard()
 
     // Architecture: B - A and like-for-like metrics need A and B on the same GPU
     // (what DeltaAvailable() checks).
-    const std::string a_arch = ComputeMemoryChartView::WorkloadArch(a_workload);
-    const std::string b_arch = ComputeMemoryChartView::WorkloadArch(b_workload);
+    const std::string& a_arch = m_compare.a_arch;
+    const std::string& b_arch = m_compare.b_arch;
     if(!a_arch.empty() || !b_arch.empty())
     {
         ImGui::SameLine();
@@ -2074,8 +2137,8 @@ ComputeKernelDetailsView::Render()
 {
     const LayoutState state = CurrentLayoutState();
     if(!m_layout_built || state.layout != m_built_layout.layout ||
-       state.maximized != m_built_layout.maximized ||
-       state.kernel_rail != m_built_layout.kernel_rail)
+       state.kernel_rail != m_built_layout.kernel_rail ||
+       state.rail_top != m_built_layout.rail_top)
     {
         RebuildLayout(state);
     }
@@ -2088,7 +2151,14 @@ ComputeKernelDetailsView::Render()
     // Splits size their children from the space left, so no spacing may be added
     // between a child and its gutter.
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
-    m_root_split->Render();
+    if(m_built_layout.rail_top)
+    {
+        m_root_vsplit->Render();
+    }
+    else
+    {
+        m_root_split->Render();
+    }
     ImGui::PopStyleVar();
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -2109,10 +2179,9 @@ ComputeKernelDetailsView::Preset::ToJson(jt::Json& json)
     {
         json[JSON_KEY_LAYOUT_SLOTS][static_cast<size_t>(slot)] = layout.slots[slot];
     }
-    json[JSON_KEY_LAYOUT_MAXIMIZED]         = layout.maximized;
-    json[JSON_KEY_LAYOUT_MAXIMIZED_PANE]    = layout.maximized_pane;
     json[JSON_KEY_LAYOUT_KERNEL_LIST]       = layout.show_kernel_list;
     json[JSON_KEY_LAYOUT_KERNEL_LIST_TABLE] = layout.kernel_list_table;
+    json[JSON_KEY_LAYOUT_KERNEL_TABLE_TOP]  = layout.kernel_table_top;
     json[JSON_KEY_COMPARE_FOLLOW_BY_NAME]   = m_widget.m_compare.follow_by_name;
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_widget.m_panes)
     {
@@ -2170,13 +2239,15 @@ ComputeKernelDetailsView::Preset::FromJson(jt::Json& json)
             }
         }
     }
-    read_bool(JSON_KEY_LAYOUT_MAXIMIZED, layout.maximized);
-    read_int(JSON_KEY_LAYOUT_MAXIMIZED_PANE, layout.maximized_pane);
     read_bool(JSON_KEY_LAYOUT_KERNEL_LIST, layout.show_kernel_list);
     bool table = layout.kernel_list_table;
+    bool top   = layout.kernel_table_top;
     read_bool(JSON_KEY_LAYOUT_KERNEL_LIST_TABLE, table);
-    m_widget.SetKernelRailTableMode(table);
+    read_bool(JSON_KEY_LAYOUT_KERNEL_TABLE_TOP, top);
+    m_widget.SetKernelRailMode(table, top);
     read_bool(JSON_KEY_COMPARE_FOLLOW_BY_NAME, m_widget.m_compare.follow_by_name);
+    // A preset from another database may name panels this one lacks.
+    m_widget.FillEmptySlots();
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_widget.m_panes)
     {
         if(!pane->LoadLayout(json))

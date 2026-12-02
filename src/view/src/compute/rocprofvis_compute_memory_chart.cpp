@@ -3040,12 +3040,11 @@ ComputeMemoryChartPane::OnHeaderButton(int32_t id)
 }
 
 void
-ComputeMemoryChartPane::RenderBody(bool maximized)
+ComputeMemoryChartPane::RenderBody()
 {
-    // Maximized it is always at actual size; in a box it falls back to a
-    // fitted overview when the box is too small to read it.
+    // A box too small to read it shows a fitted overview.
     ComputeMemoryChartView& chart = DisplayedChart();
-    chart.SetAutoCompact(!maximized);
+    chart.SetAutoCompact(true);
     chart.Render();
 }
 

@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <limits>
+#include <string>
 #include <vector>
 #include <optional>
 
@@ -106,7 +107,9 @@ public:
     void SetPinMetricCallback(std::function<void(MetricId)> callback);
     // Drop the card and title, for a table listed under its container's own
     // (collapsible) header. The table is as tall as its rows up to the
-    // SetMaxHeight limit, past which they scroll under the header row.
+    // SetMaxHeight limit, past which they scroll under the header row. Without
+    // a limit the container scrolls it, and its header row sticks to the top of
+    // the container's view while any of its rows are under it.
     void SetEmbedded(bool embedded);
     // An embedded table's limit; 0 for none.
     void SetMaxHeight(float max_height);
@@ -157,14 +160,44 @@ protected:
     uint32_t m_freezed_rows    = 0;
 
 private:
+    // A header cell as drawn this frame, in screen space, for the sticky header.
+    // The label points into the ImGui table's column names, valid until the
+    // table is begun again.
+    struct HeaderCell
+    {
+        const char* label;
+        const char* label_end;
+        float       min_x;
+        float       max_x;
+        float       text_x;
+        float       text_offset_y;  // From the row's top.
+        ImVec2      clip_min;
+        ImVec2      clip_max;
+    };
+
     float GetTableHeight() const;
     void  RenderPinCheckBox(std::pair<const MetricId, Row>& row);
     // Flips the pin of the row `key` and reports it.
     void  TogglePin(const MetricId& key);
+    // The header row; returns its top. When the row is above `sticky_view_top`
+    // (so the sticky header will be drawn) its cells go to m_header_cells.
+    float RenderHeaderRow(int column_count, float sticky_view_top);
+    // Draws the header row over the table at the top of the current window's
+    // view (the container that scrolls the table), while the header is above
+    // it and rows are still under it; the last row pushes it out. `draw_list`
+    // is the table's, so the copy covers the rows but not popups.
+    void  RenderStickyHeader(ImDrawList* draw_list, float header_top, float header_h,
+                             float rows_bottom);
 
     std::string m_table_title;
     std::string m_panel_id_str;
     std::string m_table_id_str;
+
+    std::vector<HeaderCell> m_header_cells;
+    // Where the sticky header was drawn last frame; rows under it take no hover.
+    bool                    m_sticky_shown = false;
+    ImVec2                  m_sticky_min;
+    ImVec2                  m_sticky_max;
 
     friend struct MetricTableTestPeer;
 };

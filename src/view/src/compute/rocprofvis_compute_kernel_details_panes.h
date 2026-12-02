@@ -37,7 +37,7 @@ public:
 };
 
 // One panel of the Kernel Details workspace. ComputeKernelDetailsView places it
-// in a box and draws its card and header (title, panel picker, maximize, hide),
+// in a box and draws its card and header (title and panel picker),
 // so a wrapped widget skips its own header; the panel adds its own header
 // buttons, draws its body, reports the smallest box it fits in and shows the
 // comparison its own way. ComputeKernelDetailsView subscribes to the selection
@@ -67,15 +67,14 @@ public:
     // False when the database lacks the panel's data.
     virtual bool        IsAvailable() const;
     // Fills `buttons` (room for MAX_HEADER_BUTTONS) with the panel's header
-    // buttons, which precede maximize and hide; returns how many.
+    // buttons, drawn right of its title; returns how many.
     virtual int32_t     HeaderButtons(HeaderButton* buttons) const;
     virtual void        OnHeaderButton(int32_t id);
-    // `maximized`: the panel fills the tab rather than a box.
-    virtual void        RenderBody(bool maximized) = 0;
+    virtual void        RenderBody() = 0;
     // Smallest box the panel fits in, in pixels at the current font.
     virtual ImVec2      MinSize() const;
     virtual void        Update();
-    // Whether the panel is drawn this frame: in a box, or maximized.
+    // Whether the panel is drawn this frame (it is in a box).
     virtual void        SetShown(bool shown);
 
     virtual void OnWorkloadSelected(uint32_t workload_id);

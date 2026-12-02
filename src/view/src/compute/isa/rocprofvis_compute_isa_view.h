@@ -146,7 +146,7 @@ public:
 
     const char* Title() const override;
     bool        IsAvailable() const override;
-    void        RenderBody(bool maximized) override;
+    void        RenderBody() override;
     void        Update() override;
     void        OnWorkloadSelected(uint32_t workload_id) override;
     void        OnKernelSelected(uint32_t kernel_id) override;

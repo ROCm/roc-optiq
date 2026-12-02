@@ -191,6 +191,9 @@ struct ComputeKernelDetailsViewTestPeer
 
     ComputeKernelDetailsView& v;
     LayoutSettings&    Layout() const { return v.m_layout; }
+    // What a layout change does after editing Layout(): boxes without an
+    // available panel get one.
+    void               FillEmptySlots() const { v.FillEmptySlots(); }
     PresetComponent&   LayoutPreset() const { return *v.m_preset; }
     KernelMetricTable* KernelMetricTablePtr() const { return v.m_kernel_metric_table.get(); }
     ComputeTableView*  TableViewPtr() const
@@ -244,7 +247,7 @@ struct ComputeKernelDetailsViewTestPeer
     {
         ShowPaneSide(ComputePane::kWorkloadDetails, side);
     }
-    // The rail List's kernels (workload, kernel), in order, before its search.
+    // The rail List's kernels (workload, kernel), in order, before the name filter.
     std::vector<std::pair<uint32_t, uint32_t>> ListedKernels() const
     {
         std::vector<std::pair<uint32_t, uint32_t>> listed;
@@ -254,8 +257,18 @@ struct ComputeKernelDetailsViewTestPeer
         }
         return listed;
     }
-    // Same effects as the rail's List / Table and the memory chart's A / B / delta
-    // header buttons.
+    // The rail List's kernels as last drawn, after the name filter.
+    std::vector<std::pair<uint32_t, uint32_t>> ShownKernels() const
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> shown;
+        for(const ComputeKernelDetailsView::ListedKernel& item : v.m_shown_kernels)
+        {
+            shown.emplace_back(item.workload->id, item.kernel->id);
+        }
+        return shown;
+    }
+    // Same effects as the toolbar's Kernels List / Table and the memory chart's
+    // A / B / delta header buttons.
     void SetKernelRailTable(bool table) { v.SetKernelRailTableMode(table); }
     void ShowMemoryChartSide(CompareSide side)
     {
@@ -350,6 +363,8 @@ struct ComputeWorkloadViewTestPeer
 struct MetricTableTestPeer
 {
     const MetricTableBase& t;
+    // Whether the header row was last drawn stuck to the top of its container.
+    bool StickyHeaderShown() const { return t.m_sticky_shown; }
     // Filled cells of the columns whose header ends with `suffix` (e.g. the
     // comparison's "\xCE\x94%"), i.e. values that were actually computed.
     size_t FilledCells(const std::string& suffix) const

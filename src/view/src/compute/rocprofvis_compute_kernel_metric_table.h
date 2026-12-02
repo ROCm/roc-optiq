@@ -5,12 +5,15 @@
 #include "model/compute/rocprofvis_compute_model_types.h"
 #include "rocprofvis_presets.h"
 #include "widgets/rocprofvis_gui_helpers.h"
-#include "widgets/rocprofvis_query_builder.h"
 #include "widgets/rocprofvis_widget.h"
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <set>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace RocProfVis
 {
@@ -37,7 +40,7 @@ public:
     // query. The last one shows them all, or keeps the previous rows when every
     // workload failed.
     void HandleNewData(bool success, const std::string& error_message);
-    void SetQuery(const std::string& query);
+    // Adds a metric column (Send metric to the kernel table, from the metric tables).
     void SetExternalQuery(MetricId metric_id, const std::string& value_name);
     // Stretch the card and table to the parent's height (a resizable pane). The
     // pane's splitter then replaces the collapse toggle, which is hidden.
@@ -50,8 +53,32 @@ public:
     // Tints the compare target's row; invalid ids for none.
     void SetMarkedKernel(uint32_t workload_id, uint32_t kernel_id);
 
+    // Column filters applied by the query; the name filter is not one.
     size_t      GetActiveFilterCount() const;
+    // Clears the column filters and the name filter.
     void        ClearAllFilters();
+
+    // The kernel name filter the table and the kernel rail's list share: plain
+    // text matched anywhere in the name, ignoring case, applied without a query.
+    void SetNameFilter(const std::string& filter);
+    bool MatchesNameFilter(const std::string& kernel_name) const;
+    // An input box that edits the name filter; returns whether it changed.
+    bool RenderNameFilterInput(const char* id);
+
+    // The table's rows are the kernel list's model: the list shows them in the
+    // table's order, after its column filters.
+    // Whether rows have arrived yet.
+    bool     HasRows() const { return !m_header.empty(); }
+    // Each row's kernel as (workload, kernel), in order, before the name filter.
+    void     GetRowKernels(std::vector<std::pair<uint32_t, uint32_t>>& kernels) const;
+    // Changes whenever the rows or the name filter do.
+    uint64_t GetRowsVersion() const { return m_rows_version; }
+
+    // Columns the list may sort by (index, name), and the sort both views use.
+    void GetSortColumns(std::vector<std::pair<int, std::string>>& columns) const;
+    int  GetSortColumn() const { return m_sort_column_index; }
+    bool IsSortAscending() const;
+    void SetSort(int column, bool ascending);
 
     friend struct KernelMetricTableTestPeer;
 
@@ -78,6 +105,8 @@ private:
     void RenderToolbar();
     // The table card's body: the table, or why there is none.
     void RenderTable();
+    // Rebuilds m_visible_rows when the rows or the name filter changed.
+    void RefreshVisibleRows();
     void SetupTableColumns(int column_count, float outer_width);
     // Returns the metric whose remove button was clicked, -1 for none.
     int  RenderHeaderRow(int column_count);
@@ -139,7 +168,6 @@ private:
     std::vector<std::string> m_permanent_column_names;
 
     DataProvider& m_data_provider;
-    QueryBuilder  m_query_builder;
 
     int  m_sort_column_index;
     int  m_sort_order;
@@ -153,6 +181,14 @@ private:
     std::vector<std::string>              m_header;
     std::vector<std::vector<std::string>> m_rows;
     std::vector<uint32_t>                 m_row_workloads;
+    uint64_t                              m_rows_version = 0;
+    // Indices into m_rows that pass the name filter, as of m_visible_rows_version.
+    std::vector<int>                      m_visible_rows;
+    uint64_t                              m_visible_rows_version = UINT64_MAX;
+    std::string                           m_name_filter;
+    // Bumped when the sort is set from outside the table (the kernel list), so
+    // the ImGui table is created afresh with that sort as its default.
+    int                                   m_table_generation = 0;
     // The fetch cycle in progress.
     std::vector<uint32_t>                 m_fetch_workloads;
     size_t                                m_fetch_index     = 0;

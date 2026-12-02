@@ -338,8 +338,8 @@ struct ShowSummaryGuard
     }
 };
 
-// Puts every Kernel Details panel in a box (2 x 2 grid, not maximized) and the
-// kernel rail in table mode for the test's lifetime, then restores the view's
+// Puts every Kernel Details panel in a box (2 x 2 grid) and the kernel rail in
+// table mode for the test's lifetime, then restores the view's
 // layout. Panels outside a box are not rendered, so their widgets would never
 // submit the ImGui windows/items the compute tests look for.
 struct ComputePanelsGuard
@@ -362,7 +362,7 @@ struct ComputePanelsGuard
         {
             s.slots[slot] = slot;
         }
-        s.maximized = false;
+        ComputeKernelDetailsViewTestPeer{*kd}.FillEmptySlots();
     }
     ~ComputePanelsGuard()
     {
@@ -1014,7 +1014,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(!roof_peer.IsCompareMode());
     };
 
-    t = IM_REGISTER_TEST(e, "app", "compute_roofline_keeps_zoom_when_maximized");
+    t = IM_REGISTER_TEST(e, "app", "compute_roofline_keeps_zoom_in_another_box");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
         ComputeView* cv = GetComputeViewOrSkip(ctx);
@@ -1026,7 +1026,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(roofline != nullptr);
         if (roofline == nullptr) return;
 
-        ComputePanelsGuard panels_guard{ cv };  // every panel in a box, none maximized
+        ComputePanelsGuard panels_guard{ cv };  // every panel in a box
         ctx->Yield(10);
 
         ImPlotContext* plots   = ImPlot::GetCurrentContext();
@@ -1042,10 +1042,12 @@ void RegisterAppTests(ImGuiTestEngine* e)
         const float       box_w = plot->FrameRect.GetWidth();
         CaptureForReview(ctx, "roofline_in_box");
 
-        panels_guard.Layout().maximized_pane = static_cast<int32_t>(ComputePane::kRoofline);
-        panels_guard.Layout().maximized      = true;
+        // The roofline alone, in the one box of the Single layout.
+        ComputeKernelDetailsViewTestPeer::LayoutSettings& layout = panels_guard.Layout();
+        std::swap(layout.slots[0], layout.slots[static_cast<int32_t>(ComputePane::kRoofline)]);
+        layout.layout_template = static_cast<int32_t>(ComputeLayoutTemplate::kSingle);
         ctx->Yield(10);
-        CaptureForReview(ctx, "roofline_maximized");
+        CaptureForReview(ctx, "roofline_single_box");
 
         // The same plot, drawn bigger, showing the same range.
         plot = plots->Plots.GetByKey(plot_id);
@@ -1072,12 +1074,14 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ComputeKernelDetailsViewTestPeer kd_peer{*kd};
         ComputePanelsGuard               panels_guard{ cv };
 
-        // A layout unlike the default: grid, two boxes swapped, one empty, the
-        // kernel rail hidden in table mode.
+        // A layout unlike the default: grid, boxes swapped, the kernel rail hidden
+        // in table mode, above the panels. Boxes get panels as they render.
         ComputeKernelDetailsViewTestPeer::LayoutSettings& layout = kd_peer.Layout();
         std::swap(layout.slots[0], layout.slots[1]);
-        layout.slots[2]         = -1;
+        std::swap(layout.slots[2], layout.slots[3]);
         layout.show_kernel_list = false;
+        layout.kernel_table_top = true;
+        ctx->Yield(2);
         const ComputeKernelDetailsViewTestPeer::LayoutSettings saved = layout;
         jt::Json json;
         IM_CHECK(kd_peer.LayoutPreset().ToJson(json));
@@ -1099,6 +1103,55 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(slots_restored);
         IM_CHECK(layout.show_kernel_list == saved.show_kernel_list);
         IM_CHECK(layout.kernel_list_table == saved.kernel_list_table);
+        IM_CHECK(layout.kernel_table_top == saved.kernel_table_top);
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "compute_pane_title_drag_swaps_boxes");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };  // 2 x 2 grid
+        if (panels_guard.kd == nullptr) return;
+        // The floating Summary window would sit over the boxes.
+        ShowSummaryGuard summary_guard;
+        SettingsManager::GetInstance().GetAppWindowSettings().show_summary = false;
+        ctx->Yield(10);
+
+        // The boxes' cards, top-left first.
+        ImGuiContext&             g = *ImGui::GetCurrentContext();
+        std::vector<ImGuiWindow*> cards;
+        for (ImGuiWindow* window : g.Windows)
+        {
+            if (window->WasActive && strstr(window->Name, "/pane_card_"))
+                cards.push_back(window);
+        }
+        std::sort(cards.begin(), cards.end(), [](ImGuiWindow* a, ImGuiWindow* b) {
+            return a->Pos.y != b->Pos.y ? a->Pos.y < b->Pos.y : a->Pos.x < b->Pos.x;
+        });
+        IM_CHECK(cards.size() >= 2);
+        if (cards.size() < 2) return;
+
+        ComputeKernelDetailsViewTestPeer::LayoutSettings& layout = panels_guard.Layout();
+        const int32_t first  = layout.slots[0];
+        const int32_t second = layout.slots[1];
+        // Drag the first box's title onto the second box.
+        const ImVec2 title(cards[0]->Pos.x + ImGui::GetStyle().WindowPadding.x +
+                               ImGui::GetFontSize(),
+                           cards[0]->Pos.y + ImGui::GetStyle().WindowPadding.y +
+                               ImGui::GetFrameHeight() * 0.5f);
+        ctx->MouseMoveToPos(title);
+        ctx->MouseDown(ImGuiMouseButton_Left);
+        ctx->MouseMoveToPos(cards[1]->Rect().GetCenter());
+        ctx->Yield(2);
+        const bool dragging = g.DragDropActive;
+        CaptureForReview(ctx, "pane_drag_over_box");
+        ctx->MouseUp(ImGuiMouseButton_Left);
+        ctx->Yield(3);
+
+        IM_CHECK(dragging);
+        IM_CHECK(layout.slots[0] == second);
+        IM_CHECK(layout.slots[1] == first);
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_inline_compare_across_workloads");
@@ -1199,6 +1252,76 @@ void RegisterAppTests(ImGuiTestEngine* e)
             sel->SelectKernel(baseline_kernel);
             ctx->Yield(3);
         }
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "compute_metric_table_header_sticks_while_rows_show");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };  // Metric Tables in a box
+        if (panels_guard.kd == nullptr) return;
+        ShowSummaryGuard summary_guard;
+        SettingsManager::GetInstance().GetAppWindowSettings().show_summary = false;
+        ComputeTableView* tbl = ComputeKernelDetailsViewTestPeer{*panels_guard.kd}.TableViewPtr();
+        IM_CHECK(tbl != nullptr);
+        if (tbl == nullptr) return;
+        ComputeTableViewTestPeer peer{*tbl};
+        if (!peer.HasAvailableMetrics())
+        {
+            ctx->LogWarning("SKIP: the database has no metric tables");
+            return;
+        }
+        for (int i = 0; i < 300 && peer.TableWidgets().empty(); i++) ctx->Yield(2);
+        std::vector<uint64_t> shown_before;
+        for (const auto& table : peer.TableWidgets())
+        {
+            if (peer.IsTableShown(table.first)) shown_before.push_back(table.first);
+            peer.ShowTable(table.first, true);
+        }
+        ctx->Yield(5);
+
+        ImGuiContext& g      = *ImGui::GetCurrentContext();
+        ImGuiWindow*  scroll = nullptr;
+        for (ImGuiWindow* window : g.Windows)
+        {
+            if (window->WasActive && strstr(window->Name, "/metric_tables_scroll_"))
+                scroll = window;
+        }
+        IM_CHECK(scroll != nullptr);
+        if (scroll == nullptr) return;
+        auto any_sticky = [&]() {
+            for (const auto& table : peer.TableWidgets())
+            {
+                if (MetricTableTestPeer{ *table.second }.StickyHeaderShown()) return true;
+            }
+            return false;
+        };
+
+        // At the top nothing sticks; scrolled into a table, its header does.
+        ImGui::SetScrollY(scroll, 0.0f);
+        ctx->Yield(3);
+        const bool none_at_top = !any_sticky();
+        bool       stuck       = false;
+        constexpr int STEPS    = 40;
+        for (int step = 1; step <= STEPS && !stuck; step++)
+        {
+            ImGui::SetScrollY(scroll, scroll->ScrollMax.y * static_cast<float>(step) / STEPS);
+            ctx->Yield(2);
+            stuck = any_sticky();
+        }
+        CaptureForReview(ctx, "metric_table_sticky_header");
+
+        for (const auto& table : peer.TableWidgets())
+        {
+            peer.ShowTable(table.first, std::find(shown_before.begin(), shown_before.end(),
+                                                  table.first) != shown_before.end());
+        }
+        ImGui::SetScrollY(scroll, 0.0f);
+        ctx->Yield(2);
+
+        IM_CHECK(none_at_top);
+        IM_CHECK(stuck);
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_table_view_pin_persists_across_kernel_switch");
@@ -2262,7 +2385,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(sorted_after);
     };
 
-    t = IM_REGISTER_TEST(e, "app", "compute_kernel_list_ignores_table_order");
+    t = IM_REGISTER_TEST(e, "app", "compute_kernel_list_follows_table");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
         ComputeView* cv = GetComputeViewOrSkip(ctx);
@@ -2279,8 +2402,10 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
         IM_CHECK(sel != nullptr);
         if (sel == nullptr) return;
+        const std::vector<const WorkloadInfo*>& workloads =
+            cv->GetDataProvider()->ComputeModel().GetWorkloadList();
         size_t kernel_count = 0;
-        for (const WorkloadInfo* w : cv->GetDataProvider()->ComputeModel().GetWorkloadList())
+        for (const WorkloadInfo* w : workloads)
             kernel_count += w ? w->kernels.size() : 0;
 
         kt->FetchData(sel->GetSelectedWorkload());
@@ -2304,11 +2429,24 @@ void RegisterAppTests(ImGuiTestEngine* e)
             for (int i = 0; i < 300 && peer.Fetching(); i++) ctx->Yield(2);
             ctx->Yield(3);
         };
-        // The List keeps its own order (each workload's kernels by duration)
-        // whatever the table's sort and filters.
-        const std::vector<std::pair<uint32_t, uint32_t>> initial_list = kd_peer.ListedKernels();
-        auto list_unchanged = [&]() { return kd_peer.ListedKernels() == initial_list; };
-        const bool lists_every_kernel = initial_list.size() == kernel_count;
+        // The List shows the table's rows in its order, workload by workload.
+        auto table_order = [&]() {
+            std::vector<std::pair<uint32_t, uint32_t>> order;
+            const std::vector<std::vector<std::string>>& rows = peer.Rows();
+            for (const WorkloadInfo* w : workloads)
+            {
+                for (size_t r = 0; w && r < rows.size(); r++)
+                {
+                    if (peer.RowWorkloads()[r] == w->id)
+                        order.emplace_back(w->id, static_cast<uint32_t>(
+                                                      std::strtoul(rows[r][0].c_str(), nullptr, 10)));
+                }
+            }
+            return order;
+        };
+        auto list_follows = [&]() { return kd_peer.ListedKernels() == table_order(); };
+        const bool lists_every_kernel = kd_peer.ListedKernels().size() == kernel_count;
+        const bool follows_default    = list_follows();
 
         // Re-sort the table by name.
         ImGuiTable* table = find_table();
@@ -2317,7 +2455,14 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->TableClickHeader(table->ID, "Name");
         wait_fetch();
         const bool sorted_by_name = peer.SortColumnIndex() == 1;
-        const bool ignores_sort   = list_unchanged();
+        const bool follows_sort   = list_follows();
+
+        // The List's sort menu sorts the table (Invocations, ascending).
+        kt->SetSort(3, true);
+        wait_fetch();
+        const bool list_sorts_table = peer.SortColumnIndex() == 3 &&
+                                      peer.SortOrder() == kRPVControllerSortOrderAscending;
+        const bool follows_list_sort = list_follows();
 
         // Filter out the shortest kernels (Duration > the least duration).
         const std::vector<std::vector<std::string>>& rows = peer.Rows();
@@ -2331,24 +2476,43 @@ void RegisterAppTests(ImGuiTestEngine* e)
             if (cur < min) shortest = r;
         }
         size_t filtered_rows   = 0;
-        bool   ignores_filter  = true;
+        bool   follows_filter  = false;
         if (distinct)
         {
             const std::string filter = "> " + rows[shortest][2];
             peer.ApplyFilter(2, filter.c_str());
             wait_fetch();
             filtered_rows  = peer.Rows().size();
-            ignores_filter = list_unchanged();
+            follows_filter = list_follows() && kd_peer.ListedKernels().size() == filtered_rows;
             kd_peer.SetKernelRailTable(false);
             ctx->Yield(5);
-            CaptureForReview(ctx, "kernel_list_ignores_table_order");
+            CaptureForReview(ctx, "kernel_list_follows_table_filter");
             kd_peer.SetKernelRailTable(true);
             ctx->Yield(3);
+            kt->ClearAllFilters();
+            wait_fetch();
         }
         else
         {
             ctx->LogWarning("SKIP filter check: every kernel has the same duration");
         }
+
+        // The name filter is plain text shared by the table and the List.
+        const std::string name = peer.Rows().front()[1];
+        kt->SetNameFilter(name);
+        kd_peer.SetKernelRailTable(false);
+        ctx->Yield(5);
+        const std::vector<std::pair<uint32_t, uint32_t>> shown = kd_peer.ShownKernels();
+        bool shown_match = !shown.empty();
+        for (const std::pair<uint32_t, uint32_t>& item : shown)
+        {
+            const KernelInfo* kernel =
+                cv->GetDataProvider()->ComputeModel().GetKernelInfo(item.first, item.second);
+            shown_match = shown_match && kernel && kernel->name.find(name) != std::string::npos;
+        }
+        kt->SetNameFilter("");
+        kd_peer.SetKernelRailTable(true);
+        ctx->Yield(3);
 
         // A filter the query cannot apply succeeds with no rows and is reported.
         peer.ApplyFilter(2, "5");
@@ -2357,30 +2521,24 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         // Restore: no filters, sorted by duration again.
         kt->ClearAllFilters();
+        kt->SetSort(2, false);
         wait_fetch();
-        table = find_table();
-        if (table != nullptr)
-        {
-            for (int i = 0; i < 2 && !(peer.SortColumnIndex() == 2 &&
-                                       peer.SortOrder() == kRPVControllerSortOrderDescending);
-                 i++)
-            {
-                ctx->TableClickHeader(table->ID, "Duration (ns)");
-                wait_fetch();
-            }
-        }
 
         IM_CHECK(lists_every_kernel);
+        IM_CHECK(follows_default);
         IM_CHECK(sorted_by_name);
-        IM_CHECK(ignores_sort);
+        IM_CHECK(follows_sort);
+        IM_CHECK(list_sorts_table);
+        IM_CHECK(follows_list_sort);
+        IM_CHECK(shown_match);
         IM_CHECK(invalid_filter_reported);
         if (distinct)
         {
             IM_CHECK(filtered_rows > 0 && filtered_rows < kernel_count);
-            IM_CHECK(ignores_filter);
+            IM_CHECK(follows_filter);
         }
         IM_CHECK(peer.Rows().size() == kernel_count);
-        IM_CHECK(list_unchanged());
+        IM_CHECK(list_follows());
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_isa_compare_shows_a_or_b");

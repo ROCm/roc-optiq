@@ -265,7 +265,7 @@ ComputeWorkloadPane::Title() const
 }
 
 void
-ComputeWorkloadPane::RenderBody(bool)
+ComputeWorkloadPane::RenderBody()
 {
     // B of A's workload shows the same details, so say it is not stale.
     if(ShownSide() == CompareSide::kB &&

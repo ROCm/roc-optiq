@@ -462,7 +462,7 @@ Roofline::Render()
         ImVec2 plot_pos;
         ImVec2 plot_size;
 
-        // Whichever box (or the maximized view) shows the roofline draws it, so
+        // Whichever box shows the roofline draws it, so
         // the plot's id is fixed: its zoom and pan follow it there.
         ImGui::PushOverrideID(m_plot_id);
         if(ImPlot::BeginPlot("plot", ImVec2(menus_outside ? 0.75f * region.x : -1, -1),
@@ -2189,7 +2189,7 @@ ComputeRooflinePane::Title() const
 }
 
 void
-ComputeRooflinePane::RenderBody(bool)
+ComputeRooflinePane::RenderBody()
 {
     m_roofline->Render();
 }

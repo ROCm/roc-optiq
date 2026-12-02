@@ -807,7 +807,7 @@ subclassing this; don't roll your own.**
 - `class QueryBuilder : public RocWidget` - guided picker for a
   Compute metric expression (Category -> Table -> Entry -> ValueName).
   `Show(on_confirm, on_cancel)`, `SetWorkload(WorkloadInfo*)`. Used by
-  `KernelMetricTable` (Add Metric flow) and `ComputeTester`.
+  `ComputeTester`.
 
 ### 7.11 `rocprofvis_compute_widget.{h,cpp}` - metric tables
 
@@ -1478,10 +1478,9 @@ compare target's (`ShowWorkload(id)` until `FollowSelection()`, mirroring
 
 ### `ComputeKernelDetailsView` (`rocprofvis_compute_kernel_details.{h,cpp}`)
 
-Per-kernel workspace: the kernel rail (`m_kernel_metric_table`,
-`KernelMetricTable` in fill mode - the full kernel table with "add metric"
-workflow, shown in the rail's Table mode), the box layout, and the compare
-state. The workspace panels are pane wrappers (below); the view reaches them
+Per-kernel workspace: the kernel rail (List mode's tabs, or Table mode's
+`m_kernel_metric_table`, `KernelMetricTable` in fill mode), the box layout, and
+the compare state. The workspace panels are pane wrappers (below); the view reaches them
 only through their base class.
 
 #### Pane wrappers
@@ -1497,18 +1496,18 @@ in `rocprofvis_compute_workload_view`).
 
 `ComputeKernelDetailsPane` is the abstract panel. The view owns one per
 `ComputePane` (`m_panes`, all created, available or not), draws its card and
-header (title drag handle, panel picker, maximize / restore, hide) and asks it
+header (title drag handle and panel picker) and asks it
 for everything panel-specific:
 - `Title()`, `IsAvailable()` - false when the database lacks the panel's
   data (ISA without ISA lines, Roofline without ceilings or kernel points,
   Memory Chart, Metric Tables and Pinned Metrics without metrics); the picker
   and layouts leave it out.
 - `HeaderButtons()` - its own buttons (`HeaderButton`: icon or label,
-  tooltip, active, `id`), drawn before maximize and hide;
+  tooltip, active, `id`), right-aligned on the header row;
   `OnHeaderButton(id)` handles a click. At most `MAX_HEADER_BUTTONS`.
-- `RenderBody(maximized)`.
+- `RenderBody()`.
 - `MinSize()` - the smallest box it fits in, in pixels at the current font
-  (`DefaultMinSize()`: 12 em x 5 frames, also used for empty boxes).
+  (`DefaultMinSize()`: 12 em x 5 frames).
 - `Update()`, `OnWorkloadSelected` / `OnKernelSelected` /
   `OnMetricsFetched(client_id)` (forwarded from the view's event handlers;
   the wrapped widgets do not subscribe to these events themselves, they
@@ -1534,7 +1533,7 @@ Concrete panels (each owns its widget, chromeless):
   box's height and scrolled, unless `SetFitToView` (Fit, default off) shrinks
   it to fit. In a box too small to read it (`SetAutoCompact`: under 60% of its
   width or 50% of its height) it becomes a fitted, centred overview without
-  Fit; maximized it is always actual size. Delta sets
+  Fit. Delta sets
   `m_chart.SetDeltaTarget(&m_chart_b)`; B's metrics arriving refresh A's
   delta values.
 - `ComputeRooflinePane` - `Roofline` (`SetMode` switches `SingleKernel` /
@@ -1547,7 +1546,7 @@ Concrete panels (each owns its widget, chromeless):
 - `ComputePinnedMetricsPane` - the same view's pins alone
   (`RenderPinnedMetricsPane`), so they stay in view while the tables scroll or
   are in another box. `SetShown`, called for every panel each frame
-  (`UpdatePanesShown`: in a box, or maximized), forwards to
+  (`UpdatePanesShown`: whether it is in a box), forwards to
   `SetPinnedMetricsPaneShown`, which drops the pinned header from Metric
   Tables while this panel is shown.
 - `ComputeIsaPane` (sided) - `ComputeIsaView`, created only when the database
@@ -1556,8 +1555,10 @@ Concrete panels (each owns its widget, chromeless):
 - `ComputeWorkloadPane` (sided) - `ComputeWorkloadView`; `ShowWorkload`s B's
   workload and notes when it is A's too.
 
-Layout: `HSplit(kernel rail | workspace)`, all gutters `PANE_GUTTER` and
-draggable. The workspace is a box layout, `ComputeLayoutTemplate` (Single,
+Layout: `HSplit(kernel rail | workspace)` (`m_root_split`), or, for the
+kernel table placed on top, `VSplit(kernel rail / workspace)` (`m_root_vsplit`;
+`RebuildLayout()` gives the workspace to one of the two); all gutters
+`PANE_GUTTER` and draggable. The workspace is a box layout, `ComputeLayoutTemplate` (Single,
 Side by Side, Stacked, Main + Two Below (default), Main + Two Right, Three
 Columns, Main + Three Below, 2 x 2 Grid; append only - stored as ints), built
 by `BuildTemplate()` from nested splits over up to `COMPUTE_LAYOUT_MAX_SLOTS`
@@ -1570,47 +1571,64 @@ than `PANE_MIN_MAX_WORKSPACE_SHARE` of the workspace, they are scaled down
 together so a gutter always has room to move. `LAYOUT_TEMPLATES` holds each template's name,
 box count and unit rectangles (the Layout menu thumbnails). Each box shows one `ComputePane`
 (`kMemoryChart`, `kRoofline`, `kMetricTables`, `kIsa`, `kWorkloadDetails`,
-`kPinnedMetrics`; append only) or is empty; a panel lives in one box at most, so `AssignSlot` swaps when the
-panel is shown elsewhere. The kernel rail is the only place kernels are
-chosen (the compute toolbar has no workload / kernel combos): Table mode shows
-`m_kernel_metric_table`, which lists every workload's kernels, and List mode
-shows them as vertical tabs in a fixed order, each workload's kernels by total
-duration (`ListedKernels`, from `m_kernel_groups`), independent of the table's
-sort and filters; only the List's own search narrows it (the filtered list is
-cached and rebuilt when the search text changes). With several workloads the
-List puts a header over each workload. Clicking a kernel in another workload
-selects that workload too.
+`kPinnedMetrics`; append only); a panel lives in one box at most, so `AssignSlot` swaps when the
+panel is shown elsewhere. Boxes are never left empty: `FillEmptySlots()` (on
+`SetTemplate`, `ResetLayout` and every `Render`) gives a box without an available
+panel the first one not shown, and the Layout menu disables templates with more
+boxes than the database has panels (`AvailablePaneCount`). Only a preset from a
+richer database can still leave a box over; `RenderEmptySlot` then says so. The
+kernel rail is the only place kernels are chosen (the compute toolbar has no
+workload / kernel combos). Both of its modes show the kernel table's model:
+Table mode draws `m_kernel_metric_table`, which lists every workload's kernels,
+and List mode draws its rows (`KernelMetricTable::GetRowKernels`, so the table's
+sort and column filters) as vertical tabs, workload by workload
+(`ListedKernels`; until the table's first rows arrive, each workload's kernels
+by total duration from `m_kernel_groups`). The name filter is the table's
+(`Get/SetNameFilter`, plain text, no query): List mode's "Filter kernels" box and
+the table's Name filter cell edit the same text. The List's sort button
+(`RenderKernelSortMenu`) sets the table's sort (`KernelMetricTable::SetSort`),
+and while the table has column filters the List says how many with a Clear
+button. The shown list is cached and rebuilt when the table's rows or name
+filter change (`GetRowsVersion`). With several workloads the List puts a header
+over each workload. Clicking a kernel in another workload selects that workload
+too.
 
 State lives in the view's `m_layout` (`LayoutSettings`: `layout_template`,
 `slots` - boxes beyond the template's count keep their panels for when it
-grows - `maximized` / `maximized_pane`, `kernel_list_table`), so each open
-compute trace has its own layout and a new one starts from the default. The
-`ComputeKernelDetailsLayout` preset (toolbar Presets) saves and restores it.
-Panels are placed only through the boxes (drag, the header's panel picker, an
-empty box's dropdown); `show_kernel_list` (View > Show Kernel List, which acts
-on the active compute tab through `ComputeView::KernelListVisible()`, and the
-rail's hide button) shows the kernel rail. `RebuildLayout()` rebuilds
-the tree only when the template, maximize or kernel rail change; box contents
-change without a rebuild. Box headers (`RenderPaneHeader`): the title is a drag
-handle (ImGui drag-drop payload `PANE_DRAG_PAYLOAD`), the arrow opens the panel
-picker, then the panel's own buttons, maximize / restore (maximize fills the tab
-and hides the kernel rail; double-clicking the title toggles it) and hide
-(empties the box). The title is measured and drawn at the font's scaled size
-(`ImGui::GetFontSize()` after `PushFont`), so it matches on any DPI. Each box's
-card child is its drop target: right after `EndChild` it is the last item, so
-`HandleSlotDrop` uses the public `BeginDragDropTarget()` (as `TimelineView`
-does for track reordering), highlights the box and swaps on drop. Empty boxes
-offer the panels not shown in a dropdown (one width however many there are).
-Kernel Details uses no `imgui_internal.h` API.
-`RenderLayoutControls()` draws the Layout combo (thumbnails, Reset layout; the
-closed combo's thumbnail and name are drawn with the draw list over its frame,
-clipped before the arrow); `ComputeView::RenderToolbar()`
-puts it at the left of the app toolbar, on the same row as Presets (right-aligned),
-so the workspace has no toolbar row of its own. The nested `Preset` saves the layout
+grows - `show_kernel_list`, `kernel_list_table`, `kernel_table_top`), so each
+open compute trace has its own layout and a new one starts from the default.
+The `ComputeKernelDetailsLayout` preset (toolbar Presets) saves and restores it.
+Panels are placed only through the boxes (drag, the header's panel picker);
+there is no hide or maximize - fewer panels means a template with fewer boxes.
+The rail's split ratio is kept per `RailMode` (List, Table left, Table top;
+`m_rail_sizes`, saved by `SetKernelRailMode` before switching), so switching
+modes returns each to the size it was dragged to. `RebuildLayout()` rebuilds
+the tree only when the template, the rail's visibility or its placement
+change; box contents change without a rebuild. Box headers
+(`RenderPaneHeader`): the title and the free space after the panel picker's
+arrow are drag handles (`PaneDragSource`, ImGui drag-drop payload
+`PANE_DRAG_PAYLOAD`), then the panel's own buttons, right-aligned. The title is
+measured and drawn at the font's scaled size (`ImGui::GetFontSize()` after
+`PushFont`), so it matches on any DPI. Each box's card child is its drop
+target: right after `EndChild` it is the last item, so `HandleSlotDrop` uses the
+public `BeginDragDropTarget()` (as `TimelineView` does for track reordering),
+highlights the box and swaps on drop. Kernel Details uses no `imgui_internal.h`
+API. `RenderLayoutControls()` draws the Layout combo (thumbnails, Reset layout;
+the closed combo's thumbnail and name are drawn with the draw list over its
+frame, clipped before the arrow) and the kernel rail's controls
+(`RenderKernelRailControls`: Kernels List / Table, Left / Top while the table
+shows, and an eye button that shows or hides the rail; View > Show Kernel List,
+through `ComputeView::KernelListVisible()`, toggles the same flag). The rail
+has no header row of its own. `ComputeView::RenderToolbar()` puts them at the
+left of the app toolbar, on the same row as Presets (right-aligned), so the
+workspace has no toolbar row of its own. Sending a metric to the kernel table
+(the metric tables' "Add as kernel table column") switches the rail to Table
+mode. The nested `Preset` saves the layout
 with user presets (`PresetManager::ComputeKernelDetailsLayout`), including each
 panel's `SaveLayout` keys. Each leaf pane comes from `MakeRenderPane()`: the pane itself carries zero item spacing (a
 `VSplitContainer` advances past each pane with the pane's spacing, which
-would widen the gutter) and its content is wrapped to get normal spacing.
+would widen the gutter) and its content is wrapped to get normal spacing; it
+never scrolls (its card fills it and scrolls its own body).
 
 Compare (`CompareState m_compare`): A is always the selection, B any other
 kernel of any workload (two-way only). Both are picked in the kernel rail:
@@ -1658,8 +1676,8 @@ markers and, across workloads, a choice of whose peaks to draw; when one of
 the two has no roofline data the other is still plotted, with a note);
 `SetMode` switches at runtime and keeps the plot's options. The ImPlot plot's
 id is seeded from the widget (`m_plot_id`, `PushOverrideID`), not the window
-drawing it, so zoom and pan survive moving the pane to another box or
-maximizing it. Internal models:
+drawing it, so zoom and pan survive moving the pane to another box.
+Internal models:
 - `ItemModel` - one ceiling or intensity entry; carries `Type`,
   `SubType` union, `Info` union, `ParentInfo` union, label, weight.
 - `PresetModel` - FP4/FP6/FP8/FP16/FP32/FP64 presets that toggle
@@ -1772,19 +1790,30 @@ selection's ids at the start of a cycle), and `HasMetric` spots a duplicate
 by name, so a metric sent from another workload is not added twice. With
 several workloads the hidden id column shows each row's workload (sorted client side, no filter), frozen with
 the name; clicking a row calls `ComputeSelection::Select(workload, kernel)`.
-The rail's List does not follow the table's sort or filters.
+Its rows are also the model of the rail's List (see Kernel Details): the name
+filter (`m_name_filter`, plain text matched anywhere in the name, ignoring case)
+is applied client side to both, without a query; the table draws
+`m_visible_rows` (rebuilt when `m_rows_version` changes, on new rows or a new
+name filter). The Name column's filter cell edits it; the other columns' cells
+take a comparison (`> 100`), applied on Enter or Apply Filters. Columns are
+`Resizable`; a value column is as wide as its header or ten digits.
 The current sort column carries `DefaultSort` every frame and the table stays
 `Sortable` during fetches, so ImGui rebuilding its sort specs (columns added or
-removed) keeps the chosen sort; after a query or re-sort the selected row is
-scrolled back into view. `SetMarkedKernel` tints the compare target's row.
+removed) keeps the chosen sort. A sort set from outside (`SetSort`, the List's
+sort menu) bumps `m_table_generation`, part of the table's ImGui id, so the
+table is created afresh with that default sort. After a query or re-sort the
+selected row is scrolled back into view. In fill mode only the table scrolls
+(its card and container have no scrollbar). `SetMarkedKernel` tints the compare target's row.
 Public:
 - `FetchData(workload_id)` (the selection's workload; fetches only when
   empty), `HandleNewData(success)`, `ClearData()`.
-- `SetQuery(query_string)` and
-  `SetExternalQuery(metric_id, value_name)` for the "Add Metric" flow
-  (driven by `QueryBuilder`).
+- `SetExternalQuery(metric_id, value_name)` adds a metric column (the metric
+  tables' "Add as kernel table column"); a header's X removes it.
+- `Get/SetNameFilter`, `MatchesNameFilter`, `HasRows`, `GetRowKernels`,
+  `GetRowsVersion`, `GetSortColumns`, `GetSortColumn`, `IsSortAscending`,
+  `SetSort` - what the List reads and sets.
 - Per-column filters (`ColumnFilter`) with `ApplyFilters` /
-  `ClearAllFilters`. Filters are not validated in the view: the model
+  `ClearAllFilters` (which clears the name filter too). Filters are not validated in the view: the model
   returns every column and no rows for a filter it can't apply, with the
   error on the `TableDataEvent`. `HandleNewData` shows that message once per
   fetch cycle and keeps the previous rows when every workload's fetch failed.
@@ -1797,15 +1826,21 @@ Public:
 The "Metric Tables" pane of `ComputeKernelDetailsView`. Only System
 Speed-of-Light (`DEFAULT_SHOWN_TABLE`) is listed until the user turns more on
 (preset `Reset()` returns to it): the "Tables" combo (`RenderTablePicker`)
-lists every `AvailableMetrics` table grouped by category, with a search
-filter and Show all / Hide all for the filtered set. Shown tables
+lists every `AvailableMetrics` table grouped by category, each category under
+a checkbox that turns all its listed tables on or off (shown mixed when some
+are on, `ImGui::CheckboxFlags`), with a search filter and Show all / Hide all
+for the filtered set. Shown tables
 (`m_enabled_tables`, keyed by `MetricId::GetTableKey`) render in category
 order under closable `CollapsingHeader`s, with expand/collapse-all buttons,
 inside the pane's scrolling `metric_tables_scroll` child. Their `MetricTable`s
-are `SetEmbedded(true)` (no card or title) with `SetMaxHeight` set to the
-child's visible height less a header, so a longer table scrolls its rows under
-its frozen header row (and id/name columns) with its horizontal scrollbar in
-view. `FetchAllMetrics()` still fetches every table so turning one on needs no
+are `SetEmbedded(true)` (no card or title) at full height (`SetMaxHeight(0)`),
+so that child is the only thing that scrolls vertically. Such a table's header
+row is sticky (`MetricTableBase::RenderStickyHeader`): once it scrolls above
+the child's view while rows remain under it, a copy is drawn at the top of the
+view (cells as `RenderHeaderRow` last placed them, so column widths, frozen
+columns and horizontal scroll match), and the last row pushes it out. The copy
+is appended to the table's own draw list after `EndTable`, so it covers the
+rows but not popups, and creates no scroll region; rows under it take no hover. `FetchAllMetrics()` still fetches every table so turning one on needs no
 round trip; `m_metrics_loading` separates "Loading..." from "No data". Pinning
 is delegated to `PinnedMetricTable`, shown as a "Pinned Metrics" header while
 anything is pinned, fixed between the toolbar and the scrolling list and at
@@ -3877,7 +3912,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Themed tooltip                                | `BeginTooltipStyled / EndTooltipStyled` or `SetTooltipStyled(fmt, ...)`                        |
 | Inline-editable label                         | `EditableTextField`                                                                            |
 | Drive a virtualized table                     | Subclass `InfiniteScrollTable`                                                                 |
-| Pick a metric (Compute)                       | `QueryBuilder` + `KernelMetricTable::SetExternalQuery`                                         |
+| Pick a metric (Compute)                       | `QueryBuilder`; kernel table columns: `KernelMetricTable::SetExternalQuery`                    |
 | Display SOL / pinned compute metrics          | `MetricTable` / `PinnedMetricTable` / `MetricTableWidget`                                      |
 | Fetch data for ISA View                       | `PcSamplingRequestParams` + `DataProvider::FetchPcSampling`; extend `PcSamplingData` for new rendered fields |
 | Add a bookmark or save view state             | The `Project` + `ProjectSetting` system, JSON keys in `rocprofvis_project.h`                   |

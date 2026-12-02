@@ -455,50 +455,92 @@ ComputeTableView::RenderTablePicker(const std::vector<ListedTable>& listed)
         ImGui::SameLine();
         const bool hide_listed = ImGui::SmallButton("Hide all");
 
-        bool               any_listed    = false;
-        const std::string* last_category = nullptr;
+        std::vector<const ListedTable*> matches;
         for(const ListedTable& table : listed)
         {
-            const std::string label = TableLabel(table.category_id, table.Named());
-            if(!contains_ignore_case(*table.category_name, m_picker_filter) &&
-               !contains_ignore_case(label, m_picker_filter))
+            if(contains_ignore_case(*table.category_name, m_picker_filter) ||
+               contains_ignore_case(TableLabel(table.category_id, table.Named()),
+                                    m_picker_filter))
             {
-                continue;
+                matches.push_back(&table);
             }
-            const uint64_t key = table.Key();
+        }
+        for(const ListedTable* table : matches)
+        {
             if(show_listed)
             {
-                m_enabled_tables.insert(key);
+                m_enabled_tables.insert(table->Key());
             }
             else if(hide_listed)
             {
-                m_enabled_tables.erase(key);
-            }
-            if(last_category != table.category_name)
-            {
-                ImGui::SeparatorText(table.category_name->c_str());
-                last_category = table.category_name;
-            }
-            any_listed = true;
-            bool on    = m_enabled_tables.count(key) > 0;
-            if(ImGui::Checkbox(label.c_str(), &on))
-            {
-                if(on)
-                {
-                    m_enabled_tables.insert(key);
-                }
-                else
-                {
-                    m_enabled_tables.erase(key);
-                }
-            }
-            if(m_compare_active && (!table.a || !table.b))
-            {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", table.a ? "A only" : "B only");
+                m_enabled_tables.erase(table->Key());
             }
         }
-        if(!any_listed)
+
+        // Each category's tables under a checkbox that turns them all on or off,
+        // shown mixed when only some are on.
+        constexpr int ALL_ON = 3;
+        constexpr int SOME_ON = 1;
+        for(size_t first = 0; first < matches.size();)
+        {
+            const std::string* category = matches[first]->category_name;
+            size_t             end      = first;
+            size_t             on_count = 0;
+            for(; end < matches.size() && matches[end]->category_name == category; ++end)
+            {
+                on_count += m_enabled_tables.count(matches[end]->Key());
+            }
+            int state = on_count == 0 ? 0 : (on_count == end - first ? ALL_ON : SOME_ON);
+            const std::string category_label =
+                std::to_string(matches[first]->category_id) + "  " + *category;
+            if(first > 0)
+            {
+                ImGui::Spacing();
+            }
+            ImGui::PushID(static_cast<int>(first));
+            if(ImGui::CheckboxFlags(category_label.c_str(), &state, ALL_ON))
+            {
+                for(size_t i = first; i < end; ++i)
+                {
+                    if(state == ALL_ON)
+                    {
+                        m_enabled_tables.insert(matches[i]->Key());
+                    }
+                    else
+                    {
+                        m_enabled_tables.erase(matches[i]->Key());
+                    }
+                }
+            }
+            ImGui::PopID();
+
+            ImGui::Indent();
+            for(size_t i = first; i < end; ++i)
+            {
+                const ListedTable& table = *matches[i];
+                const uint64_t     key   = table.Key();
+                bool               on    = m_enabled_tables.count(key) > 0;
+                if(ImGui::Checkbox(TableLabel(table.category_id, table.Named()).c_str(), &on))
+                {
+                    if(on)
+                    {
+                        m_enabled_tables.insert(key);
+                    }
+                    else
+                    {
+                        m_enabled_tables.erase(key);
+                    }
+                }
+                if(m_compare_active && (!table.a || !table.b))
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", table.a ? "A only" : "B only");
+                }
+            }
+            ImGui::Unindent();
+            first = end;
+        }
+        if(matches.empty())
         {
             ImGui::TextDisabled("No tables match \"%s\".", m_picker_filter.c_str());
         }
@@ -612,10 +654,8 @@ ComputeTableView::RenderPinnedMetrics()
 void
 ComputeTableView::RenderTables(const std::vector<ListedTable>& listed)
 {
-    // Each table fits the list's view with its collapsing header, so its column
-    // headers and horizontal scrollbar can be seen together.
-    const float max_table_h = std::max(
-        ImGui::GetWindowHeight() - ImGui::GetFrameHeightWithSpacing(), MinTableHeight());
+    // Tables are drawn at full height so the list is the only thing that scrolls
+    // vertically.
     bool any_shown = !m_pinned_metrics.empty();
     for(const ListedTable& table : listed)
     {
@@ -640,7 +680,7 @@ ComputeTableView::RenderTables(const std::vector<ListedTable>& listed)
             std::unordered_map<uint64_t, MetricTable>::iterator it = m_table_widgets.find(key);
             if(it != m_table_widgets.end())
             {
-                it->second.SetMaxHeight(max_table_h);
+                it->second.SetMaxHeight(0.0f);
                 it->second.Render();
             }
             else
@@ -943,7 +983,7 @@ ComputeMetricTablesPane::IsAvailable() const
 }
 
 void
-ComputeMetricTablesPane::RenderBody(bool)
+ComputeMetricTablesPane::RenderBody()
 {
     m_table_view->Render();
 }
@@ -1020,7 +1060,7 @@ ComputePinnedMetricsPane::IsAvailable() const
 }
 
 void
-ComputePinnedMetricsPane::RenderBody(bool)
+ComputePinnedMetricsPane::RenderBody()
 {
     m_table_view->RenderPinnedMetricsPane();
 }

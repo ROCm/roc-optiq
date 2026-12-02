@@ -14,13 +14,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
+#include <cstring>
+#include <iterator>
 #include <unordered_map>
 
 namespace RocProfVis
 {
 namespace View
 {
+
+// The sticky header's borders sit this far inside its cells, on the pixel the
+// table's own borders take.
+constexpr float STICKY_BORDER_INSET = 1.0f;
 
 // Row keys of metrics only B has carry this bit so they cannot collide with A's.
 constexpr uint32_t COMPARE_B_ONLY_ENTRY_BIT = 1u << 31;
@@ -482,6 +489,13 @@ MetricTableBase::Render()
         table_h = GetTableHeight();
     }
     const ImVec2 table_size = { 0, table_h };
+    // Scrolled by its container, its header row sticks to the container's top
+    // (the current window's view).
+    const bool  sticky_header = m_embedded && (table_flags & ImGuiTableFlags_ScrollY) == 0;
+    const float view_top      = ImGui::GetWindowDrawList()->GetClipRectMin().y;
+    const bool  sticky_hovered =
+        m_sticky_shown && ImGui::IsMouseHoveringRect(m_sticky_min, m_sticky_max, false);
+    const bool  can_be_pinned = CanBePinned();
     // Each column layout is a table of its own: when one table id changes its
     // columns, ImGui carries the columns it can match by name (e.g. Unit) over
     // at their old positions, which puts them out of order.
@@ -494,7 +508,7 @@ MetricTableBase::Render()
         {
             if(column.first == 0)
             {
-                if(CanBePinned())
+                if(can_be_pinned)
                 {
                     const float font_size = ImGui::GetFontSize();
                     ImGui::TableSetupColumn(column.second.c_str(),
@@ -508,58 +522,183 @@ MetricTableBase::Render()
             }
         }
 
-        ImGui::TableHeadersRow();
+        const float header_top =
+            RenderHeaderRow(num_columns, sticky_header ? view_top : -FLT_MAX);
+        float first_row_top = header_top;
 
-        uint32_t row_idx = 0;
-        for(auto& row : m_rows)
+        // Only the rows in view are submitted: a full-height table can be long,
+        // and every shown table renders each frame.
+        ImGuiListClipper  clipper;
+        RowMap::iterator  row_it    = m_rows.begin();
+        int               row_index = 0;
+        clipper.Begin(static_cast<int>(m_rows.size()));
+        while(clipper.Step())
         {
-            ImGui::PushID(row_idx++);
-            ImGui::TableNextRow();
-            const ImVec2 row_min(ImGui::GetWindowPos().x,
-                                 ImGui::GetCursorScreenPos().y);
-            const ImVec2 row_max(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
-                                 row_min.y + row_hover_height);
-            if(ImGui::IsWindowHovered() &&
-               ImGui::IsMouseHoveringRect(row_min, row_max, false))
+            std::advance(row_it, clipper.DisplayStart - row_index);
+            for(row_index = clipper.DisplayStart; row_index < clipper.DisplayEnd;
+                ++row_index, ++row_it)
             {
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                                       settings.GetColor(Colors::kHighlightChart));
-            }
-
-            // A metric only one side of a comparison has reads as secondary.
-            if(row.second.unmatched)
-            {
-                ImGui::PushStyleColor(ImGuiCol_Text,
-                                      ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            }
-            for(uint32_t column_index = 0; column_index < m_last_column_index;
-                column_index++)
-            {
-                if(column_index == 0 && !CanBePinned())
+                std::pair<const MetricId, Row>& row = *row_it;
+                ImGui::PushID(row_index);
+                ImGui::TableNextRow();
+                const ImVec2 row_min(ImGui::GetWindowPos().x, ImGui::GetCursorScreenPos().y);
+                const ImVec2 row_max(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                                     row_min.y + row_hover_height);
+                if(row_index == 0)
                 {
-                    continue;
+                    first_row_top = row_min.y;
                 }
-                auto menu_func = [&](const char* value_to_copy) {
-                    ImU32 mainColor = settings.GetColor(Colors::kTextMain);
-                    ImGui::PushStyleColor(ImGuiCol_Text, mainColor);
-                    this->ContextMenu(value_to_copy, column_index, row);
-                    ImGui::PopStyleColor();
-                };
-                RenderRowValues(column_index, row, menu_func);
-            }
+                if(ImGui::IsWindowHovered() && !sticky_hovered &&
+                   ImGui::IsMouseHoveringRect(row_min, row_max, false))
+                {
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
+                                           settings.GetColor(Colors::kHighlightChart));
+                }
 
-            RenderUnitValue(row);
-            if(row.second.unmatched)
-            {
-                ImGui::PopStyleColor();
+                // A metric only one side of a comparison has reads as secondary.
+                if(row.second.unmatched)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Text,
+                                          ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                }
+                for(uint32_t column_index = 0; column_index < m_last_column_index;
+                    column_index++)
+                {
+                    if(column_index == 0 && !can_be_pinned)
+                    {
+                        continue;
+                    }
+                    auto menu_func = [&](const char* value_to_copy) {
+                        ImU32 mainColor = settings.GetColor(Colors::kTextMain);
+                        ImGui::PushStyleColor(ImGuiCol_Text, mainColor);
+                        this->ContextMenu(value_to_copy, column_index, row);
+                        ImGui::PopStyleColor();
+                    };
+                    RenderRowValues(column_index, row, menu_func);
+                }
+
+                RenderUnitValue(row);
+                if(row.second.unmatched)
+                {
+                    ImGui::PopStyleColor();
+                }
+                ImGui::PopID();
             }
-            ImGui::PopID();
         }
+        // Rows are all one height (the clipper relies on it), so the last row's
+        // bottom follows even when it was not submitted.
+        const float rows_bottom =
+            first_row_top + clipper.ItemsHeight * static_cast<float>(m_rows.size());
+        // The table's own draw list (its child window's, with ScrollX), which
+        // EndTable has finished filling once it returns.
+        ImDrawList* table_draw_list = ImGui::GetWindowDrawList();
         ImGui::EndTable();
+        m_sticky_shown = false;
+        if(sticky_header)
+        {
+            RenderStickyHeader(table_draw_list, header_top, first_row_top - header_top,
+                               rows_bottom);
+        }
     }
     ImGui::PopID();
 
     pop_panel();
+}
+
+float
+MetricTableBase::RenderHeaderRow(int column_count, float sticky_view_top)
+{
+    // As ImGui::TableHeadersRow, noting where each cell is when the sticky header
+    // will need them.
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    const float row_top = ImGui::GetCursorScreenPos().y;
+    const float pad_x   = ImGui::GetStyle().CellPadding.x;
+    const bool  record  = row_top < sticky_view_top;
+    m_header_cells.clear();
+    for(int column = 0; column < column_count; ++column)
+    {
+        if(!ImGui::TableSetColumnIndex(column))
+        {
+            continue;
+        }
+        const char* name = ImGui::TableGetColumnName(column);
+        if(record)
+        {
+            // In a cell the clip rect is the column's, which keeps scrolled
+            // columns off the frozen ones.
+            const ImVec2 pos       = ImGui::GetCursorScreenPos();
+            ImDrawList*  draw_list = ImGui::GetWindowDrawList();
+            const char*  hidden    = std::strstr(name, "##");
+            m_header_cells.push_back({ name, hidden ? hidden : name + std::strlen(name),
+                                       pos.x - pad_x,
+                                       pos.x + ImGui::GetContentRegionAvail().x + pad_x,
+                                       pos.x, pos.y - row_top, draw_list->GetClipRectMin(),
+                                       draw_list->GetClipRectMax() });
+        }
+        ImGui::PushID(column);
+        ImGui::TableHeader(name);
+        ImGui::PopID();
+    }
+    return row_top;
+}
+
+void
+MetricTableBase::RenderStickyHeader(ImDrawList* draw_list, float header_top, float header_h,
+                                    float rows_bottom)
+{
+    // Back in the container after EndTable: its clip rect is what it shows.
+    ImDrawList*  host     = ImGui::GetWindowDrawList();
+    const ImVec2 view_min = host->GetClipRectMin();
+    const ImVec2 view_max = host->GetClipRectMax();
+    if(m_header_cells.empty() || header_top >= view_min.y || rows_bottom <= view_min.y)
+    {
+        return;
+    }
+    const float top    = std::min(view_min.y, rows_bottom - header_h);
+    const float bottom = top + header_h;
+
+    SettingsManager&  settings = SettingsManager::GetInstance();
+    const ImGuiStyle& style    = ImGui::GetStyle();
+    const ImU32       panel    = settings.GetColor(Colors::kBgPanel);
+    const ImU32       bg       = ImGui::GetColorU32(ImGuiCol_TableHeaderBg);
+    const ImU32       border   = ImGui::GetColorU32(ImGuiCol_TableBorderStrong);
+    const ImU32       text     = ImGui::GetColorU32(ImGuiCol_Text);
+    float             min_x    = view_max.x;
+    float             max_x    = view_min.x;
+    for(const HeaderCell& cell : m_header_cells)
+    {
+        const ImVec2 clip_min(std::max(cell.clip_min.x, view_min.x), std::max(top, view_min.y));
+        const ImVec2 clip_max(std::min(cell.clip_max.x, view_max.x),
+                              std::min(bottom, view_max.y));
+        if(clip_min.x >= clip_max.x || clip_min.y >= clip_max.y)
+        {
+            continue;
+        }
+        min_x = std::min(min_x, clip_min.x);
+        max_x = std::max(max_x, clip_max.x);
+        draw_list->PushClipRect(clip_min, clip_max, false);
+        // The header colour may be translucent; the rows must not show through.
+        draw_list->AddRectFilled(ImVec2(cell.min_x, top), ImVec2(cell.max_x, bottom), panel);
+        draw_list->AddRectFilled(ImVec2(cell.min_x, top), ImVec2(cell.max_x, bottom), bg);
+        const std::string label =
+            ElideWithEllipsis(std::string(cell.label, cell.label_end),
+                              cell.max_x - style.CellPadding.x - cell.text_x);
+        draw_list->AddText(ImVec2(cell.text_x, top + cell.text_offset_y), text, label.c_str());
+        const float border_x = cell.max_x - STICKY_BORDER_INSET;
+        draw_list->AddLine(ImVec2(border_x, top), ImVec2(border_x, bottom), border);
+        draw_list->PopClipRect();
+    }
+    if(min_x >= max_x)
+    {
+        return;
+    }
+    draw_list->PushClipRect(ImVec2(min_x, view_min.y), ImVec2(max_x, view_max.y), false);
+    const float border_y = bottom - STICKY_BORDER_INSET;
+    draw_list->AddLine(ImVec2(min_x, border_y), ImVec2(max_x, border_y), border);
+    draw_list->PopClipRect();
+    m_sticky_shown = true;
+    m_sticky_min   = ImVec2(min_x, std::max(top, view_min.y));
+    m_sticky_max   = ImVec2(max_x, bottom);
 }
 
 void
@@ -618,7 +757,7 @@ MetricTableBase::ContextMenu(const char* value_to_copy, uint32_t column_index,
         }
         const std::string* value_name = ColumnValueName(column_index);
         if(value_name && !m_event_source_id.empty() &&
-           IconMenuItem(ICON_ARROW_FORWARD, "Send metric to kernel details"))
+           IconMenuItem(ICON_ARROW_FORWARD, "Add as kernel table column"))
         {
             AddMetricToKernelDetails(row.first, *value_name);
         }
@@ -799,7 +938,7 @@ MetricTable::ContextMenu(const char* value_to_copy, uint32_t column_index,
         if(value_name && !IsBOnlyRowKey(row.first))
         {
             if(!m_event_source_id.empty() &&
-               IconMenuItem(ICON_ARROW_FORWARD, "Send metric to kernel details"))
+               IconMenuItem(ICON_ARROW_FORWARD, "Add as kernel table column"))
             {
                 AddMetricToKernelDetails(row.first, *value_name);
             }
@@ -1056,7 +1195,7 @@ PinnedMetricTable::ContextMenu(const char* value_to_copy, uint32_t column_index,
         if(value_name && HasMetricInCurrentWorkload(row.first))
         {
             if(!m_event_source_id.empty() &&
-               IconMenuItem(ICON_ARROW_FORWARD, "Send metric to kernel details"))
+               IconMenuItem(ICON_ARROW_FORWARD, "Add as kernel table column"))
             {
                 AddMetricToKernelDetails(row.first, *value_name);
             }

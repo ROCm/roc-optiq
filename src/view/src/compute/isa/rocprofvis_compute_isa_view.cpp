@@ -789,7 +789,7 @@ ComputeIsaPane::IsAvailable() const
 }
 
 void
-ComputeIsaPane::RenderBody(bool)
+ComputeIsaPane::RenderBody()
 {
     if(m_isa_view)
     {

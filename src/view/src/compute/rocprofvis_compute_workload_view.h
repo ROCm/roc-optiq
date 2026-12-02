@@ -65,7 +65,7 @@ public:
                         std::shared_ptr<ComputeSelection> compute_selection);
 
     const char* Title() const override;
-    void        RenderBody(bool maximized) override;
+    void        RenderBody() override;
     void        Update() override;
     void        ApplyCompare(bool target_changed) override;
 

@@ -6,6 +6,7 @@
 #include "rocprofvis_core_assert.h"
 #include "rocprofvis_data_provider.h"
 #include "rocprofvis_settings_manager.h"
+#include "rocprofvis_utils.h"
 #include "icons/rocprovfis_icon_defines.h"
 #include "widgets/rocprofvis_compute_widget.h"
 #include "widgets/rocprofvis_gui_helpers.h"
@@ -31,19 +32,20 @@ constexpr int PERMANENT_COLUMN_COUNT = 4;
 constexpr int ID_COLUMN_INDEX         = 0;
 constexpr int NAME_COLUMN_INDEX       = 1;
 constexpr int DURATION_COLUMN_INDEX   = 2;
-constexpr int INVOCATION_COLUMN_INDEX = 3;
 
-// Minimum character limits for calculating column widths
-constexpr std::string_view FILTER_TEXT_HINT_STR = "LIKE %text%";
-constexpr std::string_view FILTER_TEXT_HINT_NUMERICAL = ">, <, =, >=, <=, !=";
-constexpr float            COL_FILTER_CHAR_LIMIT      = static_cast<float>(
-    std::max(FILTER_TEXT_HINT_STR.length(), FILTER_TEXT_HINT_NUMERICAL.length()));
+constexpr const char* NAME_FILTER_HINT    = "Filter kernels";
+constexpr const char* NUMBER_FILTER_HINT  = "e.g. > 100";
+constexpr const char* NUMBER_FILTER_HELP =
+    "Keep rows whose value passes a comparison: >, <, =, >=, <= or !=,\n"
+    "then a number. Press Enter or Apply Filters to apply.";
 
-constexpr float COL_NAME_CHAR_LIMIT       = 40.0f;
-constexpr float COL_NAME_MIN_CHARS        = 12.0f;
-constexpr float FROZEN_NAME_MAX_SHARE     = 0.5f;
-constexpr float COL_DEFAULT_CHAR_LIMIT    = 30.0f;
-constexpr float COL_INVOCATION_CHAR_LIMIT = COL_FILTER_CHAR_LIMIT;
+// Column widths, in characters of the UI font.
+constexpr float COL_NAME_CHAR_LIMIT   = 40.0f;
+constexpr float COL_NAME_MIN_CHARS    = 12.0f;
+constexpr float FROZEN_NAME_MAX_SHARE = 0.5f;
+// Digits a value column fits, and room for a header's sort arrow.
+constexpr float COL_VALUE_DIGITS      = 10.0f;
+constexpr float COL_SORT_ARROW_CHARS  = 2.0f;
 
 // Rows a fixed-height (not fill-parent) table is sized for.
 constexpr int TABLE_MIN_FIXED_ROWS = 5;
@@ -141,6 +143,84 @@ KernelMetricTable::GetActiveFilterCount() const
     return count;
 }
 
+void
+KernelMetricTable::SetNameFilter(const std::string& filter)
+{
+    if(filter != m_name_filter)
+    {
+        m_name_filter = filter;
+        ++m_rows_version;
+    }
+}
+
+bool
+KernelMetricTable::MatchesNameFilter(const std::string& kernel_name) const
+{
+    return m_name_filter.empty() || contains_ignore_case(kernel_name, m_name_filter);
+}
+
+bool
+KernelMetricTable::RenderNameFilterInput(const char* id)
+{
+    if(!InputTextStringWithHint(id, NAME_FILTER_HINT, m_name_filter))
+    {
+        return false;
+    }
+    ++m_rows_version;
+    return true;
+}
+
+void
+KernelMetricTable::GetRowKernels(std::vector<std::pair<uint32_t, uint32_t>>& kernels) const
+{
+    kernels.clear();
+    kernels.reserve(m_rows.size());
+    for(size_t row = 0; row < m_rows.size(); ++row)
+    {
+        const uint32_t kernel_id = m_rows[row].empty()
+                                       ? ComputeSelection::INVALID_SELECTION_ID
+                                       : ParseKernelId(m_rows[row][ID_COLUMN_INDEX]);
+        kernels.emplace_back(m_row_workloads[row], kernel_id);
+    }
+}
+
+void
+KernelMetricTable::GetSortColumns(std::vector<std::pair<int, std::string>>& columns) const
+{
+    // The id column is hidden (or shows the workload, which the list groups by).
+    columns.clear();
+    for(int col = NAME_COLUMN_INDEX; col < PERMANENT_COLUMN_COUNT; ++col)
+    {
+        columns.emplace_back(col, m_permanent_column_names[static_cast<size_t>(col)]);
+    }
+    for(size_t i = 0; i < m_metrics_column_names.size(); ++i)
+    {
+        columns.emplace_back(PERMANENT_COLUMN_COUNT + static_cast<int>(i),
+                             m_metrics_column_names[i]);
+    }
+}
+
+bool
+KernelMetricTable::IsSortAscending() const
+{
+    return m_sort_order == kRPVControllerSortOrderAscending;
+}
+
+void
+KernelMetricTable::SetSort(int column, bool ascending)
+{
+    const int order =
+        ascending ? kRPVControllerSortOrderAscending : kRPVControllerSortOrderDescending;
+    if(column == m_sort_column_index && order == m_sort_order)
+    {
+        return;
+    }
+    m_sort_column_index = column;
+    m_sort_order        = order;
+    m_fetch_requested   = true;
+    ++m_table_generation;
+}
+
 KernelMetricTable::KernelMetricTable(DataProvider&                     data_provider,
                                      std::shared_ptr<ComputeSelection> compute_selection)
 : RocWidget()
@@ -183,7 +263,6 @@ KernelMetricTable::FetchData(uint32_t workload_id)
         spdlog::warn("Invalid workload ID, cannot fetch kernel metric data");
         return;
     }
-    m_query_builder.SetWorkload(m_data_provider.ComputeModel().GetWorkload(workload_id));
     if(m_rows.empty() && !m_cycle_active)
     {
         m_fetch_requested = true;
@@ -483,6 +562,7 @@ KernelMetricTable::FinishFetchCycle()
         m_rows.push_back(std::move(m_pending_rows[index]));
         m_row_workloads.push_back(m_pending_row_workloads[index]);
     }
+    ++m_rows_version;
     m_pending_rows.clear();
     m_pending_row_workloads.clear();
     if(!m_pending_header.empty())
@@ -594,11 +674,18 @@ KernelMetricTable::Render()
     ImGuiChildFlags card_flags =
         m_chromeless ? ImGuiChildFlags_None
                      : ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding;
-    if(!m_fill_parent)
+    // Filling its parent, the table scrolls itself; the card must not as well.
+    ImGuiWindowFlags card_window_flags = ImGuiWindowFlags_None;
+    if(m_fill_parent)
+    {
+        card_window_flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    }
+    else
     {
         card_flags |= ImGuiChildFlags_AutoResizeY;
     }
-    ImGui::BeginChild("kernel_metric_table_card", ImVec2(0, 0), card_flags);
+    ImGui::BeginChild("kernel_metric_table_card", ImVec2(0, 0), card_flags,
+                      card_window_flags);
 
     if(!m_chromeless)
     {
@@ -614,8 +701,6 @@ KernelMetricTable::Render()
     ImGui::EndChild();  // kernel_metric_table_card
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
-
-    m_query_builder.Render();
 }
 
 void
@@ -660,21 +745,8 @@ KernelMetricTable::RenderToolbar()
         VerticalSeparator();
     }
 
-    m_query_builder.SetWorkload(
-        m_data_provider.ComputeModel().GetWorkload(m_workload_id));
-
     ImGui::BeginDisabled(!m_show_kernel_table ||
                          m_workload_id == ComputeSelection::INVALID_SELECTION_ID);
-    if(ImGui::Button("Add Metric"))
-    {
-        m_query_builder.Show([this](const std::string& query) {
-            this->SetQuery(query);
-        });
-    }
-
-    ImGui::SameLine(0.0f, style.ItemSpacing.x);
-
-    // Filter control buttons
     if(ImGui::Button("Apply Filters"))
     {
         ApplyFilters();
@@ -745,10 +817,16 @@ KernelMetricTable::RenderTable()
         line_height + filter_row_height + (rows_to_render * line_height);
 
     int remove_index = -1;
-    // Fixed height from the row count, or the rest of the pane in fill mode.
+    RefreshVisibleRows();
+    // Fixed height from the row count, or the rest of the pane in fill mode, where
+    // only the table scrolls.
+    const ImGuiWindowFlags cont_flags =
+        ImGuiWindowFlags_NoMove |
+        (m_fill_parent ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+                       : ImGuiWindowFlags_None);
     if(ImGui::BeginChild("kernel_metric_table_cont",
                          ImVec2(0, m_fill_parent ? 0.0f : total_table_height),
-                         ImGuiChildFlags_None, ImGuiWindowFlags_NoMove))
+                         ImGuiChildFlags_None, cont_flags))
     {
         if(!m_header.empty() && m_workload_id != ComputeSelection::INVALID_SELECTION_ID)
         {
@@ -757,12 +835,13 @@ KernelMetricTable::RenderTable()
             ImGuiTableFlags table_flags =
                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings |
+                ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings |
                 ImGuiTableFlags_Sortable;
 
             const int    column_count = static_cast<int>(m_header.size());
             const ImVec2 outer_size   = ImGui::GetContentRegionAvail();
 
+            ImGui::PushID(m_table_generation);
             if(ImGui::BeginTable("kernel_selection_table", column_count, table_flags,
                                  outer_size))
             {
@@ -772,14 +851,13 @@ KernelMetricTable::RenderTable()
                 remove_index = RenderHeaderRow(column_count);
                 RenderFilterRow(column_count);
 
-                if(m_rows.empty())
+                if(m_visible_rows.empty())
                 {
                     // The ID column is hidden, so the note goes under Name.
+                    const bool filtered = GetActiveFilterCount() > 0 || !m_name_filter.empty();
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(NAME_COLUMN_INDEX);
-                    ImGui::TextDisabled(GetActiveFilterCount() > 0
-                                            ? "No kernels match the applied filters"
-                                            : "None");
+                    ImGui::TextDisabled(filtered ? "No kernels match the filters" : "None");
                 }
 
                 UpdateSortFromTable();
@@ -798,6 +876,7 @@ KernelMetricTable::RenderTable()
                 ImGui::PopStyleColor(3);
                 ImGui::EndTable();
             }
+            ImGui::PopID();
         }
         else
         {
@@ -833,20 +912,45 @@ KernelMetricTable::RenderTable()
 }
 
 void
+KernelMetricTable::RefreshVisibleRows()
+{
+    if(m_visible_rows_version == m_rows_version)
+    {
+        return;
+    }
+    m_visible_rows_version = m_rows_version;
+    m_visible_rows.clear();
+    m_visible_rows.reserve(m_rows.size());
+    for(size_t row = 0; row < m_rows.size(); ++row)
+    {
+        const std::vector<std::string>& cells = m_rows[row];
+        if(cells.size() > NAME_COLUMN_INDEX && MatchesNameFilter(cells[NAME_COLUMN_INDEX]))
+        {
+            m_visible_rows.push_back(static_cast<int>(row));
+        }
+    }
+}
+
+void
 KernelMetricTable::SetupTableColumns(int column_count, float outer_width)
 {
     const ImGuiStyle& style           = SettingsManager::GetInstance().GetDefaultStyle();
     const float       cell_padding    = style.CellPadding.x * 2.0f;
     const float       char_width      = ImGui::CalcTextSize("M").x;
+    const float       digit_width     = ImGui::CalcTextSize("0").x;
     const bool        workload_column = ShowsWorkloadColumn();
 
-    // Calculate minimum column widths based on character counts. The frozen name
-    // leaves at least half the table for the columns that scroll past it.
-    float name_min_width = std::min(char_width * COL_NAME_CHAR_LIMIT,
-                                    std::max(outer_width * FROZEN_NAME_MAX_SHARE,
-                                             char_width * COL_NAME_MIN_CHARS));
-    float default_min_width    = char_width * COL_DEFAULT_CHAR_LIMIT;
-    float invocation_min_width = char_width * COL_INVOCATION_CHAR_LIMIT;
+    // The frozen name leaves at least half the table for the columns that scroll
+    // past it. Value columns fit their header (with its sort arrow) or a number,
+    // whichever is wider; every column can be resized.
+    const float name_min_width = std::min(char_width * COL_NAME_CHAR_LIMIT,
+                                          std::max(outer_width * FROZEN_NAME_MAX_SHARE,
+                                                   char_width * COL_NAME_MIN_CHARS));
+    auto value_width = [&](const char* header) {
+        return std::max(ImGui::CalcTextSize(header).x + char_width * COL_SORT_ARROW_CHARS,
+                        digit_width * COL_VALUE_DIGITS) +
+               cell_padding;
+    };
 
     for(int col = 0; col < column_count; col++)
     {
@@ -874,8 +978,7 @@ KernelMetricTable::SetupTableColumns(int column_count, float outer_width)
                              ImGuiTableColumnFlags_Disabled;
             }
 
-            // Set minimum width based on column type
-            float min_width = default_min_width;
+            float min_width = value_width(m_permanent_column_names[col].c_str());
             if(shows_workload)
             {
                 // Frozen with the name, so only as wide as its longest workload
@@ -896,10 +999,6 @@ KernelMetricTable::SetupTableColumns(int column_count, float outer_width)
             {
                 min_width = name_min_width;
             }
-            else if(col == INVOCATION_COLUMN_INDEX)
-            {
-                min_width = invocation_min_width;
-            }
 
             ImGui::TableSetupColumn(shows_workload ? "Workload"
                                                    : m_permanent_column_names[col].c_str(),
@@ -913,20 +1012,15 @@ KernelMetricTable::SetupTableColumns(int column_count, float outer_width)
             // m_metrics_column_names may not be synced for a few frames
             if(index < static_cast<int>(m_metrics_column_names.size()))
             {
-                // Calculate width based on name + padding for close button
-                float column_size = static_cast<float>(
-                    ImGui::CalcTextSize(m_metrics_column_names[index].c_str()).x +
-                    cell_padding + char_width * 2.0);
-
-                column_size = std::max(column_size, default_min_width);
-
-                ImGui::TableSetupColumn(m_metrics_column_names[index].c_str(), col_flags,
-                                        column_size);
+                // The header also holds the remove button.
+                const char* name = m_metrics_column_names[index].c_str();
+                ImGui::TableSetupColumn(name, col_flags,
+                                        value_width(name) + ImGui::GetFrameHeight());
             }
             else
             {
-                ImGui::TableSetupColumn(("Metric " + std::to_string(index + 1)).c_str(),
-                                        col_flags, default_min_width);
+                const std::string name = "Metric " + std::to_string(index + 1);
+                ImGui::TableSetupColumn(name.c_str(), col_flags, value_width(name.c_str()));
             }
         }
     }
@@ -1042,20 +1136,27 @@ KernelMetricTable::RenderRows(bool request_pending, float line_height)
     bool       open_menu       = false;
 
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(m_rows.size()));
+    clipper.Begin(static_cast<int>(m_visible_rows.size()));
     // The selection's row is submitted even when clipped, to scroll to it.
-    const bool scroll_to_selected =
-        m_scroll_to_selected && !m_update_table_selection && m_selected_row >= 0 &&
-        m_selected_row < static_cast<int>(m_rows.size());
+    bool scroll_to_selected = m_scroll_to_selected && !m_update_table_selection &&
+                              m_selected_row >= 0 &&
+                              m_selected_row < static_cast<int>(m_rows.size());
     if(scroll_to_selected)
     {
-        clipper.IncludeItemByIndex(m_selected_row);
+        const std::vector<int>::const_iterator it =
+            std::find(m_visible_rows.begin(), m_visible_rows.end(), m_selected_row);
+        scroll_to_selected = it != m_visible_rows.end();
+        if(scroll_to_selected)
+        {
+            clipper.IncludeItemByIndex(static_cast<int>(it - m_visible_rows.begin()));
+        }
     }
     const std::string marked_kernel_id = std::to_string(m_marked_kernel_id);
     while(clipper.Step())
     {
-        for(int row = clipper.DisplayStart; row < clipper.DisplayEnd; row++)
+        for(int visible = clipper.DisplayStart; visible < clipper.DisplayEnd; visible++)
         {
+            const int row = m_visible_rows[static_cast<size_t>(visible)];
             ImGui::TableNextRow();
             ImGui::PushID(row);  // Push row ID for unique identification
 
@@ -1307,14 +1408,6 @@ KernelMetricTable::RemoveMetricColumn(int remove_index)
 }
 
 void
-KernelMetricTable::SetQuery(const std::string& query)
-{
-    const AvailableMetrics::Entry* entry = m_query_builder.GetSelectedMetricInfo();
-    AppendMetricQuery(query, entry ? *entry : AvailableMetrics::Entry(),
-                      m_query_builder.GetValueName());
-}
-
-void
 KernelMetricTable::SetExternalQuery(MetricId metric_id, const std::string& value_name)
 {
     const WorkloadInfo* workload = m_data_provider.ComputeModel().GetWorkload(m_workload_id);
@@ -1403,11 +1496,6 @@ KernelMetricTable::RenderColumnFilter(int column_index)
         return;
     }
 
-    ColumnFilter& filter = m_pending_column_filters[column_index];
-
-    // Determine hint based on column type (column 1 is Name - text column)
-    const char* hint = (column_index == 1) ? FILTER_TEXT_HINT_STR.data() : FILTER_TEXT_HINT_NUMERICAL.data();
-
     ImGui::PushID(column_index);
 
     ImVec2 cell_min  = ImGui::GetCursorScreenPos();
@@ -1419,10 +1507,26 @@ KernelMetricTable::RenderColumnFilter(int column_index)
 
     ImGui::SetNextItemWidth(cell_width);
 
-    if(ImGui::InputTextWithHint("##filter", hint, filter.filter_text,
-                                sizeof(filter.filter_text)))
+    if(column_index == NAME_COLUMN_INDEX)
     {
-        filter.is_active = (strlen(filter.filter_text) > 0);
+        // Plain text, applied as it is typed and shared with the kernel list.
+        RenderNameFilterInput("##name_filter");
+    }
+    else
+    {
+        ColumnFilter& filter = m_pending_column_filters[column_index];
+        const bool entered = ImGui::InputTextWithHint(
+            "##filter", NUMBER_FILTER_HINT, filter.filter_text, sizeof(filter.filter_text),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        filter.is_active = filter.filter_text[0] != '\0';
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        {
+            SetTooltipStyled("%s", NUMBER_FILTER_HELP);
+        }
+        if(entered)
+        {
+            ApplyFilters();
+        }
     }
 
     ImGui::PopClipRect();
@@ -1442,6 +1546,7 @@ KernelMetricTable::ClearAllFilters()
     size_t total_columns = PERMANENT_COLUMN_COUNT + m_metrics_params.size();
     m_pending_column_filters.assign(total_columns, ColumnFilter());
     m_column_filters.assign(total_columns, ColumnFilter());
+    SetNameFilter(std::string());
     m_fetch_requested = true;
 }
 

@@ -334,7 +334,7 @@ public:
     bool        IsAvailable() const override;
     int32_t     HeaderButtons(HeaderButton* buttons) const override;
     void        OnHeaderButton(int32_t id) override;
-    void        RenderBody(bool maximized) override;
+    void        RenderBody() override;
     void        OnWorkloadSelected(uint32_t workload_id) override;
     void        OnKernelSelected(uint32_t kernel_id) override;
     void        OnMetricsFetched(uint64_t client_id) override;

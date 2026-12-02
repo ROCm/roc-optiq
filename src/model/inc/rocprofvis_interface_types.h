@@ -25,6 +25,7 @@ typedef     rocprofvis_dm_handle_t        rocprofvis_dm_extdata_t;              
 typedef     rocprofvis_dm_handle_t        rocprofvis_dm_table_t;                        // Table object handle
 typedef     rocprofvis_dm_handle_t        rocprofvis_dm_table_row_t;                    // Table row object handle
 typedef     rocprofvis_dm_handle_t        rocprofvis_dm_topology_node;                  // Topology node handle
+typedef     rocprofvis_dm_handle_t        rocprofvis_dm_eventgroups_t;                  // Event groups object handle
 typedef     uint32_t                      rocprofvis_dm_index_t;                        // Any data model array index, assuming array sizes will not exceed 32-bit value
 typedef     uint64_t                      rocprofvis_dm_timestamp_t;                    // Timestamp
 typedef     uint64_t                      rocprofvis_dm_hashed_timestamp;               // Hashed timestamp consisting of start and end timestamps plus user tag.
@@ -33,6 +34,7 @@ typedef     uint64_t                      rocprofvis_dm_property_index_t;       
 typedef     const char*                   rocprofvis_dm_json_blob_t;                    // json blob string
 typedef     uint32_t                      rocprofvis_dm_track_id_t;                     // track id
 typedef     uint64_t                      rocprofvis_dm_table_id_t;                     // table id
+typedef     uint64_t                      rocprofvis_dm_event_groups_id_t;              // event groups object id
 
 
 typedef     const char*                   rocprofvis_db_filename_t;                     // input file name
@@ -226,6 +228,10 @@ typedef enum  rocprofvis_dm_trace_property_t {
     // 1 when the track histograms share the trace time base, so a time range whose
     // buckets are all zero holds no events and its slice read can be skipped
     kRPVDMHistogramAlignedUInt64,
+    // Number of event groups objects
+    kRPVDMNumberOfEventGroupsObjectsUInt64,
+    // Event groups object handle by id returned from rocprofvis_db_read_event_groups_async
+    kRPVDMEventGroupsHandleByID,
 } rocprofvis_dm_trace_property_t;
 
 // Track properties
@@ -380,6 +386,42 @@ typedef enum rocprofvis_dm_extdata_property_t {
     kRPVDMArgumentValueCharPtrIndexed,
 } rocprofvis_dm_extdata_property_t;
 
+// Event groups object properties
+typedef enum rocprofvis_dm_eventgroups_property_t {
+    // Event groups object id
+    kRPVDMEventGroupsIdUInt64,
+    // Number of groups
+    kRPVDMNumberOfEventGroupsUInt64,
+    // Number of groups that matched the request before max_groups was applied
+    kRPVDMNumberOfMatchedEventGroupsUInt64,
+    // Group id by specified group index. Unique only together with the group node
+    kRPVDMEventGroupIdUInt64Indexed,
+    // Node index of the group by specified group index
+    kRPVDMEventGroupNodeUInt64Indexed,
+    // Index of the first member of the group by specified group index
+    kRPVDMEventGroupFirstMemberUInt64Indexed,
+    // Number of members of the group by specified group index
+    kRPVDMEventGroupNumMembersUInt64Indexed,
+    // Number of members of all groups
+    kRPVDMNumberOfEventGroupMembersUInt64,
+    // Member event id (52-bit event id, 8-bit node and 4-bit operation type) by specified member index
+    kRPVDMEventGroupMemberIdUInt64Indexed,
+    // Member track id by specified member index
+    kRPVDMEventGroupMemberTrackIdUInt64Indexed,
+    // Member start timestamp by specified member index
+    kRPVDMEventGroupMemberTimestampUInt64Indexed,
+    // Member end timestamp by specified member index
+    kRPVDMEventGroupMemberEndTimestampUInt64Indexed,
+    // Member level in track by specified member index
+    kRPVDMEventGroupMemberLevelUInt64Indexed,
+    // Index of the member group by specified member index
+    kRPVDMEventGroupMemberGroupIndexUInt64Indexed,
+    // Member flags (rocprofvis_dm_event_group_member_flags_t bits) by specified member index
+    kRPVDMEventGroupMemberFlagsUInt64Indexed,
+    // Member symbol by specified member index
+    kRPVDMEventGroupMemberSymbolCharPtrIndexed,
+} rocprofvis_dm_eventgroups_property_t;
+
 // Table object properties
 typedef enum rocprofvis_dm_table_property_t {
     // Table id
@@ -501,6 +543,57 @@ typedef union {
     } bitfield;
     uint64_t        value;
 } rocprofvis_dm_event_id_t;
+
+// What answers an event groups request. Both return the same groups
+typedef enum rocprofvis_dm_event_group_source_t {
+    // Group index built when the trace is loaded. Reads the database when the index is not available
+    kRPVDMEventGroupSourceIndex = 0,
+    // Database queries at request time
+    kRPVDMEventGroupSourceDatabase = 1,
+} rocprofvis_dm_event_group_source_t;
+
+// Bits of event group member flags
+typedef enum rocprofvis_dm_event_group_member_flags_t {
+    // First member of the group in start order
+    kRPVDMEventGroupMemberSource = 0x1,
+    // Member overlaps the requested time window. Set on every member when the request has no window
+    kRPVDMEventGroupMemberInWindow = 0x2,
+    // Member selected its group: it is one of the requested events, or it matched the window, tracks and operations
+    kRPVDMEventGroupMemberRequested = 0x4,
+} rocprofvis_dm_event_group_member_flags_t;
+
+// Selects the groups returned by rocprofvis_db_read_event_groups_async.
+// Related events share a non-zero stack id. Every returned group holds all its members,
+// including members outside the window, on other tracks or of other operations.
+// With num_events non-zero, the groups of those events are returned. The window only sets
+// kRPVDMEventGroupMemberInWindow and tracks and operations are ignored.
+// Otherwise a group is returned when one of its members overlaps the window (when has_window),
+// is on one of the tracks (when num_tracks) and has one of the operations (when num_operations).
+// Arrays are copied by rocprofvis_db_read_event_groups_async.
+typedef struct rocprofvis_dm_event_group_request_t {
+    // Window start, in trace timestamps
+    rocprofvis_dm_timestamp_t start;
+    // Window end, in trace timestamps
+    rocprofvis_dm_timestamp_t end;
+    // Non-zero when start and end are set
+    uint32_t has_window;
+    // Number of track ids
+    uint32_t num_tracks;
+    // Track ids
+    const rocprofvis_dm_track_id_t* tracks;
+    // Number of operations
+    uint32_t num_operations;
+    // Operations
+    const rocprofvis_dm_event_operation_t* operations;
+    // Number of event ids
+    uint32_t num_events;
+    // Event ids, as reported by time slice records
+    const rocprofvis_dm_event_id_t* events;
+    // Maximum number of whole groups to return, 0 returns every matching group
+    uint32_t max_groups;
+    // What answers the request
+    rocprofvis_dm_event_group_source_t source;
+} rocprofvis_dm_event_group_request_t;
 
 /*******************************Callbacks******************************/
 

@@ -10,6 +10,7 @@
 #include "rocprofvis_db.h"
 #include "rocprofvis_db_packed_storage.h"
 #include "rocprofvis_db_table_processor.h"
+#include <atomic>
 #include <vector>
 #include <map>
 #include <unordered_map>
@@ -157,6 +158,18 @@ class SystemDatabase : public Database
                                                                 rocprofvis_dm_charptr_t description,
                                                                 rocprofvis_db_future_t object,
                                                                 rocprofvis_dm_table_id_t* id);
+        // Asynchronously read groups of related events and store them into an EventGroups object
+        // @param request - selects the groups, arrays are copied before the call returns
+        // @param object - future object providing asynchronous execution mechanism
+        // @param id - new id is assigned to the event groups object and returned using this reference pointer
+        // @return status of operation. kRocProfVisDmResultNotSupported when the database has no event groups
+        rocprofvis_dm_result_t          ReadEventGroupsAsync(
+                                                                const rocprofvis_dm_event_group_request_t* request,
+                                                                rocprofvis_db_future_t object,
+                                                                rocprofvis_dm_event_groups_id_t* id);
+
+       // True when this database implements ReadEventGroups
+       virtual bool SupportsEventGroups() const { return false; }
 
        virtual rocprofvis_dm_result_t BuildTableQuery(
                                                                 rocprofvis_dm_table_use_case_enum_t use_case,
@@ -308,6 +321,15 @@ class SystemDatabase : public Database
                                                                 rocprofvis_dm_charptr_t query,
                                                                 rocprofvis_dm_charptr_t description,
                                                                 Future* object);
+        // worker method to read event groups, called from ReadEventGroupsAsync
+        // @param query - validated copy of the request
+        // @param id - id of the event groups object to create
+        // @param object - future object providing asynchronous execution mechanism
+        // @return status of operation
+        virtual rocprofvis_dm_result_t  ReadEventGroups(
+                                                                const rocprofvis_db_event_group_query_t& query,
+                                                                rocprofvis_dm_event_groups_id_t id,
+                                                                Future* object);
 
         // method to export the results of a table query to .CSV
         // @param query - database query
@@ -322,6 +344,8 @@ class SystemDatabase : public Database
         std::vector<std::unique_ptr<rocprofvis_dm_track_params_t>> m_track_properties;
         TrackLookup   m_track_lookup;
         StringTable   m_string_table;
+        // id of the next event groups object
+        std::atomic<rocprofvis_dm_event_groups_id_t> m_next_event_groups_id{ 1 };
 
 
     protected:

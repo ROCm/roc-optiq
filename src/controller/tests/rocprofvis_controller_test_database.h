@@ -26,12 +26,17 @@ public:
     TemporaryDatabase(const TemporaryDatabase&)            = delete;
     TemporaryDatabase& operator=(const TemporaryDatabase&) = delete;
 
-    ~TemporaryDatabase()
+    ~TemporaryDatabase() { Remove(); }
+
+    // Deletes the copy so Copy() can make a new one. Close every handle on
+    // the copy first.
+    void Remove()
     {
         if(!m_path.empty())
         {
             std::error_code error;
             std::filesystem::remove(m_path, error);
+            m_path.clear();
         }
     }
 

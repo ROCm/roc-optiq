@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace RocProfVis
 {
@@ -29,6 +30,19 @@ class Process;
 class Thread;
 class Counter;
 class SummaryMetrics;
+
+// Unpacked rocprofvis_analysis_fetch_event_groups arguments.
+struct event_group_request_t
+{
+    bool                                         has_window = false;
+    uint64_t                                     start      = 0;
+    uint64_t                                     end        = 0;
+    std::vector<rocprofvis_dm_track_id_t>        tracks;
+    std::vector<rocprofvis_dm_event_operation_t> operations;
+    std::vector<rocprofvis_dm_event_id_t>        events;
+    uint32_t                                     max_groups = 0;
+    rocprofvis_dm_event_group_source_t           source     = kRPVDMEventGroupSourceIndex;
+};
 
 // Properties used to present one category of top events.
 struct top_event_properties_t
@@ -52,6 +66,10 @@ public:
     rocprofvis_result_t AsyncFetchCounterStatistics(SystemTrace* trace, Track* track, double start, double end, rocprofvis_analysis_counter_statistics_t* output, Future* future) const;
 
     rocprofvis_result_t AsyncFetchSummary(SystemTrace* trace, Arguments& args, Future* future, SummaryMetrics& output) const;
+
+    // The arguments are read before the call returns. output and matched_groups
+    // must stay valid until the future completes.
+    rocprofvis_result_t AsyncFetchEventGroups(SystemTrace* trace, Arguments& args, Future* future, Array& output, uint64_t* matched_groups) const;
 
     rocprofvis_result_t GetSummaryInstanceTable(SystemTrace* trace, rocprofvis_analysis_summary_category_t category, rocprofvis_handle_t** table);
 
@@ -99,6 +117,12 @@ private:
     rocprofvis_result_t FetchCounterStatistics(rocprofvis_dm_trace_t dm_handle, Track* track, double start, double end, rocprofvis_dm_hashed_timestamp_tag_t tag, rocprofvis_analysis_counter_statistics_t* output, uint64_t* active_duration, Future* future) const;
 
     rocprofvis_result_t FetchSummaryMetrics(SystemTrace* trace, double start, double end, SummaryMetrics& output, Future* future) const;
+
+    rocprofvis_result_t UnpackEventGroupArguments(Arguments& args, event_group_request_t& out) const;
+
+    rocprofvis_result_t FetchEventGroups(rocprofvis_dm_trace_t dm_handle, const event_group_request_t& request, Array& output, uint64_t* matched_groups, Future* future) const;
+
+    rocprofvis_result_t ReadEventGroups(rocprofvis_dm_eventgroups_t groups, Array& output, uint64_t* matched_groups) const;
 
     rocprofvis_result_t FetchTopEvents(
         rocprofvis_dm_trace_t                               dm_handle,

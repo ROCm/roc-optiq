@@ -67,6 +67,8 @@ public:
     //         matches how the multi file constructor treats its files.
     static bool CanOpenAll(const std::vector<std::string>& files);
 
+    bool SupportsEventGroups() const override { return true; }
+
 protected:
     rocprofvis_dm_result_t BuildTableQuery(
         rocprofvis_dm_table_use_case_enum_t use_case, rocprofvis_dm_timestamp_t start,
@@ -106,6 +108,10 @@ protected:
 
     rocprofvis_dm_result_t ReadExtEventInfo(rocprofvis_dm_event_id_t event_id,
                                             Future*                  object) override;
+
+    rocprofvis_dm_result_t ReadEventGroups(const rocprofvis_db_event_group_query_t& query,
+                                           rocprofvis_dm_event_groups_id_t          id,
+                                           Future* object) override;
 
     rocprofvis_dm_result_t ReadTraceSlice(rocprofvis_dm_timestamp_t            start,
                                           rocprofvis_dm_timestamp_t            end,

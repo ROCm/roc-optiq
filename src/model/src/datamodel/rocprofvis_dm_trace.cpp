@@ -39,6 +39,7 @@ rocprofvis_dm_result_t Trace::BindDatabase(rocprofvis_dm_database_t db, rocprofv
     m_binding_info.FuncAddExtData = AddExtData;
     m_binding_info.FuncAddExtDataRecord = AddExtDataRecord;
     m_binding_info.FuncAddArgDataRecord = AddArgDataRecord;
+    m_binding_info.FuncAddEventGroups = AddEventGroups;
     m_binding_info.FuncAddTable = AddTable;
     m_binding_info.FuncRemoveTable = RemoveTable;
     m_binding_info.FuncAddTableRow = AddTableRow;
@@ -307,6 +308,33 @@ rocprofvis_dm_result_t Trace::DeleteAllTables(){
     return kRocProfVisDmResultSuccess;
 }
 
+rocprofvis_dm_result_t Trace::DeleteEventGroups(rocprofvis_dm_event_groups_id_t id){
+    // The removed object is released after the trace lock, under its own mutex
+    std::shared_ptr<EventGroups> item = nullptr;
+    {
+        TimedLock<std::unique_lock<std::shared_mutex>> lock(*Mutex(), __func__, this);
+        auto it = std::find_if(
+            m_event_groups.begin(), m_event_groups.end(),
+            [&id](std::shared_ptr<EventGroups>& x) { return x.get()->Id() == id; });
+        if(it == m_event_groups.end())
+        {
+            return kRocProfVisDmResultNotLoaded;
+        }
+        item = *it;
+        m_event_groups.erase(it);
+    }
+    return kRocProfVisDmResultSuccess;
+}
+
+rocprofvis_dm_result_t Trace::DeleteAllEventGroups(){
+    std::vector<std::shared_ptr<EventGroups>> event_groups;
+    {
+        TimedLock<std::unique_lock<std::shared_mutex>> lock(*Mutex(), __func__, this);
+        event_groups.swap(m_event_groups);
+    }
+    return kRocProfVisDmResultSuccess;
+}
+
 rocprofvis_dm_result_t Trace::GetTrackAtIndex(rocprofvis_dm_property_index_t index, rocprofvis_dm_track_t & value) {
     ROCPROFVIS_ASSERT_MSG_RETURN(index < m_tracks.size(), ERROR_INDEX_OUT_OF_RANGE, kRocProfVisDmResultInvalidParameter);
     value = m_tracks[index].get();
@@ -334,6 +362,10 @@ rocprofvis_dm_size_t Trace::GetMemoryFootprint(){
     for (int i=0; i < m_tables.size(); i++)
     {
         size+=m_tables[i].get()->GetMemoryFootprint();
+    }
+    for (size_t i=0; i < m_event_groups.size(); i++)
+    {
+        size+=m_event_groups[i].get()->GetMemoryFootprint();
     }
     {
         std::shared_lock<std::shared_mutex> lock(m_string_lock);
@@ -521,6 +553,20 @@ rocprofvis_dm_extdata_t  Trace::AddExtData(const rocprofvis_dm_trace_t object, c
         ROCPROFVIS_ASSERT_ALWAYS_MSG_RETURN( "Error! Failure allocating extended data object", nullptr);
     }
     return trace->m_ext_data.back().get();
+}
+
+rocprofvis_dm_eventgroups_t Trace::AddEventGroups(const rocprofvis_dm_trace_t object, rocprofvis_dm_event_groups_id_t id, rocprofvis_db_event_groups_data_t & data){
+    ROCPROFVIS_ASSERT_MSG_RETURN(object, ERROR_TRACE_CANNOT_BE_NULL, nullptr);
+    Trace* trace = (Trace*)object;
+    TimedLock<std::unique_lock<std::shared_mutex>> lock(*trace->Mutex(), __func__, trace);
+    try{
+        trace->m_event_groups.push_back(std::make_shared<EventGroups>(trace, id, data));
+    }
+    catch(const std::exception&)
+    {
+        ROCPROFVIS_ASSERT_ALWAYS_MSG_RETURN( "Error! Failure allocating event groups object", nullptr);
+    }
+    return trace->m_event_groups.back().get();
 }
 
 rocprofvis_dm_result_t Trace::AddTopologyNode(const rocprofvis_dm_trace_t object, rocprofvis_dm_track_identifiers_t* track_indentifiers) {
@@ -880,6 +926,9 @@ rocprofvis_dm_result_t  Trace::GetPropertyAsUint64(rocprofvis_dm_property_t prop
         case kRPVDMHistogramAlignedUInt64:
             *value = m_parameters.histogram_aligned ? 1 : 0;
             return kRocProfVisDmResultSuccess;
+        case kRPVDMNumberOfEventGroupsObjectsUInt64:
+            *value = m_event_groups.size();
+            return kRocProfVisDmResultSuccess;
         default:
             ROCPROFVIS_ASSERT_ALWAYS_MSG_RETURN(ERROR_INVALID_PROPERTY_GETTER, kRocProfVisDmResultInvalidProperty);
     }
@@ -904,6 +953,8 @@ rocprofvis_dm_result_t    Trace::GetPropertyAsHandle(rocprofvis_dm_property_t pr
             return GetExtInfoHandle(*(rocprofvis_dm_event_id_t*)&index, *value);
         case kRPVDMTableHandleByID:
             return GetTableHandle(*(rocprofvis_dm_table_id_t*) &index, *value);
+        case kRPVDMEventGroupsHandleByID:
+            return GetEventGroupsHandle(index, *value);
         case kRPVDNodeInfoTableHandleIndexed:
             return GetInfoTableHandle("Node",static_cast<rocprofvis_dm_index_t>(index), *value);
         case kRPVDAgentInfoTableHandleIndexed:
@@ -964,6 +1015,10 @@ const char*  Trace::GetPropertySymbol(rocprofvis_dm_property_t property) {
             return "kRPVDMHistogramBucketSize";
         case kRPVDMHistogramAlignedUInt64:
             return "kRPVDMHistogramAlignedUInt64";
+        case kRPVDMNumberOfEventGroupsObjectsUInt64:
+            return "kRPVDMNumberOfEventGroupsObjectsUInt64";
+        case kRPVDMEventGroupsHandleByID:
+            return "kRPVDMEventGroupsHandleByID";
         default:
             return "Unknown property";
     }   
@@ -1027,6 +1082,19 @@ rocprofvis_dm_result_t Trace::GetTableHandle(rocprofvis_dm_table_id_t id, rocpro
     }
     return kRocProfVisDmResultNotLoaded;
 
+}
+
+rocprofvis_dm_result_t Trace::GetEventGroupsHandle(rocprofvis_dm_event_groups_id_t id, rocprofvis_dm_eventgroups_t & event_groups){
+    auto it = find_if(m_event_groups.begin(), m_event_groups.end(),
+                      [&](std::shared_ptr<EventGroups>& x) {
+                          return x.get()->Id() == id;
+                      });
+    if(it != m_event_groups.end())
+    {
+        event_groups = it->get();
+        return kRocProfVisDmResultSuccess;
+    }
+    return kRocProfVisDmResultNotLoaded;
 }
 
 rocprofvis_dm_result_t Trace::GetInfoTableHandle(const char* name, rocprofvis_dm_index_t index, rocprofvis_dm_table_t & table){

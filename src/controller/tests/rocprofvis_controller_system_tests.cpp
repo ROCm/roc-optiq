@@ -25,7 +25,16 @@
 #include <unordered_map>
 #include <vector>
 
-std::string g_input_file = "sample/trace_70b_1024_32.rpd";
+std::string g_input_file       = "sample/trace_70b_1024_32.rpd";
+bool        g_use_profiler_hub = false;
+
+// Path of a file in the source sample directory, independent of the working
+// directory.
+static std::string
+SamplePath(const char* name)
+{
+    return (std::filesystem::path(ROCPROFVIS_TEST_SOURCE_DIR) / "sample" / name).string();
+}
 
 int
 main(int argc, char** argv)
@@ -34,11 +43,14 @@ main(int argc, char** argv)
 
     using namespace Catch::Clara;
     auto cli = session.cli() |
-               Opt(g_input_file, "input_file")["--input_file"]("Path to input file");
+               Opt(g_input_file, "input_file")["--input_file"]("Path to input file") |
+               Opt(g_use_profiler_hub)["--use_profiler_hub"](
+                   "Let automatic detection open the trace with the profiler hub");
 
     // Now pass the new composite back to Catch2 so it uses that
     session.cli(cli);
-
+    // default file name
+    g_input_file = (std::filesystem::path(ROCPROFVIS_TEST_SOURCE_DIR) / "sample" / "rocpd-transpose.db").string();
     // Let Catch2 (using Clara) parse the command line
     int returnCode = session.applyCommandLine(argc, argv);
     if(returnCode != 0)  // Indicates a command line error
@@ -239,6 +251,184 @@ RequireSamplesMatchModel(rocprofvis_handle_t*                        track_handl
     }
 }
 
+// One member of a fetched event group.
+struct ControllerEventGroupMember
+{
+    uint64_t    id;
+    uint64_t    track_id;
+    uint64_t    operation;
+    uint64_t    level;
+    uint64_t    flags;
+    double      start;
+    double      end;
+    std::string name;
+};
+
+// One fetched event group.
+struct ControllerEventGroup
+{
+    uint64_t                                id;
+    uint64_t                                node;
+    std::vector<ControllerEventGroupMember> members;
+};
+
+// Fetches event groups for the arguments. Returns the call result if it fails,
+// otherwise the future result.
+static rocprofvis_result_t
+FetchEventGroups(rocprofvis_controller_t*           controller,
+                 rocprofvis_controller_arguments_t* args,
+                 std::vector<ControllerEventGroup>& groups, uint64_t& matched)
+{
+    groups.clear();
+    matched                                = UINT64_MAX;
+    rocprofvis_controller_future_t* future = rocprofvis_controller_future_alloc();
+    rocprofvis_controller_array_t*  array  = rocprofvis_controller_array_alloc(0);
+    REQUIRE(future != nullptr);
+    REQUIRE(array != nullptr);
+
+    rocprofvis_result_t result =
+        rocprofvis_analysis_fetch_event_groups(controller, args, future, array, &matched);
+    if(result == kRocProfVisResultSuccess)
+    {
+        REQUIRE(rocprofvis_controller_future_wait(future, FLT_MAX) ==
+                kRocProfVisResultSuccess);
+        uint64_t future_result = 0;
+        REQUIRE(rocprofvis_controller_get_uint64(future, kRPVControllerFutureResult, 0,
+                                                 &future_result) ==
+                kRocProfVisResultSuccess);
+        result = (rocprofvis_result_t) future_result;
+    }
+    if(result == kRocProfVisResultSuccess)
+    {
+        uint64_t num_groups = 0;
+        REQUIRE(rocprofvis_controller_get_uint64(array, kRPVControllerArrayNumEntries, 0,
+                                                 &num_groups) ==
+                kRocProfVisResultSuccess);
+        for(uint64_t g = 0; g < num_groups; g++)
+        {
+            rocprofvis_handle_t* handle = nullptr;
+            REQUIRE(
+                rocprofvis_controller_get_object(array, kRPVControllerArrayEntryIndexed,
+                                                 g, &handle) == kRocProfVisResultSuccess);
+            REQUIRE(handle != nullptr);
+            ControllerEventGroup group;
+            uint64_t             num_members = 0;
+            REQUIRE(rocprofvis_controller_get_uint64(handle, kRPVControllerEventGroupId,
+                                                     0, &group.id) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(rocprofvis_controller_get_uint64(
+                        handle, kRPVControllerEventGroupNodeIndex, 0, &group.node) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(rocprofvis_controller_get_uint64(
+                        handle, kRPVControllerEventGroupNumMembers, 0, &num_members) ==
+                    kRocProfVisResultSuccess);
+            for(uint64_t m = 0; m < num_members; m++)
+            {
+                ControllerEventGroupMember member;
+                REQUIRE(rocprofvis_controller_get_uint64(
+                            handle, kRPVControllerEventGroupMemberIdIndexed, m,
+                            &member.id) == kRocProfVisResultSuccess);
+                REQUIRE(rocprofvis_controller_get_uint64(
+                            handle, kRPVControllerEventGroupMemberTrackIdIndexed, m,
+                            &member.track_id) == kRocProfVisResultSuccess);
+                REQUIRE(rocprofvis_controller_get_uint64(
+                            handle, kRPVControllerEventGroupMemberOperationIndexed, m,
+                            &member.operation) == kRocProfVisResultSuccess);
+                REQUIRE(rocprofvis_controller_get_uint64(
+                            handle, kRPVControllerEventGroupMemberLevelIndexed, m,
+                            &member.level) == kRocProfVisResultSuccess);
+                REQUIRE(rocprofvis_controller_get_uint64(
+                            handle, kRPVControllerEventGroupMemberFlagsIndexed, m,
+                            &member.flags) == kRocProfVisResultSuccess);
+                REQUIRE(rocprofvis_controller_get_double(
+                            handle, kRPVControllerEventGroupMemberStartTimestampIndexed,
+                            m, &member.start) == kRocProfVisResultSuccess);
+                REQUIRE(rocprofvis_controller_get_double(
+                            handle, kRPVControllerEventGroupMemberEndTimestampIndexed, m,
+                            &member.end) == kRocProfVisResultSuccess);
+                uint32_t length = 0;
+                REQUIRE(rocprofvis_controller_get_string(
+                            handle, kRPVControllerEventGroupMemberNameIndexed, m, nullptr,
+                            &length) == kRocProfVisResultSuccess);
+                member.name.resize(length);
+                REQUIRE(rocprofvis_controller_get_string(
+                            handle, kRPVControllerEventGroupMemberNameIndexed, m,
+                            member.name.data(), &length) == kRocProfVisResultSuccess);
+                group.members.push_back(member);
+            }
+            uint64_t past_end = 0;
+            REQUIRE(rocprofvis_controller_get_uint64(
+                        handle, kRPVControllerEventGroupMemberIdIndexed, num_members,
+                        &past_end) == kRocProfVisResultOutOfRange);
+            groups.push_back(group);
+        }
+    }
+    rocprofvis_controller_array_free(array);
+    rocprofvis_controller_future_free(future);
+    return result;
+}
+
+// Requires every group to have at least two members in start order, one source
+// member first, and at least one requested member.
+static void
+RequireEventGroupRules(const std::vector<ControllerEventGroup>& groups)
+{
+    for(size_t g = 0; g < groups.size(); g++)
+    {
+        const ControllerEventGroup& group = groups[g];
+        REQUIRE(group.members.size() >= 2);
+        if(g > 0)
+        {
+            REQUIRE(groups[g - 1].members[0].start <= group.members[0].start);
+        }
+        bool requested = false;
+        for(size_t m = 0; m < group.members.size(); m++)
+        {
+            const ControllerEventGroupMember& member = group.members[m];
+            REQUIRE(((member.flags & kRPVAnalysisEventGroupMemberSource) != 0) ==
+                    (m == 0));
+            REQUIRE(member.start <= member.end);
+            if(m > 0)
+            {
+                REQUIRE(group.members[m - 1].start <= member.start);
+            }
+            requested =
+                requested || (member.flags & kRPVAnalysisEventGroupMemberRequested) != 0;
+        }
+        REQUIRE(requested);
+    }
+}
+
+// Same groups with the same members, ignoring flags.
+static bool
+SameEventGroups(const std::vector<ControllerEventGroup>& a,
+                const std::vector<ControllerEventGroup>& b)
+{
+    if(a.size() != b.size())
+    {
+        return false;
+    }
+    for(size_t g = 0; g < a.size(); g++)
+    {
+        if(a[g].id != b[g].id || a[g].node != b[g].node ||
+           a[g].members.size() != b[g].members.size())
+        {
+            return false;
+        }
+        for(size_t m = 0; m < a[g].members.size(); m++)
+        {
+            const ControllerEventGroupMember& ma = a[g].members[m];
+            const ControllerEventGroupMember& mb = b[g].members[m];
+            if(ma.id != mb.id || ma.track_id != mb.track_id || ma.start != mb.start ||
+               ma.end != mb.end || ma.level != mb.level || ma.name != mb.name)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 struct RocProfVisControllerFixture
 {
     mutable rocprofvis_controller_t*                    m_controller = nullptr;
@@ -252,7 +442,8 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
     SECTION("Create Controller")
     {       
         spdlog::info("Allocating Controller");
-        m_controller = rocprofvis_controller_alloc(g_input_file.c_str(), nullptr);
+        m_controller =
+            rocprofvis_controller_alloc(g_input_file.c_str(), nullptr, g_use_profiler_hub);
         REQUIRE(nullptr != m_controller);
     }
 
@@ -1118,7 +1309,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
         result = rocprofvis_controller_set_string(args, kRPVControllerTableArgsFilter, 0, "");
         REQUIRE(result == kRocProfVisResultSuccess);
 
-        const char* csv_path = "sample/test_export.csv";
+        const std::string csv_path = SamplePath("test_export.csv");
 
         spdlog::info("Allocating Future");
         rocprofvis_controller_future_t* future = rocprofvis_controller_future_alloc();
@@ -1126,7 +1317,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
 
         spdlog::info("Exporting event table to CSV: {0}", csv_path);
         result = rocprofvis_controller_table_export_csv(m_controller, table_handle, args,
-                                                        future, csv_path);
+                                                        future, csv_path.c_str());
         REQUIRE(result == kRocProfVisResultSuccess);
 
         spdlog::info("Wait for future");
@@ -1150,7 +1341,9 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
         spdlog::info("Free Future");
         rocprofvis_controller_future_free(future);
 
-        std::vector<std::string> unwritable_csv_paths = { "sample/missing_dir/test_export.csv" };
+        std::vector<std::string> unwritable_csv_paths = {
+            SamplePath("missing_dir/test_export.csv")
+        };
 #ifdef __linux__
         if(std::filesystem::exists("/dev/full"))
         {
@@ -1446,7 +1639,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
             start_index += chunk_size;
         } while(start_index < num_rows);
 
-        const char* csv_path = "sample/test_export.csv";
+        const std::string csv_path = SamplePath("test_export.csv");
 
         spdlog::info("Allocating Future");
         rocprofvis_controller_future_t* future = rocprofvis_controller_future_alloc();
@@ -1454,7 +1647,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
 
         spdlog::info("Exporting sample table to CSV: {0}", csv_path);
         result = rocprofvis_controller_table_export_csv(m_controller, table_handle, args,
-                                                        future, csv_path);
+                                                        future, csv_path.c_str());
         REQUIRE(result == kRocProfVisResultSuccess);
 
         spdlog::info("Wait for future");
@@ -3272,6 +3465,215 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
         rocprofvis_controller_future_free(future);
     }
 
+    // Fetches event groups with every argument: none, source, max groups, time
+    // window, tracks, operations, and requested events. Rejects malformed
+    // arguments, and reports NotSupported for traces opened without the
+    // profiler hub.
+    // Fixture Reads: m_controller
+    SECTION("Event Groups")
+    {
+        std::vector<ControllerEventGroup> all;
+        std::vector<ControllerEventGroup> groups;
+        uint64_t                          matched = 0;
+
+        rocprofvis_controller_arguments_t* args = rocprofvis_controller_arguments_alloc();
+        REQUIRE(args != nullptr);
+        REQUIRE(rocprofvis_controller_set_double(args,
+                                                 kRPVAnalysisEventGroupArgsStartTimestamp,
+                                                 0, 10.0) == kRocProfVisResultSuccess);
+        REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                kRocProfVisResultInvalidArgument);
+        REQUIRE(rocprofvis_controller_set_double(args,
+                                                 kRPVAnalysisEventGroupArgsEndTimestamp,
+                                                 0, 5.0) == kRocProfVisResultSuccess);
+        REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                kRocProfVisResultInvalidArgument);
+        rocprofvis_controller_arguments_free(args);
+
+        args = rocprofvis_controller_arguments_alloc();
+        REQUIRE(rocprofvis_controller_set_uint64(args, kRPVAnalysisEventGroupArgsSource,
+                                                 0, 5) == kRocProfVisResultSuccess);
+        REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                kRocProfVisResultInvalidArgument);
+        rocprofvis_controller_arguments_free(args);
+
+        args = rocprofvis_controller_arguments_alloc();
+        REQUIRE(rocprofvis_controller_set_uint64(args,
+                                                 kRPVAnalysisEventGroupArgsNumOperations,
+                                                 0, 1) == kRocProfVisResultSuccess);
+        REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                kRocProfVisResultInvalidArgument);
+        REQUIRE(rocprofvis_controller_set_uint64(
+                    args, kRPVAnalysisEventGroupArgsOperationsIndexed, 0,
+                    kRocProfVisDmOperationNoOp) == kRocProfVisResultSuccess);
+        REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                kRocProfVisResultInvalidArgument);
+        rocprofvis_controller_arguments_free(args);
+
+        args = rocprofvis_controller_arguments_alloc();
+        REQUIRE(rocprofvis_controller_set_uint64(args,
+                                                 kRPVAnalysisEventGroupArgsNumTracks, 0,
+                                                 1) == kRocProfVisResultSuccess);
+        REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                kRocProfVisResultInvalidArgument);
+        rocprofvis_controller_arguments_free(args);
+
+        args                       = rocprofvis_controller_arguments_alloc();
+        rocprofvis_result_t result = FetchEventGroups(m_controller, args, all, matched);
+        rocprofvis_controller_arguments_free(args);
+        REQUIRE((result == kRocProfVisResultSuccess ||
+                 result == kRocProfVisResultNotSupported));
+        if(result == kRocProfVisResultNotSupported)
+        {
+            spdlog::info("Event groups are not supported by this trace, run with "
+                         "--use_profiler_hub to test them");
+        }
+        else
+        {
+            spdlog::info("Trace has {0} event groups", all.size());
+            REQUIRE(matched == all.size());
+            RequireEventGroupRules(all);
+            for(const ControllerEventGroup& group : all)
+            {
+                for(const ControllerEventGroupMember& member : group.members)
+                {
+                    REQUIRE((member.flags & kRPVAnalysisEventGroupMemberInWindow) != 0);
+                    REQUIRE((member.flags & kRPVAnalysisEventGroupMemberRequested) != 0);
+                    rocprofvis_handle_t* track = nullptr;
+                    REQUIRE(rocprofvis_controller_get_object(
+                                m_controller, kRPVControllerSystemTrackById,
+                                member.track_id, &track) == kRocProfVisResultSuccess);
+                }
+            }
+
+            spdlog::info("Event groups from the database");
+            args = rocprofvis_controller_arguments_alloc();
+            REQUIRE(rocprofvis_controller_set_uint64(
+                        args, kRPVAnalysisEventGroupArgsSource, 0,
+                        kRPVAnalysisEventGroupSourceDatabase) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(SameEventGroups(groups, all));
+            rocprofvis_controller_arguments_free(args);
+        }
+
+        if(!all.empty())
+        {
+            spdlog::info("Event groups limited to one");
+            args = rocprofvis_controller_arguments_alloc();
+            REQUIRE(rocprofvis_controller_set_uint64(args,
+                                                     kRPVAnalysisEventGroupArgsMaxGroups,
+                                                     0, 1) == kRocProfVisResultSuccess);
+            REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(groups.size() == 1);
+            REQUIRE(matched == all.size());
+            REQUIRE(SameEventGroups(groups, { all[0] }));
+            rocprofvis_controller_arguments_free(args);
+
+            const ControllerEventGroup&       group  = all[all.size() / 2];
+            const ControllerEventGroupMember& member = group.members.back();
+
+            spdlog::info("Event groups in the window of one member");
+            args = rocprofvis_controller_arguments_alloc();
+            REQUIRE(rocprofvis_controller_set_double(
+                        args, kRPVAnalysisEventGroupArgsStartTimestamp, 0,
+                        member.start) == kRocProfVisResultSuccess);
+            REQUIRE(rocprofvis_controller_set_double(
+                        args, kRPVAnalysisEventGroupArgsEndTimestamp, 0, member.end) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                    kRocProfVisResultSuccess);
+            RequireEventGroupRules(groups);
+            REQUIRE(std::find_if(groups.begin(), groups.end(),
+                                 [&group](const ControllerEventGroup& found) {
+                                     return found.id == group.id &&
+                                            found.node == group.node;
+                                 }) != groups.end());
+            for(const ControllerEventGroup& found : groups)
+            {
+                for(const ControllerEventGroupMember& m : found.members)
+                {
+                    bool in_window = m.start <= member.end && m.end >= member.start;
+                    REQUIRE(((m.flags & kRPVAnalysisEventGroupMemberInWindow) != 0) ==
+                            in_window);
+                    REQUIRE(((m.flags & kRPVAnalysisEventGroupMemberRequested) != 0) ==
+                            in_window);
+                }
+            }
+            rocprofvis_controller_arguments_free(args);
+
+            spdlog::info("Event groups on one track");
+            rocprofvis_handle_t* track = nullptr;
+            REQUIRE(rocprofvis_controller_get_object(
+                        m_controller, kRPVControllerSystemTrackById, member.track_id,
+                        &track) == kRocProfVisResultSuccess);
+            args = rocprofvis_controller_arguments_alloc();
+            REQUIRE(rocprofvis_controller_set_uint64(args,
+                                                     kRPVAnalysisEventGroupArgsNumTracks,
+                                                     0, 1) == kRocProfVisResultSuccess);
+            REQUIRE(rocprofvis_controller_set_object(
+                        args, kRPVAnalysisEventGroupArgsTracksIndexed, 0, track) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                    kRocProfVisResultSuccess);
+            RequireEventGroupRules(groups);
+            REQUIRE(!groups.empty());
+            for(const ControllerEventGroup& found : groups)
+            {
+                for(const ControllerEventGroupMember& m : found.members)
+                {
+                    REQUIRE(((m.flags & kRPVAnalysisEventGroupMemberRequested) != 0) ==
+                            (m.track_id == member.track_id));
+                }
+            }
+            rocprofvis_controller_arguments_free(args);
+
+            spdlog::info("Event groups with one operation");
+            args = rocprofvis_controller_arguments_alloc();
+            REQUIRE(rocprofvis_controller_set_uint64(
+                        args, kRPVAnalysisEventGroupArgsNumOperations, 0, 1) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(rocprofvis_controller_set_uint64(
+                        args, kRPVAnalysisEventGroupArgsOperationsIndexed, 0,
+                        member.operation) == kRocProfVisResultSuccess);
+            REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                    kRocProfVisResultSuccess);
+            RequireEventGroupRules(groups);
+            REQUIRE(!groups.empty());
+            for(const ControllerEventGroup& found : groups)
+            {
+                for(const ControllerEventGroupMember& m : found.members)
+                {
+                    REQUIRE(((m.flags & kRPVAnalysisEventGroupMemberRequested) != 0) ==
+                            (m.operation == member.operation));
+                }
+            }
+            rocprofvis_controller_arguments_free(args);
+
+            spdlog::info("Event groups of one requested event");
+            args = rocprofvis_controller_arguments_alloc();
+            REQUIRE(rocprofvis_controller_set_uint64(args,
+                                                     kRPVAnalysisEventGroupArgsNumEvents,
+                                                     0, 1) == kRocProfVisResultSuccess);
+            REQUIRE(rocprofvis_controller_set_uint64(
+                        args, kRPVAnalysisEventGroupArgsEventIdsIndexed, 0, member.id) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(FetchEventGroups(m_controller, args, groups, matched) ==
+                    kRocProfVisResultSuccess);
+            REQUIRE(groups.size() == 1);
+            REQUIRE(matched == 1);
+            REQUIRE(SameEventGroups(groups, { group }));
+            for(const ControllerEventGroupMember& m : groups[0].members)
+            {
+                REQUIRE(((m.flags & kRPVAnalysisEventGroupMemberRequested) != 0) ==
+                        (m.id == member.id));
+            }
+            rocprofvis_controller_arguments_free(args);
+        }
+    }
+
     // Swaps two graph entries in the timeline, verifies the reorder by reading back
     // the graph IDs, then restores the original order.
     // Fixture Reads: m_controller
@@ -3526,13 +3928,13 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture, "System Trace Controll
 
         double midpoint = start_ts + (end_ts - start_ts) / 2.0;
 
-        const char* trim_path = "sample/trimmed.db";
+        const std::string trim_path = SamplePath("trimmed.db");
 
         rocprofvis_controller_future_t* future = rocprofvis_controller_future_alloc();
         REQUIRE(future != nullptr);
 
-        result = rocprofvis_controller_save_trimmed_trace(m_controller, start_ts,
-                                                          midpoint, trim_path, future);
+        result = rocprofvis_controller_save_trimmed_trace(m_controller, start_ts, midpoint,
+                                                          trim_path.c_str(), future);
         REQUIRE(result == kRocProfVisResultSuccess);
 
         result = rocprofvis_controller_future_wait(future, FLT_MAX);

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocprofvis_dm_event_groups.h"
 #include "rocprofvis_dm_flow_trace.h"
 #include "rocprofvis_dm_stack_trace.h"
 #include "rocprofvis_dm_track_slice.h"
@@ -97,6 +98,13 @@ class Trace : public DmBase{
         // Method to delete all table objects
         // @return status of operation 
         rocprofvis_dm_result_t                          DeleteAllTables();
+        // Method to delete event groups object with provided id
+        // @param id of event groups object
+        // @return status of operation
+        rocprofvis_dm_result_t                          DeleteEventGroups(rocprofvis_dm_event_groups_id_t id);
+        // Method to delete all event groups objects
+        // @return status of operation
+        rocprofvis_dm_result_t                          DeleteAllEventGroups();
 
         // Method to get pointer to a string at specified index. Used for event records category and symbol
         // @return pointer to a string 
@@ -147,6 +155,11 @@ class Trace : public DmBase{
         // @param extinfo - reference to table handle
         // @return status of operation  
         rocprofvis_dm_result_t                          GetTableHandle(rocprofvis_dm_table_id_t id, rocprofvis_dm_table_t & table);
+        // Method to get event groups handle with specified id
+        // @param id - id of event groups object
+        // @param event_groups - reference to event groups handle
+        // @return status of operation
+        rocprofvis_dm_result_t                          GetEventGroupsHandle(rocprofvis_dm_event_groups_id_t id, rocprofvis_dm_eventgroups_t & event_groups);
         // Method to get queried table handle at specified index  
         // @param name - info table name
         // @param index - node index
@@ -226,6 +239,12 @@ class Trace : public DmBase{
         // @param data - reference to a new record parameters structure
         // @return status of operation      
         static rocprofvis_dm_result_t                   AddArgDataRecord(const rocprofvis_dm_extdata_t object, rocprofvis_db_argument_data_t & data);
+        // Static method to add new event groups object. Used by database component via binding interface
+        // @param object - trace object handle to add event groups object to.
+        // @param id - id of new event groups object
+        // @param data - groups and members, moved into the new object
+        // @return handle of new event groups object
+        static rocprofvis_dm_eventgroups_t              AddEventGroups(const rocprofvis_dm_trace_t object, rocprofvis_dm_event_groups_id_t id, rocprofvis_db_event_groups_data_t & data);
         // Static method to add new table. Used by database component via binding interface
         // @param object - trace object handle to add table object to.
         // @param query - pointer to table query string
@@ -310,6 +329,8 @@ class Trace : public DmBase{
         std::vector<std::shared_ptr<ExtData>>           m_ext_data;
         // vector array of Table objects
         std::vector<std::shared_ptr<Table>>             m_tables;
+        // vector array of Event groups objects
+        std::vector<std::shared_ptr<EventGroups>>       m_event_groups;
         // vector array of Table objects
         std::vector<std::unique_ptr<InfoTable>>         m_info_tables;
         // Strings in insertion order. deque keeps existing string pointers valid

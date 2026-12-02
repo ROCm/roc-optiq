@@ -6,6 +6,7 @@
 #include "rocprofvis_controller_future.h"
 #include "rocprofvis_controller_array.h"
 #include "rocprofvis_controller_reference.h"
+#include "system/rocprofvis_controller_event_group.h"
 #include "system/rocprofvis_controller_summary_metrics.h"
 #include "system/rocprofvis_controller_table_system.h"
 #include "system/rocprofvis_controller_table_system_search.h"
@@ -13,6 +14,7 @@
 #include "system/rocprofvis_controller_trace_system.h"
 #include "system/rocprofvis_controller_track.h"
 #include "rocprofvis_core_assert.h"
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -70,6 +72,20 @@ rocprofvis_result_t rocprofvis_analysis_fetch_summary(rocprofvis_controller_t* c
     if(trace.IsValid() && args_ref.IsValid() && future.IsValid() && output_ref.IsValid())
     {
         error = RocProfVis::Controller::Analysis::GetInstance().AsyncFetchSummary(trace.Get(), *args_ref, future.Get(), *output_ref);
+    }
+    return error;
+}
+
+rocprofvis_result_t rocprofvis_analysis_fetch_event_groups(rocprofvis_controller_t* controller, rocprofvis_controller_arguments_t* args, rocprofvis_controller_future_t* result, rocprofvis_controller_array_t* output, uint64_t* matched_groups)
+{
+    rocprofvis_result_t error = kRocProfVisResultInvalidArgument;
+    RocProfVis::Controller::SystemTraceRef trace(controller);
+    RocProfVis::Controller::ArgumentsRef args_ref(args);
+    RocProfVis::Controller::FutureRef future(result);
+    RocProfVis::Controller::ArrayRef array(output);
+    if(trace.IsValid() && args_ref.IsValid() && future.IsValid() && array.IsValid())
+    {
+        error = RocProfVis::Controller::Analysis::GetInstance().AsyncFetchEventGroups(trace.Get(), *args_ref, future.Get(), *array, matched_groups);
     }
     return error;
 }
@@ -442,6 +458,241 @@ rocprofvis_result_t Analysis::AsyncFetchSummary(SystemTrace* trace, Arguments& a
     if(future->IsValid())
     {
         result = kRocProfVisResultSuccess;
+    }
+    return result;
+}
+
+rocprofvis_result_t Analysis::AsyncFetchEventGroups(SystemTrace* trace, Arguments& args, Future* future, Array& output, uint64_t* matched_groups) const
+{
+    event_group_request_t request;
+    rocprofvis_result_t   result = UnpackEventGroupArguments(args, request);
+    if(result == kRocProfVisResultSuccess)
+    {
+        result = kRocProfVisResultUnknownError;
+        future->Set(JobSystem::Get().IssueJob([this, trace, request, &output, matched_groups](Future* future) -> rocprofvis_result_t {
+            return FetchEventGroups(trace->GetDMHandle(), request, output, matched_groups, future);
+        }, future));
+        if(future->IsValid())
+        {
+            result = kRocProfVisResultSuccess;
+        }
+    }
+    return result;
+}
+
+rocprofvis_result_t Analysis::UnpackEventGroupArguments(Arguments& args, event_group_request_t& out) const
+{
+    double     start     = 0.0;
+    double     end       = 0.0;
+    const bool has_start = args.GetDouble(kRPVAnalysisEventGroupArgsStartTimestamp, 0, &start) == kRocProfVisResultSuccess;
+    const bool has_end   = args.GetDouble(kRPVAnalysisEventGroupArgsEndTimestamp, 0, &end) == kRocProfVisResultSuccess;
+    if(has_start != has_end)
+    {
+        return kRocProfVisResultInvalidArgument;
+    }
+    if(has_start)
+    {
+        if(start < 0.0 || end < start)
+        {
+            return kRocProfVisResultInvalidArgument;
+        }
+        out.has_window = true;
+        out.start      = static_cast<uint64_t>(floor(start));
+        out.end        = static_cast<uint64_t>(ceil(end));
+    }
+
+    uint64_t count = 0;
+    if(args.GetUInt64(kRPVAnalysisEventGroupArgsNumTracks, 0, &count) == kRocProfVisResultSuccess)
+    {
+        for(uint64_t i = 0; i < count; i++)
+        {
+            TrackRef track_ref;
+            if(args.GetObject(kRPVAnalysisEventGroupArgsTracksIndexed, i, track_ref.GetHandleAddress()) != kRocProfVisResultSuccess ||
+               !track_ref.IsValid())
+            {
+                return kRocProfVisResultInvalidArgument;
+            }
+            out.tracks.push_back(static_cast<rocprofvis_dm_track_id_t>(track_ref->GetId()));
+        }
+    }
+    count = 0;
+    if(args.GetUInt64(kRPVAnalysisEventGroupArgsNumOperations, 0, &count) == kRocProfVisResultSuccess)
+    {
+        for(uint64_t i = 0; i < count; i++)
+        {
+            uint64_t op = 0;
+            if(args.GetUInt64(kRPVAnalysisEventGroupArgsOperationsIndexed, i, &op) != kRocProfVisResultSuccess ||
+               op == kRocProfVisDmOperationNoOp || op >= kRocProfVisDmNumOperation)
+            {
+                return kRocProfVisResultInvalidArgument;
+            }
+            out.operations.push_back(static_cast<rocprofvis_dm_event_operation_t>(op));
+        }
+    }
+    count = 0;
+    if(args.GetUInt64(kRPVAnalysisEventGroupArgsNumEvents, 0, &count) == kRocProfVisResultSuccess)
+    {
+        for(uint64_t i = 0; i < count; i++)
+        {
+            rocprofvis_dm_event_id_t event_id;
+            if(args.GetUInt64(kRPVAnalysisEventGroupArgsEventIdsIndexed, i, &event_id.value) != kRocProfVisResultSuccess)
+            {
+                return kRocProfVisResultInvalidArgument;
+            }
+            out.events.push_back(event_id);
+        }
+    }
+    uint64_t max_groups = 0;
+    if(args.GetUInt64(kRPVAnalysisEventGroupArgsMaxGroups, 0, &max_groups) == kRocProfVisResultSuccess)
+    {
+        if(max_groups > UINT32_MAX)
+        {
+            return kRocProfVisResultInvalidArgument;
+        }
+        out.max_groups = static_cast<uint32_t>(max_groups);
+    }
+    uint64_t source = kRPVAnalysisEventGroupSourceIndex;
+    if(args.GetUInt64(kRPVAnalysisEventGroupArgsSource, 0, &source) == kRocProfVisResultSuccess)
+    {
+        if(source == kRPVAnalysisEventGroupSourceIndex)
+        {
+            out.source = kRPVDMEventGroupSourceIndex;
+        }
+        else if(source == kRPVAnalysisEventGroupSourceDatabase)
+        {
+            out.source = kRPVDMEventGroupSourceDatabase;
+        }
+        else
+        {
+            return kRocProfVisResultInvalidArgument;
+        }
+    }
+    return kRocProfVisResultSuccess;
+}
+
+rocprofvis_result_t Analysis::FetchEventGroups(rocprofvis_dm_trace_t dm_handle, const event_group_request_t& request, Array& output, uint64_t* matched_groups, Future* future) const
+{
+    rocprofvis_result_t      result = kRocProfVisResultUnknownError;
+    rocprofvis_dm_database_t db     = rocprofvis_dm_get_property_as_handle(dm_handle, kRPVDMDatabaseHandle, 0);
+    if(db == nullptr)
+    {
+        return result;
+    }
+    rocprofvis_dm_event_group_request_t dm_request = {};
+    dm_request.has_window     = request.has_window ? 1 : 0;
+    dm_request.start          = request.start;
+    dm_request.end            = request.end;
+    dm_request.num_tracks     = static_cast<uint32_t>(request.tracks.size());
+    dm_request.tracks         = request.tracks.data();
+    dm_request.num_operations = static_cast<uint32_t>(request.operations.size());
+    dm_request.operations     = request.operations.data();
+    dm_request.num_events     = static_cast<uint32_t>(request.events.size());
+    dm_request.events         = request.events.data();
+    dm_request.max_groups     = request.max_groups;
+    dm_request.source         = request.source;
+
+    rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(nullptr);
+    if(object2wait == nullptr)
+    {
+        return kRocProfVisResultMemoryAllocError;
+    }
+    rocprofvis_dm_event_groups_id_t id        = 0;
+    rocprofvis_dm_result_t          dm_result = rocprofvis_db_read_event_groups_async(db, &dm_request, object2wait, &id);
+    if(dm_result == kRocProfVisDmResultSuccess)
+    {
+        future->AddDependentFuture(object2wait);
+        dm_result = rocprofvis_db_future_wait(object2wait, UINT64_MAX);
+        future->RemoveDependentFuture(object2wait);
+        if(dm_result == kRocProfVisDmResultSuccess && !future->IsCancelled())
+        {
+            rocprofvis_dm_eventgroups_t groups = nullptr;
+            if(rocprofvis_dm_get_property_as_handle(dm_handle, kRPVDMEventGroupsHandleByID, id, &groups) == kRocProfVisDmResultSuccess &&
+               groups != nullptr)
+            {
+                result = ReadEventGroups(groups, output, matched_groups);
+            }
+        }
+        rocprofvis_dm_delete_event_groups(dm_handle, id);
+    }
+    if(dm_result == kRocProfVisDmResultNotSupported)
+    {
+        result = kRocProfVisResultNotSupported;
+    }
+    else if(dm_result == kRocProfVisDmResultInvalidParameter)
+    {
+        result = kRocProfVisResultInvalidArgument;
+    }
+    rocprofvis_db_future_free(object2wait);
+    return future->IsCancelled() ? kRocProfVisResultCancelled : result;
+}
+
+rocprofvis_result_t Analysis::ReadEventGroups(rocprofvis_dm_eventgroups_t groups, Array& output, uint64_t* matched_groups) const
+{
+    uint64_t num_groups = 0;
+    uint64_t matched    = 0;
+    if(rocprofvis_dm_get_property_as_uint64(groups, kRPVDMNumberOfEventGroupsUInt64, 0, &num_groups) != kRocProfVisDmResultSuccess ||
+       rocprofvis_dm_get_property_as_uint64(groups, kRPVDMNumberOfMatchedEventGroupsUInt64, 0, &matched) != kRocProfVisDmResultSuccess)
+    {
+        return kRocProfVisResultUnknownError;
+    }
+    rocprofvis_result_t result = output.SetUInt64(kRPVControllerArrayNumEntries, 0, num_groups);
+    for(uint64_t g = 0; g < num_groups && result == kRocProfVisResultSuccess; g++)
+    {
+        uint64_t group_id     = 0;
+        uint64_t node         = 0;
+        uint64_t first_member = 0;
+        uint64_t num_members  = 0;
+        if(rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupIdUInt64Indexed, g, &group_id) != kRocProfVisDmResultSuccess ||
+           rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupNodeUInt64Indexed, g, &node) != kRocProfVisDmResultSuccess ||
+           rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupFirstMemberUInt64Indexed, g, &first_member) != kRocProfVisDmResultSuccess ||
+           rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupNumMembersUInt64Indexed, g, &num_members) != kRocProfVisDmResultSuccess)
+        {
+            result = kRocProfVisResultUnknownError;
+            break;
+        }
+        std::vector<EventGroup::Member> members(num_members);
+        for(uint64_t m = 0; m < num_members && result == kRocProfVisResultSuccess; m++)
+        {
+            const uint64_t      index      = first_member + m;
+            EventGroup::Member& member     = members[m];
+            uint64_t            start      = 0;
+            uint64_t            end        = 0;
+            uint64_t            track_id   = 0;
+            uint64_t            level      = 0;
+            uint64_t            flags      = 0;
+            char*               name       = nullptr;
+            if(rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupMemberIdUInt64Indexed, index, &member.id) != kRocProfVisDmResultSuccess ||
+               rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupMemberTimestampUInt64Indexed, index, &start) != kRocProfVisDmResultSuccess ||
+               rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupMemberEndTimestampUInt64Indexed, index, &end) != kRocProfVisDmResultSuccess ||
+               rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupMemberTrackIdUInt64Indexed, index, &track_id) != kRocProfVisDmResultSuccess ||
+               rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupMemberLevelUInt64Indexed, index, &level) != kRocProfVisDmResultSuccess ||
+               rocprofvis_dm_get_property_as_uint64(groups, kRPVDMEventGroupMemberFlagsUInt64Indexed, index, &flags) != kRocProfVisDmResultSuccess ||
+               rocprofvis_dm_get_property_as_charptr(groups, kRPVDMEventGroupMemberSymbolCharPtrIndexed, index, &name) != kRocProfVisDmResultSuccess)
+            {
+                result = kRocProfVisResultUnknownError;
+                break;
+            }
+            member.start_timestamp = static_cast<double>(start);
+            member.end_timestamp   = static_cast<double>(end);
+            member.track_id        = static_cast<uint32_t>(track_id);
+            member.level           = static_cast<uint32_t>(level);
+            member.flags           = static_cast<uint32_t>(flags);
+            member.name            = name ? name : "";
+        }
+        if(result != kRocProfVisResultSuccess)
+        {
+            break;
+        }
+        EventGroup* event_group = new EventGroup(group_id, node, std::move(members));
+        result = output.SetOwnedObject(kRPVControllerArrayEntryIndexed, g, (rocprofvis_handle_t*) event_group);
+        if(result != kRocProfVisResultSuccess)
+        {
+            delete event_group;
+        }
+    }
+    if(result == kRocProfVisResultSuccess && matched_groups)
+    {
+        *matched_groups = matched;
     }
     return result;
 }

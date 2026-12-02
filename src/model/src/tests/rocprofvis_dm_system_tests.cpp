@@ -27,6 +27,14 @@ std::string g_input_file = "sample/trace_70b_1024_32.rpd";
 bool        g_full_range = false;
 bool        g_use_profiler_hub = false;
 
+// Path of a file in the source sample directory, independent of the working
+// directory.
+static std::string
+SamplePath(const char* name)
+{
+    return (std::filesystem::path(ROCPROFVIS_TEST_SOURCE_DIR) / "sample" / name).string();
+}
+
 void
 ReadSliceData(rocprofvis_dm_trace_t trace, uint32_t num_tracks,
               rocprofvis_dm_timestamp_t start_time, rocprofvis_dm_timestamp_t end_time,
@@ -310,6 +318,428 @@ ContainsIgnoringCase(std::string text, std::string part)
     return text.find(part) != std::string::npos;
 }
 
+// One member of an event group, as read from an EventGroups object.
+struct EventGroupMemberRecord
+{
+    rocprofvis_dm_event_id_t id;
+    uint64_t                 track_id;
+    uint64_t                 start;
+    uint64_t                 end;
+    uint64_t                 level;
+    uint64_t                 flags;
+    std::string              symbol;
+};
+
+// One event group, as read from an EventGroups object.
+struct EventGroupRecord
+{
+    uint64_t                            group_id;
+    uint64_t                            node;
+    std::vector<EventGroupMemberRecord> members;
+};
+
+// Complete result of one event groups request.
+struct EventGroupsRecord
+{
+    uint64_t                      matched = 0;
+    std::vector<EventGroupRecord> groups;
+};
+
+// Reads an event groups request into a record and deletes the stored object.
+rocprofvis_dm_result_t
+ReadEventGroups(rocprofvis_dm_trace_t trace, rocprofvis_dm_database_t db,
+                const rocprofvis_dm_event_group_request_t& request,
+                EventGroupsRecord&                         out)
+{
+    out                                = EventGroupsRecord();
+    rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(nullptr);
+    REQUIRE(object2wait);
+    rocprofvis_dm_event_groups_id_t id = 0;
+    rocprofvis_dm_result_t          result =
+        rocprofvis_db_read_event_groups_async(db, &request, object2wait, &id);
+    if(result == kRocProfVisDmResultSuccess)
+    {
+        result = rocprofvis_db_future_wait(object2wait, UINT64_MAX);
+    }
+    if(result == kRocProfVisDmResultSuccess)
+    {
+        rocprofvis_dm_eventgroups_t groups = nullptr;
+        REQUIRE(kRocProfVisDmResultSuccess ==
+                rocprofvis_dm_get_property_as_handle(trace, kRPVDMEventGroupsHandleByID,
+                                                     id, &groups));
+        REQUIRE(groups != nullptr);
+        REQUIRE(id == rocprofvis_dm_get_property_as_uint64(groups,
+                                                           kRPVDMEventGroupsIdUInt64, 0));
+        uint64_t num_groups = rocprofvis_dm_get_property_as_uint64(
+            groups, kRPVDMNumberOfEventGroupsUInt64, 0);
+        uint64_t num_members = rocprofvis_dm_get_property_as_uint64(
+            groups, kRPVDMNumberOfEventGroupMembersUInt64, 0);
+        out.matched = rocprofvis_dm_get_property_as_uint64(
+            groups, kRPVDMNumberOfMatchedEventGroupsUInt64, 0);
+        uint64_t next_member = 0;
+        for(uint64_t g = 0; g < num_groups; g++)
+        {
+            EventGroupRecord group;
+            group.group_id = rocprofvis_dm_get_property_as_uint64(
+                groups, kRPVDMEventGroupIdUInt64Indexed, g);
+            group.node = rocprofvis_dm_get_property_as_uint64(
+                groups, kRPVDMEventGroupNodeUInt64Indexed, g);
+            uint64_t first = rocprofvis_dm_get_property_as_uint64(
+                groups, kRPVDMEventGroupFirstMemberUInt64Indexed, g);
+            uint64_t count = rocprofvis_dm_get_property_as_uint64(
+                groups, kRPVDMEventGroupNumMembersUInt64Indexed, g);
+            REQUIRE(first == next_member);
+            next_member += count;
+            REQUIRE(next_member <= num_members);
+            for(uint64_t m = first; m < first + count; m++)
+            {
+                EventGroupMemberRecord member;
+                member.id.value = rocprofvis_dm_get_property_as_uint64(
+                    groups, kRPVDMEventGroupMemberIdUInt64Indexed, m);
+                member.track_id = rocprofvis_dm_get_property_as_uint64(
+                    groups, kRPVDMEventGroupMemberTrackIdUInt64Indexed, m);
+                member.start = rocprofvis_dm_get_property_as_uint64(
+                    groups, kRPVDMEventGroupMemberTimestampUInt64Indexed, m);
+                member.end = rocprofvis_dm_get_property_as_uint64(
+                    groups, kRPVDMEventGroupMemberEndTimestampUInt64Indexed, m);
+                member.level = rocprofvis_dm_get_property_as_uint64(
+                    groups, kRPVDMEventGroupMemberLevelUInt64Indexed, m);
+                member.flags = rocprofvis_dm_get_property_as_uint64(
+                    groups, kRPVDMEventGroupMemberFlagsUInt64Indexed, m);
+                REQUIRE(g ==
+                        rocprofvis_dm_get_property_as_uint64(
+                            groups, kRPVDMEventGroupMemberGroupIndexUInt64Indexed, m));
+                char* symbol = nullptr;
+                REQUIRE(
+                    kRocProfVisDmResultSuccess ==
+                    rocprofvis_dm_get_property_as_charptr(
+                        groups, kRPVDMEventGroupMemberSymbolCharPtrIndexed, m, &symbol));
+                REQUIRE(symbol != nullptr);
+                member.symbol = symbol;
+                group.members.push_back(member);
+            }
+            out.groups.push_back(group);
+        }
+        REQUIRE(next_member == num_members);
+        REQUIRE(kRocProfVisDmResultSuccess ==
+                rocprofvis_dm_delete_event_groups(trace, id));
+        rocprofvis_dm_eventgroups_t deleted = nullptr;
+        REQUIRE(kRocProfVisDmResultNotLoaded ==
+                rocprofvis_dm_get_property_as_handle(trace, kRPVDMEventGroupsHandleByID,
+                                                     id, &deleted));
+    }
+    rocprofvis_db_future_free(object2wait);
+    return result;
+}
+
+std::string
+DescribeEventGroupMember(const EventGroupMemberRecord& member)
+{
+    return fmt::format("event 0x{:x} track {} [{}, {}] level {} flags {} '{}'",
+                       member.id.value, member.track_id, member.start, member.end,
+                       member.level, member.flags, member.symbol);
+}
+
+// Returns the first difference between two results, or an empty string.
+// Flags are compared only when compare_flags is set.
+std::string
+EventGroupsDifference(const EventGroupsRecord& a, const EventGroupsRecord& b,
+                      bool compare_flags)
+{
+    if(a.matched != b.matched)
+    {
+        return fmt::format("matched {} != {}", a.matched, b.matched);
+    }
+    if(a.groups.size() != b.groups.size())
+    {
+        return fmt::format("group count {} != {}", a.groups.size(), b.groups.size());
+    }
+    for(size_t g = 0; g < a.groups.size(); g++)
+    {
+        const EventGroupRecord& ga = a.groups[g];
+        const EventGroupRecord& gb = b.groups[g];
+        if(ga.group_id != gb.group_id || ga.node != gb.node ||
+           ga.members.size() != gb.members.size())
+        {
+            return fmt::format("group {}: id {}/{} node {}/{} members {}/{}", g,
+                               ga.group_id, gb.group_id, ga.node, gb.node,
+                               ga.members.size(), gb.members.size());
+        }
+        for(size_t m = 0; m < ga.members.size(); m++)
+        {
+            const EventGroupMemberRecord& ma = ga.members[m];
+            const EventGroupMemberRecord& mb = gb.members[m];
+            if(ma.id.value != mb.id.value || ma.track_id != mb.track_id ||
+               ma.start != mb.start || ma.end != mb.end || ma.level != mb.level ||
+               ma.symbol != mb.symbol || (compare_flags && ma.flags != mb.flags))
+            {
+                return fmt::format("group {} member {}: {} != {}", ga.group_id, m,
+                                   DescribeEventGroupMember(ma),
+                                   DescribeEventGroupMember(mb));
+            }
+        }
+    }
+    return std::string();
+}
+
+bool
+EventGroupMemberInWindow(const rocprofvis_dm_event_group_request_t& request,
+                         const EventGroupMemberRecord&              member)
+{
+    return !request.has_window ||
+           (member.start <= request.end && member.end >= request.start);
+}
+
+// True when the member alone selects its group under the request.
+bool
+EventGroupMemberMatches(const rocprofvis_dm_event_group_request_t& request,
+                        const EventGroupMemberRecord&              member)
+{
+    if(request.num_events > 0)
+    {
+        for(uint32_t i = 0; i < request.num_events; i++)
+        {
+            if(request.events[i].value == member.id.value)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    if(!EventGroupMemberInWindow(request, member))
+    {
+        return false;
+    }
+    if(request.num_tracks > 0 &&
+       std::find(request.tracks, request.tracks + request.num_tracks, member.track_id) ==
+           request.tracks + request.num_tracks)
+    {
+        return false;
+    }
+    if(request.num_operations > 0 &&
+       std::find(request.operations, request.operations + request.num_operations,
+                 (rocprofvis_dm_event_operation_t) member.id.bitfield.event_op) ==
+           request.operations + request.num_operations)
+    {
+        return false;
+    }
+    return true;
+}
+
+// Returns the first broken rule of a result, or an empty string: group order,
+// member order, member node, and the meaning of every member flag.
+std::string
+EventGroupsRuleViolation(const EventGroupsRecord&                   result,
+                         const rocprofvis_dm_event_group_request_t& request)
+{
+    if(request.max_groups == 0 && result.matched != result.groups.size())
+    {
+        return fmt::format("matched {} != group count {} without a limit", result.matched,
+                           result.groups.size());
+    }
+    if(request.max_groups != 0 &&
+       result.groups.size() != std::min<uint64_t>(request.max_groups, result.matched))
+    {
+        return fmt::format("group count {} with limit {} and {} matched",
+                           result.groups.size(), request.max_groups, result.matched);
+    }
+    for(size_t g = 0; g < result.groups.size(); g++)
+    {
+        const EventGroupRecord& group = result.groups[g];
+        if(group.members.size() < 2)
+        {
+            return fmt::format("group {} has {} members", group.group_id,
+                               group.members.size());
+        }
+        if(g > 0 && result.groups[g - 1].members[0].start > group.members[0].start)
+        {
+            return fmt::format("group {} starts before the group ahead of it",
+                               group.group_id);
+        }
+        bool requested = false;
+        for(size_t m = 0; m < group.members.size(); m++)
+        {
+            const EventGroupMemberRecord& member = group.members[m];
+            if(member.id.bitfield.event_node != group.node)
+            {
+                return fmt::format("group {} member on node {}", group.group_id,
+                                   (uint32_t) member.id.bitfield.event_node);
+            }
+            if(m > 0 && group.members[m - 1].start > member.start)
+            {
+                return fmt::format("group {} member {} is out of start order",
+                                   group.group_id, m);
+            }
+            if(((member.flags & kRPVDMEventGroupMemberSource) != 0) != (m == 0))
+            {
+                return fmt::format("group {} member {} source flag: {}", group.group_id,
+                                   m, DescribeEventGroupMember(member));
+            }
+            if(((member.flags & kRPVDMEventGroupMemberInWindow) != 0) !=
+               EventGroupMemberInWindow(request, member))
+            {
+                return fmt::format("group {} member {} window flag: {}", group.group_id,
+                                   m, DescribeEventGroupMember(member));
+            }
+            if(((member.flags & kRPVDMEventGroupMemberRequested) != 0) !=
+               EventGroupMemberMatches(request, member))
+            {
+                return fmt::format("group {} member {} requested flag: {}",
+                                   group.group_id, m, DescribeEventGroupMember(member));
+            }
+            requested =
+                requested || (member.flags & kRPVDMEventGroupMemberRequested) != 0;
+        }
+        if(!requested)
+        {
+            return fmt::format("group {} has no requested member", group.group_id);
+        }
+    }
+    return std::string();
+}
+
+// Builds what a request must return from the unfiltered result: every group
+// with a matching member, in the same order, cut to max_groups.
+EventGroupsRecord
+ExpectedEventGroups(const EventGroupsRecord&                   all_groups,
+                    const rocprofvis_dm_event_group_request_t& request)
+{
+    EventGroupsRecord expected;
+    for(const EventGroupRecord& group : all_groups.groups)
+    {
+        bool selected = false;
+        for(const EventGroupMemberRecord& member : group.members)
+        {
+            selected = selected || EventGroupMemberMatches(request, member);
+        }
+        if(selected)
+        {
+            expected.matched++;
+            if(request.max_groups == 0 || expected.groups.size() < request.max_groups)
+            {
+                expected.groups.push_back(group);
+            }
+        }
+    }
+    return expected;
+}
+
+// Runs a request with the index and with the database, requires both to return
+// the same groups and flags, and returns the index result.
+EventGroupsRecord
+ReadEventGroupsFromBothSources(rocprofvis_dm_trace_t trace, rocprofvis_dm_database_t db,
+                               const rocprofvis_dm_event_group_request_t& request)
+{
+    rocprofvis_dm_event_group_request_t index_request    = request;
+    rocprofvis_dm_event_group_request_t database_request = request;
+    index_request.source                                 = kRPVDMEventGroupSourceIndex;
+    database_request.source                              = kRPVDMEventGroupSourceDatabase;
+
+    EventGroupsRecord from_index;
+    EventGroupsRecord from_database;
+    auto              t1 = std::chrono::steady_clock::now();
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            ReadEventGroups(trace, db, index_request, from_index));
+    auto t2 = std::chrono::steady_clock::now();
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            ReadEventGroups(trace, db, database_request, from_database));
+    auto                          t3            = std::chrono::steady_clock::now();
+    std::chrono::duration<double> index_time    = t2 - t1;
+    std::chrono::duration<double> database_time = t3 - t2;
+    spdlog::info(ANSI_COLOR_MAGENTA "{0} groups ({1} matched): index {2:.6f}s, database "
+                                    "{3:.6f}s" ANSI_COLOR_RESET,
+                 from_index.groups.size(), from_index.matched, index_time.count(),
+                 database_time.count());
+    std::string difference = EventGroupsDifference(from_index, from_database, true);
+    INFO("index and database differ: " << difference);
+    REQUIRE(difference.empty());
+    return from_index;
+}
+
+// Runs a request with both sources and checks it against the rules and against
+// the groups expected from the unfiltered result.
+EventGroupsRecord
+CheckEventGroupRequest(rocprofvis_dm_trace_t trace, rocprofvis_dm_database_t db,
+                       const EventGroupsRecord&                   all_groups,
+                       const rocprofvis_dm_event_group_request_t& request,
+                       const char*                                description)
+{
+    spdlog::info("Event groups: {}", description);
+    EventGroupsRecord result    = ReadEventGroupsFromBothSources(trace, db, request);
+    std::string       violation = EventGroupsRuleViolation(result, request);
+    INFO(description << ": " << violation);
+    REQUIRE(violation.empty());
+    std::string difference =
+        EventGroupsDifference(result, ExpectedEventGroups(all_groups, request), false);
+    INFO(description << ": not the expected groups: " << difference);
+    REQUIRE(difference.empty());
+    return result;
+}
+
+// One event record of a track slice.
+struct TrackEventRecord
+{
+    uint64_t id;
+    uint64_t start;
+    uint64_t end;
+    uint64_t level;
+};
+
+// Reads the events of one track in [start, end].
+std::vector<TrackEventRecord>
+ReadTrackEvents(rocprofvis_dm_trace_t trace, rocprofvis_dm_database_t db,
+                uint32_t track_id, rocprofvis_dm_timestamp_t start,
+                rocprofvis_dm_timestamp_t end)
+{
+    std::vector<TrackEventRecord> events;
+    rocprofvis_dm_track_t         track = nullptr;
+    uint64_t                      num_tracks =
+        rocprofvis_dm_get_property_as_uint64(trace, kRPVDMNumberOfTracksUInt64, 0);
+    for(uint64_t i = 0; i < num_tracks && track == nullptr; i++)
+    {
+        rocprofvis_dm_track_t candidate =
+            rocprofvis_dm_get_property_as_handle(trace, kRPVDMTrackHandleIndexed, i);
+        if(candidate && rocprofvis_dm_get_property_as_uint64(
+                            candidate, kRPVDMTrackIdUInt64, 0) == track_id)
+        {
+            track = candidate;
+        }
+    }
+    REQUIRE(track != nullptr);
+    rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(nullptr);
+    REQUIRE(object2wait);
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_db_read_trace_slice_async(db, start, end,
+                                                 kRocProfVisDmHashedTimestampTagAnalysis,
+                                                 1, &track_id, object2wait));
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_db_future_wait(object2wait, UINT64_MAX));
+    rocprofvis_dm_slice_t slice = rocprofvis_dm_get_property_as_handle(
+        track, kRPVDMSliceHandleTimed,
+        rocprofvis_dm_hash_combine_timestamp(start, end,
+                                             kRocProfVisDmHashedTimestampTagAnalysis));
+    REQUIRE(slice != nullptr);
+    uint64_t num_records =
+        rocprofvis_dm_get_property_as_uint64(slice, kRPVDMNumberOfRecordsUInt64, 0);
+    for(uint64_t i = 0; i < num_records; i++)
+    {
+        TrackEventRecord record;
+        record.id =
+            rocprofvis_dm_get_property_as_uint64(slice, kRPVDMEventIdUInt64Indexed, i);
+        record.start =
+            rocprofvis_dm_get_property_as_uint64(slice, kRPVDMTimestampUInt64Indexed, i);
+        record.end = record.start + rocprofvis_dm_get_property_as_int64(
+                                        slice, kRPVDMEventDurationInt64Indexed, i);
+        record.level =
+            rocprofvis_dm_get_property_as_uint64(slice, kRPVDMEventLevelUInt64Indexed, i);
+        events.push_back(record);
+    }
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_dm_delete_time_slice_handle(trace, track_id, slice));
+    rocprofvis_db_future_free(object2wait);
+    return events;
+}
+
 struct RocProfVisDMFixture
 {
     mutable rocprofvis_dm_trace_t           m_trace = nullptr;
@@ -318,6 +748,9 @@ struct RocProfVisDMFixture
     mutable rocprofvis_dm_timestamp_t       m_end_time;
     mutable rocprofvis_db_num_of_tracks_t   m_num_tracks;
     mutable rocprofvis_db_track_selection_t m_tracks_selection;
+    // Event groups of the whole trace, read by "Event Groups Whole Trace"
+    mutable bool              m_event_groups_supported = false;
+    mutable EventGroupsRecord m_all_event_groups;
 };
 
 TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests")
@@ -561,15 +994,16 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
         rocprofvis_dm_timestamp_t end_time   = m_end_time;
         GenerateRandomSlice(m_trace, m_num_tracks, m_tracks_selection, start_time,
                             end_time);
+        const std::string      target = SamplePath("trimmed.db");
         rocprofvis_dm_result_t result = rocprofvis_db_trim_save_async(
-            m_db, start_time, (start_time + ((end_time - start_time) / 2)),
-            "sample/trimmed.db", object2wait);
+            m_db, start_time, (start_time + ((end_time - start_time) / 2)), target.c_str(),
+            object2wait);
         REQUIRE(result == kRocProfVisDmResultSuccess);
 
         rocprofvis_dm_result_t read_wait =
             rocprofvis_db_future_wait(object2wait, UINT64_MAX);
         REQUIRE(kRocProfVisDmResultSuccess == read_wait);
-        std::filesystem::remove("sample/trimmed.db");
+        std::filesystem::remove(target);
 
         rocprofvis_db_future_free(object2wait);
     }
@@ -610,7 +1044,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
     SECTION("Trim Trace Over Existing File")
     {
         PrintHeader("Trim trace over an existing file");
-        const std::string target      = "sample/trimmed_existing.db";
+        const std::string target      = SamplePath("trimmed_existing.db");
         const std::string old_content = "not a trace";
         {
             std::ofstream existing(target, std::ios::binary);
@@ -633,14 +1067,19 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
     }
 
     // A trim to a path whose database can't be opened fails instead of waiting
-    // forever for a connection.
+    // forever for a connection. The parent is a regular file, so neither reader
+    // can create the directory or open the database.
     // Fixture Reads:  m_db, m_start_time, m_end_time
     SECTION("Trim Trace To Unopenable Path")
     {
         PrintHeader("Trim trace to a path that can't be opened");
-        const std::filesystem::path missing_dir = "sample/missing_trim_directory";
-        const std::string           target      = (missing_dir / "trimmed.db").string();
-        REQUIRE_FALSE(std::filesystem::exists(missing_dir));
+        const std::filesystem::path parent_file = SamplePath("trim_parent_is_a_file");
+        const std::string           target      = (parent_file / "trimmed.db").string();
+        REQUIRE_FALSE(std::filesystem::exists(parent_file));
+        {
+            std::ofstream file(parent_file, std::ios::binary);
+            file << "not a directory";
+        }
 
         rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(db_progress);
         REQUIRE(nullptr != object2wait);
@@ -648,11 +1087,13 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
             m_db, m_start_time, m_start_time + ((m_end_time - m_start_time) / 2),
             target.c_str(), object2wait);
         REQUIRE(result == kRocProfVisDmResultSuccess);
-        REQUIRE(rocprofvis_db_future_wait(object2wait, UINT64_MAX) !=
-                kRocProfVisDmResultSuccess);
+        rocprofvis_dm_result_t wait_result = rocprofvis_db_future_wait(object2wait, UINT64_MAX);
         rocprofvis_db_future_free(object2wait);
 
-        REQUIRE_FALSE(std::filesystem::exists(missing_dir));
+        bool parent_still_a_file = std::filesystem::is_regular_file(parent_file);
+        std::filesystem::remove(parent_file);
+        REQUIRE(wait_result != kRocProfVisDmResultSuccess);
+        REQUIRE(parent_still_a_file);
     }
 
     // Reads each selected track's full time range one at a time, measuring read
@@ -1146,6 +1587,482 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
         }
     }
 
+    // Rejects malformed event group requests before any work is queued, so the
+    // future stays free. Runs on every database type.
+    // Fixture Reads: m_trace, m_db
+    SECTION("Event Groups Invalid Requests")
+    {
+        PrintHeader("Event Groups Invalid Requests");
+        rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(nullptr);
+        REQUIRE(object2wait);
+        rocprofvis_dm_event_groups_id_t     id          = 0;
+        rocprofvis_dm_track_id_t            track       = 0;
+        rocprofvis_dm_event_operation_t     no_op       = kRocProfVisDmOperationNoOp;
+        rocprofvis_dm_event_operation_t     past_ops    = kRocProfVisDmNumOperation;
+        rocprofvis_dm_event_id_t            no_op_event = {};
+        rocprofvis_dm_event_group_request_t valid       = {};
+
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, nullptr, object2wait, &id));
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &valid, nullptr, &id));
+        REQUIRE(
+            kRocProfVisDmResultInvalidParameter ==
+            rocprofvis_db_read_event_groups_async(m_db, &valid, object2wait, nullptr));
+
+        rocprofvis_dm_event_group_request_t request = valid;
+        request.num_tracks                          = 1;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request                = valid;
+        request.num_operations = 1;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request            = valid;
+        request.num_events = 1;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request            = valid;
+        request.has_window = 1;
+        request.start      = 10;
+        request.end        = 9;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request        = valid;
+        request.source = (rocprofvis_dm_event_group_source_t) 7;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request                = valid;
+        request.num_operations = 1;
+        request.operations     = &no_op;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request.operations = &past_ops;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+        request            = valid;
+        request.num_events = 1;
+        request.events     = &no_op_event;
+        REQUIRE(kRocProfVisDmResultInvalidParameter ==
+                rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id));
+
+        spdlog::info("Valid request still runs on the same future");
+        request            = valid;
+        request.num_tracks = 1;
+        request.tracks     = &track;
+        rocprofvis_dm_result_t result =
+            rocprofvis_db_read_event_groups_async(m_db, &request, object2wait, &id);
+        REQUIRE((kRocProfVisDmResultSuccess == result ||
+                 kRocProfVisDmResultNotSupported == result));
+        REQUIRE(result == rocprofvis_db_future_wait(object2wait, UINT64_MAX));
+        if(kRocProfVisDmResultSuccess == result)
+        {
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_dm_delete_event_groups(m_trace, id));
+        }
+        rocprofvis_db_future_free(object2wait);
+    }
+
+    // Reads the event groups of the whole trace with both sources and checks
+    // the group and member rules, member placement against track slices, and
+    // that every member is in the window and requested.
+    // Fixture Reads:  m_trace, m_db
+    // Fixture Writes: m_event_groups_supported, m_all_event_groups
+    SECTION("Event Groups Whole Trace")
+    {
+        PrintHeader("Event Groups Whole Trace");
+        rocprofvis_dm_event_group_request_t request = {};
+        EventGroupsRecord                   probe;
+        rocprofvis_dm_result_t result = ReadEventGroups(m_trace, m_db, request, probe);
+        REQUIRE((kRocProfVisDmResultSuccess == result ||
+                 kRocProfVisDmResultNotSupported == result));
+        m_event_groups_supported = (kRocProfVisDmResultSuccess == result);
+        if(!m_event_groups_supported)
+        {
+            spdlog::info(ANSI_COLOR_YELLOW
+                         "Event groups are not supported by this database, open it with "
+                         "--use_profiler_hub to test them" ANSI_COLOR_RESET);
+        }
+        else
+        {
+            m_all_event_groups = ReadEventGroupsFromBothSources(m_trace, m_db, request);
+            std::string violation = EventGroupsRuleViolation(m_all_event_groups, request);
+            INFO(violation);
+            REQUIRE(violation.empty());
+            REQUIRE(EventGroupsDifference(probe, m_all_event_groups, true).empty());
+            spdlog::info(ANSI_COLOR_GREEN "Trace has {} event groups" ANSI_COLOR_RESET,
+                         m_all_event_groups.groups.size());
+
+            size_t num_checked = 0;
+            for(size_t g = 0; g < m_all_event_groups.groups.size() && num_checked < 4;
+                g += std::max<size_t>(1, m_all_event_groups.groups.size() / 4))
+            {
+                for(const EventGroupMemberRecord& member :
+                    m_all_event_groups.groups[g].members)
+                {
+                    std::vector<TrackEventRecord> events =
+                        ReadTrackEvents(m_trace, m_db, (uint32_t) member.track_id,
+                                        member.start, member.end);
+                    std::vector<TrackEventRecord>::iterator it =
+                        std::find_if(events.begin(), events.end(),
+                                     [&member](const TrackEventRecord& record) {
+                                         return record.id == member.id.value;
+                                     });
+                    INFO("member " << DescribeEventGroupMember(member));
+                    REQUIRE(it != events.end());
+                    REQUIRE(it->start == member.start);
+                    REQUIRE(it->end == member.end);
+                    REQUIRE(it->level == member.level);
+                }
+                num_checked++;
+            }
+        }
+    }
+
+    // Restricts event groups to time windows: inside one member, across several
+    // groups, and after the trace end.
+    // Fixture Reads: m_trace, m_db, m_end_time, m_event_groups_supported,
+    //        m_all_event_groups
+    SECTION("Event Groups Time Window")
+    {
+        PrintHeader("Event Groups Time Window");
+        if(m_event_groups_supported && !m_all_event_groups.groups.empty())
+        {
+            const std::vector<EventGroupRecord>& all    = m_all_event_groups.groups;
+            const EventGroupRecord&              group  = all[all.size() / 2];
+            const EventGroupMemberRecord&        member = group.members.back();
+
+            rocprofvis_dm_event_group_request_t request = {};
+            request.has_window                          = 1;
+            request.start                               = member.start;
+            request.end                                 = member.end;
+            EventGroupsRecord result                    = CheckEventGroupRequest(
+                m_trace, m_db, m_all_event_groups, request, "window of one member");
+            REQUIRE(std::find_if(result.groups.begin(), result.groups.end(),
+                                 [&group](const EventGroupRecord& found) {
+                                     return found.group_id == group.group_id &&
+                                            found.node == group.node;
+                                 }) != result.groups.end());
+
+            const EventGroupRecord& last =
+                all[std::min(all.size() - 1, all.size() / 4 + 5)];
+            request.start = all[all.size() / 4].members[0].start;
+            request.end   = last.members[0].start;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "window over several groups");
+            REQUIRE(result.groups.size() >= 1);
+
+            request.start = m_end_time + 1;
+            request.end   = m_end_time + 1000;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "window after the trace end");
+            REQUIRE(result.groups.empty());
+            REQUIRE(result.matched == 0);
+        }
+    }
+
+    // Restricts event groups to tracks, alone and combined with a window, and
+    // to a track id that does not exist.
+    // Fixture Reads: m_trace, m_db, m_event_groups_supported, m_all_event_groups
+    SECTION("Event Groups Tracks")
+    {
+        PrintHeader("Event Groups Tracks");
+        if(m_event_groups_supported && !m_all_event_groups.groups.empty())
+        {
+            const EventGroupRecord& group =
+                m_all_event_groups.groups[m_all_event_groups.groups.size() / 3];
+            std::vector<rocprofvis_dm_track_id_t> tracks;
+            for(const EventGroupMemberRecord& member : group.members)
+            {
+                if(std::find(tracks.begin(), tracks.end(), member.track_id) ==
+                   tracks.end())
+                {
+                    tracks.push_back((rocprofvis_dm_track_id_t) member.track_id);
+                }
+            }
+
+            rocprofvis_dm_event_group_request_t request = {};
+            request.num_tracks                          = 1;
+            request.tracks                              = &tracks[0];
+            EventGroupsRecord result                    = CheckEventGroupRequest(
+                m_trace, m_db, m_all_event_groups, request, "one track");
+            REQUIRE(!result.groups.empty());
+
+            request.num_tracks = (uint32_t) tracks.size();
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "all tracks of one group");
+            REQUIRE(!result.groups.empty());
+
+            request.has_window = 1;
+            request.start      = group.members[0].start;
+            request.end        = group.members[0].end;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "tracks and window");
+            REQUIRE(!result.groups.empty());
+
+            rocprofvis_dm_track_id_t unknown_track = 0xFFFFFFF;
+            request                                = {};
+            request.num_tracks                     = 1;
+            request.tracks                         = &unknown_track;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "unknown track");
+            REQUIRE(result.groups.empty());
+        }
+    }
+
+    // Restricts event groups to each operation present in the trace, to all of
+    // them at once, and to an operation no member has.
+    // Fixture Reads: m_trace, m_db, m_event_groups_supported, m_all_event_groups
+    SECTION("Event Groups Operations")
+    {
+        PrintHeader("Event Groups Operations");
+        if(m_event_groups_supported && !m_all_event_groups.groups.empty())
+        {
+            std::vector<rocprofvis_dm_event_operation_t> present;
+            for(const EventGroupRecord& group : m_all_event_groups.groups)
+            {
+                for(const EventGroupMemberRecord& member : group.members)
+                {
+                    rocprofvis_dm_event_operation_t op =
+                        (rocprofvis_dm_event_operation_t) member.id.bitfield.event_op;
+                    if(std::find(present.begin(), present.end(), op) == present.end())
+                    {
+                        present.push_back(op);
+                    }
+                }
+            }
+
+            rocprofvis_dm_event_group_request_t request = {};
+            request.num_operations                      = 1;
+            for(rocprofvis_dm_event_operation_t& op : present)
+            {
+                request.operations       = &op;
+                std::string description  = fmt::format("operation {}", (uint32_t) op);
+                EventGroupsRecord result = CheckEventGroupRequest(
+                    m_trace, m_db, m_all_event_groups, request, description.c_str());
+                REQUIRE(!result.groups.empty());
+            }
+
+            request.num_operations   = (uint32_t) present.size();
+            request.operations       = present.data();
+            EventGroupsRecord result = CheckEventGroupRequest(
+                m_trace, m_db, m_all_event_groups, request, "all present operations");
+            REQUIRE(result.groups.size() == m_all_event_groups.groups.size());
+
+            rocprofvis_dm_event_operation_t absent = kRocProfVisDmOperationNoOp;
+            for(uint32_t op = kRocProfVisDmOperationLaunch;
+                op < kRocProfVisDmNumOperation; op++)
+            {
+                if(op != kRocProfVisDmOperationLaunchSample &&
+                   std::find(present.begin(), present.end(),
+                             (rocprofvis_dm_event_operation_t) op) == present.end())
+                {
+                    absent = (rocprofvis_dm_event_operation_t) op;
+                    break;
+                }
+            }
+            if(absent != kRocProfVisDmOperationNoOp)
+            {
+                request.num_operations = 1;
+                request.operations     = &absent;
+                result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups,
+                                                request, "operation without members");
+                REQUIRE(result.groups.empty());
+            }
+        }
+    }
+
+    // Requests event groups by member events: returns whole groups, ignores
+    // tracks and operations, uses the window only for flags, and returns
+    // nothing for events without a group.
+    // Fixture Reads: m_trace, m_db, m_start_time, m_end_time, m_event_groups_supported,
+    //        m_all_event_groups
+    SECTION("Event Groups Requested Events")
+    {
+        PrintHeader("Event Groups Requested Events");
+        if(m_event_groups_supported && !m_all_event_groups.groups.empty())
+        {
+            const std::vector<EventGroupRecord>&  all    = m_all_event_groups.groups;
+            const EventGroupRecord&               group  = all[all.size() / 2];
+            std::vector<rocprofvis_dm_event_id_t> events = { group.members.back().id };
+
+            rocprofvis_dm_event_group_request_t request = {};
+            request.num_events                          = 1;
+            request.events                              = events.data();
+            EventGroupsRecord result                    = CheckEventGroupRequest(
+                m_trace, m_db, m_all_event_groups, request, "one member event");
+            REQUIRE(result.groups.size() == 1);
+            REQUIRE(result.groups[0].group_id == group.group_id);
+            REQUIRE(result.groups[0].node == group.node);
+
+            events.push_back(all.front().members[0].id);
+            request.num_events = (uint32_t) events.size();
+            request.events     = events.data();
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "events of two groups");
+            REQUIRE(result.groups.size() == (all.size() > 1 ? 2 : 1));
+
+            rocprofvis_dm_track_id_t        unknown_track = 0xFFFFFFF;
+            rocprofvis_dm_event_operation_t other_op =
+                (group.members.back().id.bitfield.event_op ==
+                 kRocProfVisDmOperationDispatch)
+                    ? kRocProfVisDmOperationMemoryCopy
+                    : kRocProfVisDmOperationDispatch;
+            request.num_tracks     = 1;
+            request.tracks         = &unknown_track;
+            request.num_operations = 1;
+            request.operations     = &other_op;
+            request.has_window     = 1;
+            request.start          = m_end_time + 1;
+            request.end            = m_end_time + 1000;
+            result =
+                CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                       "events with ignored tracks, operations and an "
+                                       "outside window");
+            REQUIRE(result.groups.size() == (all.size() > 1 ? 2 : 1));
+
+            rocprofvis_dm_event_id_t other_node = group.members.back().id;
+            other_node.bitfield.event_node      = 200;
+            request                             = {};
+            request.num_events                  = 1;
+            request.events                      = &other_node;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "event on an unknown node");
+            REQUIRE(result.groups.empty());
+
+            const EventGroupMemberRecord& member       = group.members[0];
+            std::vector<TrackEventRecord> track_events = ReadTrackEvents(
+                m_trace, m_db, (uint32_t) member.track_id, m_start_time, m_end_time);
+            rocprofvis_dm_event_id_t ungrouped = {};
+            for(const TrackEventRecord& record : track_events)
+            {
+                bool grouped = false;
+                for(size_t g = 0; g < all.size() && !grouped; g++)
+                {
+                    for(const EventGroupMemberRecord& candidate : all[g].members)
+                    {
+                        grouped = grouped || candidate.id.value == record.id;
+                    }
+                }
+                if(!grouped)
+                {
+                    ungrouped.value = record.id;
+                    break;
+                }
+            }
+            if(ungrouped.value != 0)
+            {
+                request.events = &ungrouped;
+                result         = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups,
+                                                        request, "event without a group");
+                REQUIRE(result.groups.empty());
+                REQUIRE(result.matched == 0);
+            }
+            else
+            {
+                spdlog::info("Every event of track {} is grouped", member.track_id);
+            }
+        }
+    }
+
+    // Limits the number of returned groups, alone and with a window, and
+    // checks the matched count is taken before the limit.
+    // Fixture Reads: m_trace, m_db, m_event_groups_supported, m_all_event_groups
+    SECTION("Event Groups Max Groups")
+    {
+        PrintHeader("Event Groups Max Groups");
+        if(m_event_groups_supported && !m_all_event_groups.groups.empty())
+        {
+            const std::vector<EventGroupRecord>& all     = m_all_event_groups.groups;
+            rocprofvis_dm_event_group_request_t  request = {};
+            request.max_groups                           = 1;
+            EventGroupsRecord result                     = CheckEventGroupRequest(
+                m_trace, m_db, m_all_event_groups, request, "first group only");
+            REQUIRE(result.groups.size() == 1);
+            REQUIRE(result.matched == all.size());
+
+            request.max_groups = (uint32_t) std::max<size_t>(1, all.size() - 1);
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "all but the last group");
+            REQUIRE(result.matched == all.size());
+
+            request.max_groups = (uint32_t) all.size() + 10;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "limit above the group count");
+            REQUIRE(result.groups.size() == all.size());
+
+            request.max_groups = 2;
+            request.has_window = 1;
+            request.start      = all[all.size() / 4].members[0].start;
+            request.end        = all.back().members[0].start;
+            result = CheckEventGroupRequest(m_trace, m_db, m_all_event_groups, request,
+                                            "limit inside a window");
+            REQUIRE(result.groups.size() == std::min<uint64_t>(2, result.matched));
+        }
+    }
+
+    // Keeps event groups objects in the trace until deleted by id or all at
+    // once, with a unique id per request.
+    // Fixture Reads: m_trace, m_db, m_event_groups_supported
+    SECTION("Event Groups Object Lifetime")
+    {
+        PrintHeader("Event Groups Object Lifetime");
+        if(m_event_groups_supported)
+        {
+            REQUIRE(0 == rocprofvis_dm_get_property_as_uint64(
+                             m_trace, kRPVDMNumberOfEventGroupsObjectsUInt64, 0));
+            rocprofvis_dm_event_group_request_t request = {};
+            request.max_groups                          = 3;
+            rocprofvis_dm_event_groups_id_t ids[2]      = { 0, 0 };
+            for(rocprofvis_dm_event_groups_id_t& id : ids)
+            {
+                rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(nullptr);
+                REQUIRE(object2wait);
+                REQUIRE(kRocProfVisDmResultSuccess ==
+                        rocprofvis_db_read_event_groups_async(m_db, &request, object2wait,
+                                                              &id));
+                REQUIRE(kRocProfVisDmResultSuccess ==
+                        rocprofvis_db_future_wait(object2wait, UINT64_MAX));
+                rocprofvis_db_future_free(object2wait);
+                request.source = kRPVDMEventGroupSourceDatabase;
+            }
+            REQUIRE(ids[0] != ids[1]);
+            REQUIRE(2 == rocprofvis_dm_get_property_as_uint64(
+                             m_trace, kRPVDMNumberOfEventGroupsObjectsUInt64, 0));
+            for(rocprofvis_dm_event_groups_id_t id : ids)
+            {
+                rocprofvis_dm_eventgroups_t groups = rocprofvis_dm_get_property_as_handle(
+                    m_trace, kRPVDMEventGroupsHandleByID, id);
+                REQUIRE(groups != nullptr);
+                REQUIRE(id == rocprofvis_dm_get_property_as_uint64(
+                                  groups, kRPVDMEventGroupsIdUInt64, 0));
+            }
+            CheckMemoryFootprint(m_trace);
+
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_dm_delete_event_groups(m_trace, ids[0]));
+            REQUIRE(kRocProfVisDmResultNotLoaded ==
+                    rocprofvis_dm_delete_event_groups(m_trace, ids[0]));
+            REQUIRE(1 == rocprofvis_dm_get_property_as_uint64(
+                             m_trace, kRPVDMNumberOfEventGroupsObjectsUInt64, 0));
+            rocprofvis_dm_eventgroups_t groups = nullptr;
+            REQUIRE(kRocProfVisDmResultNotLoaded ==
+                    rocprofvis_dm_get_property_as_handle(
+                        m_trace, kRPVDMEventGroupsHandleByID, ids[0], &groups));
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_dm_get_property_as_handle(
+                        m_trace, kRPVDMEventGroupsHandleByID, ids[1], &groups));
+
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_dm_delete_all_event_groups(m_trace));
+            REQUIRE(0 == rocprofvis_dm_get_property_as_uint64(
+                             m_trace, kRPVDMNumberOfEventGroupsObjectsUInt64, 0));
+            REQUIRE(kRocProfVisDmResultNotLoaded ==
+                    rocprofvis_dm_get_property_as_handle(
+                        m_trace, kRPVDMEventGroupsHandleByID, ids[1], &groups));
+        }
+    }
+
     // Executes a SQL query against the database, validates the resulting table
     // has columns and rows, and prints the content.
     // Fixture Reads: m_trace, m_db
@@ -1429,13 +2346,13 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
         REQUIRE(kRocProfVisDmResultSuccess == build_result);
         REQUIRE(csv_query != nullptr);
 
-        const char* csv_path = "sample/test_export.csv";
+        const std::string csv_path = SamplePath("test_export.csv");
 
         rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(db_progress);
         REQUIRE(nullptr != object2wait);
 
-        rocprofvis_dm_result_t export_result =
-            rocprofvis_db_export_table_csv_async(m_db, csv_query, csv_path, object2wait);
+        rocprofvis_dm_result_t export_result = rocprofvis_db_export_table_csv_async(
+            m_db, csv_query, csv_path.c_str(), object2wait);
         REQUIRE(kRocProfVisDmResultSuccess == export_result);
         rocprofvis_dm_result_t wait_result =
             rocprofvis_db_future_wait(object2wait, UINT64_MAX);

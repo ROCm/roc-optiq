@@ -16,6 +16,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <vector>
 
 /*******************************Types******************************/
 
@@ -197,6 +198,45 @@ typedef struct {
     uint32_t                position;               // argument position
 }rocprofvis_db_argument_data_t;
 
+// rocprofvis_db_event_group_query_t is the database copy of rocprofvis_dm_event_group_request_t
+typedef struct {
+    rocprofvis_dm_timestamp_t start;                        // window start
+    rocprofvis_dm_timestamp_t end;                          // window end
+    bool has_window;                                        // true when start and end are set
+    std::vector<rocprofvis_dm_track_id_t> tracks;           // track ids
+    std::vector<rocprofvis_dm_event_operation_t> operations;// operations
+    std::vector<rocprofvis_dm_event_id_t> events;           // requested event ids
+    uint32_t max_groups;                                    // maximum number of groups, 0 for all
+    rocprofvis_dm_event_group_source_t source;              // what answers the request
+}rocprofvis_db_event_group_query_t;
+
+// rocprofvis_db_event_group_data_t is used to pass one event group from database to data model
+typedef struct {
+    uint64_t group_id;                              // group id, unique together with node
+    rocprofvis_dm_node_id_t node;                   // node index
+    uint32_t first_member;                          // index of the first member
+    uint32_t num_members;                           // number of members
+}rocprofvis_db_event_group_data_t;
+
+// rocprofvis_db_event_group_member_data_t is used to pass one event group member from database to data model
+typedef struct {
+    rocprofvis_dm_event_id_t id;                    // 52-bit event id, 8-bit node and 4-bit operation type
+    rocprofvis_dm_timestamp_t time;                 // start timestamp
+    rocprofvis_dm_timestamp_t end_time;             // end timestamp
+    rocprofvis_dm_track_id_t track_id;              // track id
+    rocprofvis_dm_index_t symbol_id;                // symbol index of array of strings
+    uint32_t group_index;                           // index of the member group
+    uint32_t flags;                                 // rocprofvis_dm_event_group_member_flags_t bits
+    rocprofvis_dm_event_level_t level;              // level in track
+}rocprofvis_db_event_group_member_data_t;
+
+// rocprofvis_db_event_groups_data_t is used to pass a complete event groups result from database to data model
+typedef struct {
+    uint64_t matched_count;                                         // groups matched before max_groups was applied
+    std::vector<rocprofvis_db_event_group_data_t> groups;           // groups
+    std::vector<rocprofvis_db_event_group_member_data_t> members;   // members of all groups
+}rocprofvis_db_event_groups_data_t;
+
 /***********************Trace to Database binding info******************************/
 
 
@@ -213,6 +253,7 @@ typedef rocprofvis_dm_stacktrace_t (*rocprofvis_dm_add_stacktrace_func_t) (const
 typedef rocprofvis_dm_extdata_t (*rocprofvis_dm_add_extdata_func_t) (const rocprofvis_dm_trace_t object, rocprofvis_dm_event_id_t event_id);
 typedef rocprofvis_dm_result_t (*rocprofvis_dm_add_extdata_record_func_t) (const rocprofvis_dm_extdata_t object, rocprofvis_db_ext_data_t& data);
 typedef rocprofvis_dm_result_t (*rocprofvis_dm_add_argdata_record_func_t) (const rocprofvis_dm_extdata_t object, rocprofvis_db_argument_data_t& data);
+typedef rocprofvis_dm_eventgroups_t (*rocprofvis_dm_add_event_groups_func_t) (const rocprofvis_dm_trace_t object, rocprofvis_dm_event_groups_id_t id, rocprofvis_db_event_groups_data_t& data);
 typedef rocprofvis_dm_table_t (*rocprofvis_dm_add_table_func_t) (const rocprofvis_dm_trace_t object, rocprofvis_dm_charptr_t query, rocprofvis_dm_charptr_t description);
 typedef rocprofvis_dm_result_t (*rocprofvis_dm_remove_table_func_t) (const rocprofvis_dm_trace_t object, rocprofvis_dm_charptr_t query);
 typedef rocprofvis_dm_table_row_t (*rocprofvis_dm_add_table_row_func_t) (const rocprofvis_dm_table_t object);
@@ -269,6 +310,7 @@ typedef struct
         rocprofvis_dm_add_extdata_func_t FuncAddExtData;                // Called by database query to add a extended data object to a list located in trace object
         rocprofvis_dm_add_extdata_record_func_t FuncAddExtDataRecord;   // Called by database query callback to add ext data record to ext data object
         rocprofvis_dm_add_argdata_record_func_t FuncAddArgDataRecord;   // Called by database query callback to add argument data record to ext data object
+        rocprofvis_dm_add_event_groups_func_t FuncAddEventGroups;       // Called by database query to move an event groups result into a new object located in trace object
         rocprofvis_dm_add_table_func_t FuncAddTable;                    // Called by database query to add a table object to a list located in trace object
         rocprofvis_dm_remove_table_func_t FuncRemoveTable;              // Called by database query to remove a table object from a list located in trace object
         rocprofvis_dm_add_table_row_func_t FuncAddTableRow;             // Called by database query callback to add new row to a table object

@@ -503,7 +503,10 @@ namespace DataModel
 				query_out =
 					"SELECT isl.instruction_source_line_uuid, "
 					"isl.instruction_uuid AS instruction_source_line_instruction_uuid, "
-					"isl.source_line_uuid AS instruction_source_line_source_line_uuid, "
+					// Every inline frame is returned so a chain has no gaps. A frame whose
+					// line number is unknown keeps its file and reports line UUID 0.
+					"CASE WHEN COALESCE(sl.line_number, 0) > 0 THEN isl.source_line_uuid "
+					"ELSE 0 END AS instruction_source_line_source_line_uuid, "
 					"COALESCE(isl.frame_index, 0) AS instruction_source_line_frame_index, "
 					"sl.source_file_uuid AS instruction_source_line_source_file_uuid "
 					"FROM compute_instruction_source_line isl "
@@ -512,8 +515,7 @@ namespace DataModel
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
 				query_out += params[0].param_str;
-				query_out += " AND COALESCE(sl.line_number, 0) > 0"
-					" ORDER BY isl.instruction_uuid, isl.frame_index";
+				query_out += " ORDER BY isl.instruction_uuid, isl.frame_index";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}

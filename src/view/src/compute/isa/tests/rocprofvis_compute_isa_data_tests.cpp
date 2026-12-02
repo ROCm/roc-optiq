@@ -380,6 +380,19 @@ TEST_CASE("ISA source locations choose the highest frame per instruction",
         REQUIRE(other_frame != nullptr);
         CHECK(other_frame->source_line_uuid == 501);
         CHECK(other_frame->source_file_uuid == 15);
+
+        // The chain-free map must select the same frame as the chain lookup.
+        const IsaDataBuilder::HighestSourceFrames highest =
+            IsaDataBuilder::BuildHighestSourceFrames(data);
+        REQUIRE(highest.count(10) ==
+                (entry.mappings.empty() ? size_t{ 0 } : size_t{ 1 }));
+        if(!entry.mappings.empty())
+        {
+            CHECK(highest.at(10).source_line_uuid == entry.source_line_id);
+            CHECK(highest.at(10).source_file_uuid == entry.source_file_id);
+        }
+        CHECK(highest.at(20).source_line_uuid == 501);
+        CHECK(highest.at(20).frame_index == 6);
     }
 }
 
@@ -847,6 +860,40 @@ TEST_CASE(
     CHECK(other_rows[0].sample_counts.total_count == 50);
     CHECK(other_rows[0].sample_counts.issue_count == 10);
     CHECK(other_rows[0].sample_counts.stall_count == 40);
+}
+
+TEST_CASE("A highest frame with an unknown line keeps its chain but maps no source line",
+          "[isa][source]")
+{
+    PcSamplingData data   = make_source_sampling_data();
+    data.pc_sample_states = { { 1, 10, 100, 80, 20 }, { 2, 20, 50, 10, 40 } };
+    // Instruction 10 was inlined from line 101 into a kernel line with no number.
+    data.instruction_source_lines = { { 10, 101, 11, 0 },
+                                      { 10, 0, 11, 1 },
+                                      { 20, 102, 11, 0 } };
+    auto isa_rows                 = IsaDataBuilder::BuildInstructions(data, 1);
+    IsaDataBuilder::UpdateSourceLocations(isa_rows, data);
+    REQUIRE(isa_rows.size() == 2);
+    REQUIRE(isa_rows[0].source_frames.size() == 2);
+    const InstructionSourceLine* highest =
+        IsaDataBuilder::HighestSourceFrame(isa_rows[0].source_frames);
+    REQUIRE(highest != nullptr);
+    CHECK(highest->frame_index == 1);
+    CHECK(highest->source_line_uuid == 0);
+    CHECK(highest->source_file_uuid == 11);
+    const InstructionSourceLine* inlined =
+        IsaDataBuilder::FindSourceFrame(isa_rows[0].source_frames, 0);
+    REQUIRE(inlined != nullptr);
+    CHECK(inlined->source_line_uuid == 101);
+
+    // The inlined line must not inherit the samples of the unmapped instruction.
+    auto source_rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    REQUIRE(source_rows.size() == 3);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(
+              source_rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 50);
+    CHECK(source_rows[0].sample_counts.total_count == 0);
+    CHECK(source_rows[1].sample_counts.total_count == 50);
+    CHECK(source_rows[2].sample_counts.total_count == 0);
 }
 
 TEST_CASE("Source sampling preserves missing counts and genuine zero observations",

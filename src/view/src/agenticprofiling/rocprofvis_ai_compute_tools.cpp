@@ -1763,24 +1763,23 @@ RankPcSamples(const PcSamplingData& data)
 // The first file the listed instructions map to whose line table has not been
 // read yet, or zero once every one of them has.
 uint64_t
-NextSourceFileToRead(const PcSamplingData&                            data,
-                     const std::vector<PcInstructionSamples>&         ranked,
-                     const IsaDataBuilder::SourceFramesByInstruction& located,
-                     size_t                                           shown)
+NextSourceFileToRead(const PcSamplingData&                      data,
+                     const std::vector<PcInstructionSamples>&   ranked,
+                     const IsaDataBuilder::HighestSourceFrames& located, size_t shown)
 {
     std::vector<uint64_t> files;
     for(size_t i = 0; i < shown && files.size() < ASSISTANT_PC_MAX_SOURCE_FILES; ++i)
     {
         auto found = located.find(ranked[i].instruction_uuid);
-        const InstructionSourceLine* frame =
-            found != located.end() ? IsaDataBuilder::HighestSourceFrame(found->second)
-                                   : nullptr;
-        if(frame == nullptr || frame->source_file_uuid == 0 ||
-           std::find(files.begin(), files.end(), frame->source_file_uuid) != files.end())
+        // A frame with an unknown line has no text to read from its file.
+        if(found == located.end() || found->second.source_file_uuid == 0 ||
+           found->second.source_line_uuid == 0 ||
+           std::find(files.begin(), files.end(), found->second.source_file_uuid) !=
+               files.end())
         {
             continue;
         }
-        files.push_back(frame->source_file_uuid);
+        files.push_back(found->second.source_file_uuid);
     }
     for(uint64_t file : files)
     {
@@ -1821,8 +1820,8 @@ FileName(const std::string& path)
 
 std::string
 FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
-                const std::vector<PcInstructionSamples>&         ranked,
-                const IsaDataBuilder::SourceFramesByInstruction& located, size_t shown)
+                const std::vector<PcInstructionSamples>&   ranked,
+                const IsaDataBuilder::HighestSourceFrames& located, size_t shown)
 {
     const PcSamplingData& data = kernel.pc_sampling_data;
 
@@ -1923,13 +1922,10 @@ FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
         std::string at = "?";
         std::string code;
         auto        where = located.find(entry.instruction_uuid);
-        const InstructionSourceLine* frame =
-            where != located.end() ? IsaDataBuilder::HighestSourceFrame(where->second)
-                                   : nullptr;
-        if(frame != nullptr)
+        if(where != located.end())
         {
-            auto       file     = files_by_uuid.find(frame->source_file_uuid);
-            auto       line     = lines_by_uuid.find(frame->source_line_uuid);
+            auto       file     = files_by_uuid.find(where->second.source_file_uuid);
+            auto       line     = lines_by_uuid.find(where->second.source_line_uuid);
             const bool has_file = file != files_by_uuid.end();
             const bool has_line = line != lines_by_uuid.end();
             const bool numbered = has_line && line->second->line_number != 0;
@@ -2124,8 +2120,8 @@ ToolKernelPcSamples(const AssistantToolContext& context, const jt::Json& args,
 
     const std::vector<PcInstructionSamples> ranked = RankPcSamples(data);
     const size_t                            shown  = std::min(ranked.size(), limit);
-    const IsaDataBuilder::SourceFramesByInstruction located =
-        IsaDataBuilder::BuildSourceLocations(data);
+    const IsaDataBuilder::HighestSourceFrames located =
+        IsaDataBuilder::BuildHighestSourceFrames(data);
     if(data.source_state == PcSamplingLayerState::kRead)
     {
         const uint64_t unread = NextSourceFileToRead(data, ranked, located, shown);

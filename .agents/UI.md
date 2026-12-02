@@ -1999,13 +1999,18 @@ Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs
 and sparse frame indices, so source-layer replacement cannot invalidate it.
 `HighestSourceFrame` chooses the current display and attribution default;
 `FindSourceFrame` resolves any recorded frame index for future frame selection.
-Both lookups keep the first recorded mapping when indices tie and return pointers
-valid until their owning frame vector changes. Widgets use the highest frame for
-highlighting, scroll indexing, and clicks; they do not cache a second pair of
-source IDs. Sampling attributes each instruction to that one frame. Duplicate
-mappings and inline
-frames cannot double-count observations. Instructions without a primary mapping
-or belonging to other files do not contribute. Source aggregation operates on
+`BuildHighestSourceFrames` owns only each instruction's highest frame, for
+source sampling and Ask Optiq, which need no chain. All three share one frame
+ordering and keep the first recorded mapping when indices tie; the two pointer
+lookups stay valid until their owning frame vector changes. Frame 0 is where the
+code was written and the highest index is the line in the kernel. A frame whose
+line number is unknown stays in the chain with its file UUID and source-line
+UUID 0. When that is the highest frame the instruction is unmapped; it does not
+fall back to an inlined frame. Widgets use the highest frame for highlighting,
+scroll indexing, and clicks; they do not cache a second pair of source IDs.
+Sampling attributes each instruction to that one frame, so duplicate mappings
+and inline frames cannot double-count observations. Instructions without a
+primary mapping or belonging to other files do not contribute. Source aggregation operates on
 source correlations and sample states, so it also works when these layers arrive
 before the ISA instruction text. Issued-sample normalization occurs per sample
 state before reasons are combined. Source counts and reason counts are summed,
@@ -2119,9 +2124,10 @@ column controls are retained, and a failed sampling layer adds Refetch sampling 
 Normal table headers open this menu on right-click. Retry
 requests are consumed during Update, and only the failed layer is queued. No
 sampling-details visibility toggle is restored.
-Source records with unknown or zero line numbers are omitted. ISA instructions
-that lack a valid source line remain visible and mouse-hoverable but cannot be
-selected for source correlation; hovering them clears the source-line hover.
+Source lines with unknown or zero line numbers are omitted from the source pane.
+ISA instructions with no mapping, or whose highest frame has an unknown line,
+remain visible and mouse-hoverable but cannot be selected for source
+correlation; hovering them clears the source-line hover.
 The row selectable allows overlap so text cells can receive their copy-menu
 interactions. Both widgets combine the selectable's click with the
 `CopyableTextUnformatted` return value, so clicking instruction text, offsets,
@@ -2799,8 +2805,8 @@ Layered, transport at the bottom and the panel at the top:
   `kernel_pc_samples` reads one kernel's PC samples - instructions ranked
   by samples, issued against stalled, the profiler's reasons, and the
   highest-`frame_index` source line the ISA View would show, through the shared
-  `IsaDataBuilder::BuildSourceLocations` chain map and `HighestSourceFrame`
-  selector - or says none
+  `IsaDataBuilder::BuildHighestSourceFrames` map (a highest frame with an
+  unknown line prints as `file:?`) - or says none
   were found, which is what a counter capture gives. A trace whose compute
   schema predates PC sampling (`kUnsupported`) is also reported as having
   none. A read that failed, whether it was this tool's or the ISA View's,
@@ -4109,7 +4115,8 @@ All under `agenticprofiling/`, compiled only with
 - `SamplingStateRenderer`, `HeaderTooltipText`, and static header renderer ->
   `compute/isa/rocprofvis_compute_sampling_state_renderer.h`.
 - `IsaDataBuilder`, `IsaDataBuilder::SourceFrames`,
-  `IsaDataBuilder::SourceFramesByInstruction` ->
+  `IsaDataBuilder::SourceFramesByInstruction`,
+  `IsaDataBuilder::HighestSourceFrames` ->
   `compute/isa/rocprofvis_compute_isa_data.h`.
 - `ComputeDataProvider`, `ComputeTableModel`, `ComputeTableCellModel`,
   `ComputePlotModel`, `ComputePlotAxisModel`, `ComputePlotSeriesModel`,

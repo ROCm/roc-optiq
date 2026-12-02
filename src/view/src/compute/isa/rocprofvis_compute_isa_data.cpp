@@ -43,23 +43,37 @@ IsaDataBuilder::BuildSourceLocations(const PcSamplingData& data)
     }
     for(auto& entry : source_locations)
     {
-        std::stable_sort(
-            entry.second.begin(), entry.second.end(),
-            [](const InstructionSourceLine& lhs, const InstructionSourceLine& rhs) {
-                return lhs.frame_index < rhs.frame_index;
-            });
+        std::stable_sort(entry.second.begin(), entry.second.end(), IsLowerSourceFrame);
     }
     return source_locations;
+}
+
+IsaDataBuilder::HighestSourceFrames
+IsaDataBuilder::BuildHighestSourceFrames(const PcSamplingData& data)
+{
+    HighestSourceFrames highest_frames;
+    for(const InstructionSourceLine& dep : data.instruction_source_lines)
+    {
+        const auto [entry, inserted] = highest_frames.emplace(dep.instruction_uuid, dep);
+        if(!inserted && IsLowerSourceFrame(entry->second, dep))
+        {
+            entry->second = dep;
+        }
+    }
+    return highest_frames;
+}
+
+bool
+IsaDataBuilder::IsLowerSourceFrame(const InstructionSourceLine& lhs,
+                                   const InstructionSourceLine& rhs)
+{
+    return lhs.frame_index < rhs.frame_index;
 }
 
 const InstructionSourceLine*
 IsaDataBuilder::HighestSourceFrame(const SourceFrames& frames)
 {
-    const auto frame = std::max_element(
-        frames.begin(), frames.end(),
-        [](const InstructionSourceLine& lhs, const InstructionSourceLine& rhs) {
-            return lhs.frame_index < rhs.frame_index;
-        });
+    const auto frame = std::max_element(frames.begin(), frames.end(), IsLowerSourceFrame);
     return frame != frames.end() ? &*frame : nullptr;
 }
 
@@ -594,14 +608,15 @@ void
 IsaDataBuilder::UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data)
 {
-    const auto source_locations = BuildSourceLocations(data);
+    SourceFramesByInstruction source_locations = BuildSourceLocations(data);
     for(IsaRow& row : rows)
     {
         row.source_frames.clear();
         const auto location_it = source_locations.find(row.id);
         if(location_it != source_locations.end())
         {
-            row.source_frames = location_it->second;
+            // Instruction UUIDs are unique per row, so each chain has one owner.
+            row.source_frames = std::move(location_it->second);
         }
     }
 }
@@ -730,7 +745,7 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
         StallReasonCounts reasons;
         bool              has_samples = false;
     };
-    const auto                                   locations = BuildSourceLocations(data);
+    const HighestSourceFrames locations = BuildHighestSourceFrames(data);
     std::unordered_map<uint64_t, SourceSampling> sampling_by_line;
     for(const SourceRow& row : rows)
     {
@@ -739,13 +754,12 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     for(const auto& [instruction_uuid, counts] : prepared.counts_by_instruction)
     {
         const auto location = locations.find(instruction_uuid);
-        const InstructionSourceLine* frame =
-            location != locations.end() ? HighestSourceFrame(location->second) : nullptr;
-        if(frame == nullptr || frame->source_file_uuid != source_file_uuid)
+        if(location == locations.end() ||
+           location->second.source_file_uuid != source_file_uuid)
         {
             continue;
         }
-        const auto line = sampling_by_line.find(frame->source_line_uuid);
+        const auto line = sampling_by_line.find(location->second.source_line_uuid);
         if(line == sampling_by_line.end())
         {
             continue;

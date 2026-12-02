@@ -196,6 +196,7 @@ constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
     "Map instruction_uuid through compute_instruction_source_line (highest "
     "frame_index).\n"
     "Equal indices keep the first mapping; include only the selected file's lines.\n"
+    "A highest frame with an unknown line number maps to no line.\n"
     "Sum total/issued/stalled counts and normalized reasons across mapped instructions.\n"
     "Normalize issued samples out of OTHER_WAIT per sample state before summing.\n"
     "T/I/S = line total/issued/stalled counts.\n"

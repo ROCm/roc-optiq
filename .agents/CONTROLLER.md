@@ -1162,7 +1162,8 @@ Property bank: `rocprofvis_controller_pc_sampling_data_properties_t`
 `__kRPVControllerPCSamplingPropertiesLast`). Its three groups have fixed high
 nibbles: source `0x10000000`, ISA `0x20000000`, and stalls `0x30000000`.
 Instruction/source correlation properties include both source-line and owning
-source-file UUIDs. Each ISA instruction line stores its instruction-type UUID
+source-file UUIDs, one row per inline frame. A frame whose line number is
+unknown has source-line UUID 0 and keeps its file UUID. Each ISA instruction line stores its instruction-type UUID
 as `std::optional<uint64_t>`. A NULL database value returns
 `kRocProfVisResultNotLoaded`; a stored zero returns success with zero. The ISA
 load builds a UUID-to-text map from present ids only, inserting each UUID once

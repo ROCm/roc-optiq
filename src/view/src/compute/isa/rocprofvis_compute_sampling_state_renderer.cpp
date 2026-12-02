@@ -193,8 +193,9 @@ constexpr HeaderTooltipText SAMPLING_STATE_HEADER_TOOLTIP{
 constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
     nullptr,
     "DB: compute_pc_sample_state + compute_pc_sample_stall_reason and reason lookup.\n"
-    "Map instruction_uuid through compute_instruction_source_line (frame_index = 0).\n"
-    "Use the first mapping per instruction; include only the selected file's lines.\n"
+    "Map instruction_uuid through compute_instruction_source_line (highest "
+    "frame_index).\n"
+    "Equal indices keep the first mapping; include only the selected file's lines.\n"
     "Sum total/issued/stalled counts and normalized reasons across mapped instructions.\n"
     "Normalize issued samples out of OTHER_WAIT per sample state before summing.\n"
     "T/I/S = line total/issued/stalled counts.\n"

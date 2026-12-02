@@ -170,6 +170,9 @@ public:
         std::vector<StallReason> stall_reasons;
     };
 
+    using SourceFrames              = std::vector<InstructionSourceLine>;
+    using SourceFramesByInstruction = std::unordered_map<uint64_t, SourceFrames>;
+
     struct IsaRow : SamplingRow
     {
         std::string     instruction;
@@ -179,8 +182,7 @@ public:
         size_t      mnemonic_begin     = 0;
         size_t      mnemonic_end       = 0;
         uint64_t    code_object_offset = 0;
-        uint64_t    source_line_id     = 0;
-        uint64_t    source_file_id     = 0;
+        SourceFrames source_frames;
     };
 
     struct SourceRow : SamplingRow
@@ -191,6 +193,15 @@ public:
 
     [[nodiscard]] static std::vector<IsaRow> BuildInstructions(const PcSamplingData& data,
                                                                uint64_t code_object_uuid);
+    // Own every recorded frame, ordered from innermost to outermost by frame_index.
+    [[nodiscard]] static SourceFramesByInstruction BuildSourceLocations(
+        const PcSamplingData& data);
+    // Returned pointers refer to frames and remain valid until that vector changes.
+    // Equal indices keep the first recorded mapping in both lookups.
+    [[nodiscard]] static const InstructionSourceLine* HighestSourceFrame(
+        const SourceFrames& frames);
+    [[nodiscard]] static const InstructionSourceLine* FindSourceFrame(
+        const SourceFrames& frames, uint64_t frame_index);
     static void UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data);
     // Prepares owned counts and normalized reasons once for both panes.
@@ -216,13 +227,6 @@ public:
 
 private:
     static constexpr double MAX_PERCENTAGE = 100.0;
-
-    // Temporary lookup tables used by the corresponding layer update.
-    struct SourceLocation
-    {
-        uint64_t source_line_id = 0;
-        uint64_t source_file_id = 0;
-    };
 
     struct SampleAggregation
     {
@@ -252,8 +256,6 @@ private:
 
     static const CodeObjectStore* FindCodeObject(const PcSamplingData& data,
                                                  uint64_t              code_object_uuid);
-    static std::unordered_map<uint64_t, SourceLocation> BuildSourceLocations(
-        const PcSamplingData& data);
     static SampleAggregation AggregateSampleCounts(const PcSamplingData& data);
     static std::unordered_map<uint64_t, std::string> BuildStallReasonText(
         const PcSamplingData& data);

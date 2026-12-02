@@ -1991,8 +1991,19 @@ context menu. Source text remains selectable and copyable with any visible metri
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
 numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
-source line in the selected file, using the first `frame_index == 0` mapping per
-instruction, consistently with ISA correlation. Duplicate mappings and inline
+source line in the selected file, using the highest `frame_index` mapping per
+instruction, consistently with ISA correlation. `BuildSourceLocations` groups all
+recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
+stable-sorted by ascending `frame_index`, in a `SourceFramesByInstruction` map.
+Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs
+and sparse frame indices, so source-layer replacement cannot invalidate it.
+`HighestSourceFrame` chooses the current display and attribution default;
+`FindSourceFrame` resolves any recorded frame index for future frame selection.
+Both lookups keep the first recorded mapping when indices tie and return pointers
+valid until their owning frame vector changes. Widgets use the highest frame for
+highlighting, scroll indexing, and clicks; they do not cache a second pair of
+source IDs. Sampling attributes each instruction to that one frame. Duplicate
+mappings and inline
 frames cannot double-count observations. Instructions without a primary mapping
 or belonging to other files do not contribute. Source aggregation operates on
 source correlations and sample states, so it also works when these layers arrive
@@ -2787,7 +2798,9 @@ Layered, transport at the bottom and the panel at the top:
   `scope="workload"`.
   `kernel_pc_samples` reads one kernel's PC samples - instructions ranked
   by samples, issued against stalled, the profiler's reasons, and the
-  `frame_index == 0` source line the ISA View would show - or says none
+  highest-`frame_index` source line the ISA View would show, through the shared
+  `IsaDataBuilder::BuildSourceLocations` chain map and `HighestSourceFrame`
+  selector - or says none
   were found, which is what a counter capture gives. A trace whose compute
   schema predates PC sampling (`kUnsupported`) is also reported as having
   none. A read that failed, whether it was this tool's or the ISA View's,
@@ -4095,7 +4108,9 @@ All under `agenticprofiling/`, compiled only with
   `compute/isa/rocprofvis_compute_code_widgets.h`.
 - `SamplingStateRenderer`, `HeaderTooltipText`, and static header renderer ->
   `compute/isa/rocprofvis_compute_sampling_state_renderer.h`.
-- `IsaDataBuilder` -> `compute/isa/rocprofvis_compute_isa_data.h`.
+- `IsaDataBuilder`, `IsaDataBuilder::SourceFrames`,
+  `IsaDataBuilder::SourceFramesByInstruction` ->
+  `compute/isa/rocprofvis_compute_isa_data.h`.
 - `ComputeDataProvider`, `ComputeTableModel`, `ComputeTableCellModel`,
   `ComputePlotModel`, `ComputePlotAxisModel`, `ComputePlotSeriesModel`,
   `ComputeMetricModel` -> `compute/rocprofvis_compute_data_provider.h`.

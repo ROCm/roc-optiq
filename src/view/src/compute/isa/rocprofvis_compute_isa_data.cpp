@@ -33,22 +33,44 @@ IsaDataBuilder::FindCodeObject(const PcSamplingData& data, uint64_t code_object_
     return nullptr;
 }
 
-std::unordered_map<uint64_t, IsaDataBuilder::SourceLocation>
+IsaDataBuilder::SourceFramesByInstruction
 IsaDataBuilder::BuildSourceLocations(const PcSamplingData& data)
 {
-    std::unordered_map<uint64_t, SourceLocation> source_locations;
+    SourceFramesByInstruction source_locations;
     for(const InstructionSourceLine& dep : data.instruction_source_lines)
     {
-        if(dep.frame_index == 0)
-        {
-            // Keep the first mapping per instruction_uuid; duplicates at frame_index==0
-            // are unexpected but harmless — the first entry in the data is authoritative.
-            source_locations.emplace(
-                dep.instruction_uuid,
-                SourceLocation{ dep.source_line_uuid, dep.source_file_uuid });
-        }
+        source_locations[dep.instruction_uuid].push_back(dep);
+    }
+    for(auto& entry : source_locations)
+    {
+        std::stable_sort(
+            entry.second.begin(), entry.second.end(),
+            [](const InstructionSourceLine& lhs, const InstructionSourceLine& rhs) {
+                return lhs.frame_index < rhs.frame_index;
+            });
     }
     return source_locations;
+}
+
+const InstructionSourceLine*
+IsaDataBuilder::HighestSourceFrame(const SourceFrames& frames)
+{
+    const auto frame = std::max_element(
+        frames.begin(), frames.end(),
+        [](const InstructionSourceLine& lhs, const InstructionSourceLine& rhs) {
+            return lhs.frame_index < rhs.frame_index;
+        });
+    return frame != frames.end() ? &*frame : nullptr;
+}
+
+const InstructionSourceLine*
+IsaDataBuilder::FindSourceFrame(const SourceFrames& frames, uint64_t frame_index)
+{
+    const auto frame = std::find_if(frames.begin(), frames.end(),
+                                    [frame_index](const InstructionSourceLine& entry) {
+                                        return entry.frame_index == frame_index;
+                                    });
+    return frame != frames.end() ? &*frame : nullptr;
 }
 
 IsaDataBuilder::SampleAggregation
@@ -575,13 +597,11 @@ IsaDataBuilder::UpdateSourceLocations(std::vector<IsaRow>&  rows,
     const auto source_locations = BuildSourceLocations(data);
     for(IsaRow& row : rows)
     {
-        row.source_line_id     = 0;
-        row.source_file_id     = 0;
+        row.source_frames.clear();
         const auto location_it = source_locations.find(row.id);
         if(location_it != source_locations.end())
         {
-            row.source_line_id = location_it->second.source_line_id;
-            row.source_file_id = location_it->second.source_file_id;
+            row.source_frames = location_it->second;
         }
     }
 }
@@ -719,12 +739,13 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     for(const auto& [instruction_uuid, counts] : prepared.counts_by_instruction)
     {
         const auto location = locations.find(instruction_uuid);
-        if(location == locations.end() ||
-           location->second.source_file_id != source_file_uuid)
+        const InstructionSourceLine* frame =
+            location != locations.end() ? HighestSourceFrame(location->second) : nullptr;
+        if(frame == nullptr || frame->source_file_uuid != source_file_uuid)
         {
             continue;
         }
-        const auto line = sampling_by_line.find(location->second.source_line_id);
+        const auto line = sampling_by_line.find(frame->source_line_uuid);
         if(line == sampling_by_line.end())
         {
             continue;

@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
+#include "widgets/rocprofvis_flex_container.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 #include "widgets/rocprofvis_split_containers.h"
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <list>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace RocProfVis
 {
@@ -19,7 +22,11 @@ namespace View
 class DataProvider;
 class SettingsManager;
 class TimelineSelection;
+class TraceDataModel;
+struct EventFlowData;
 struct EventInfo;
+enum class RequestType;
+enum class TimeFormat;
 
 class EventsView : public RocWidget
 {
@@ -29,24 +36,80 @@ public:
     void Render() override;
 
     void HandleEventSelectionChanged(const uint64_t event_id, const bool selected);
+    // One card per selected event.
+    size_t GetEventCount() const;
+
+    /*
+     * The card as text, as its Copy button puts it on the clipboard. The
+     * timeline's Copy Event Details uses it too, so both copy the same thing.
+     */
+    static std::string FormatEventDetails(const EventInfo&      info,
+                                          const TraceDataModel& model,
+                                          TimeFormat            time_format);
 
     friend struct EventsViewTestPeer;
 
 private:
+    // The card's property sections, in the order they wrap across the pane. Flow
+    // and call stack are tables that take the card's full width below them.
+    enum Group : uint32_t
+    {
+        kGroupContext,
+        kGroupWorkload,
+        kGroupArguments,
+        kGroupOther,
+        kGroupCount
+    };
+
+    struct Property
+    {
+        std::string label;
+        std::string value;
+    };
+
+    // A flow entry, timed against the event the card is for.
+    struct FlowRow
+    {
+        const EventFlowData* flow;
+        std::string          track;
+        std::string          start_offset;
+        std::string          duration;
+    };
+
+    /*
+     * What a card shows, derived from its EventInfo. Rebuilt every frame: the
+     * event's extended data, flow and call stack arrive in separate requests.
+     */
+    struct Details
+    {
+        std::string           kind;
+        std::string           category;
+        std::string           start;
+        std::string           end;
+        std::string           duration;
+        std::string           track;
+        std::vector<Property> context;
+        std::vector<Property> workload;
+        std::vector<Property> other;
+        std::vector<FlowRow>  flow;
+        // A call stack column is shown only when some frame fills it in.
+        bool stack_has_file    = false;
+        bool stack_has_address = false;
+        bool stack_has_pc      = false;
+        // False when the only frame is the event itself, known by name alone.
+        bool stack_recorded = false;
+    };
+
     struct EventItem
     {
-        int      id;
-        uint64_t event_id;  // Info is deleted upon deselection so this must be cached
-                            // separately.
-        std::string                      header;
-        std::unique_ptr<HSplitContainer> contents;
-        const EventInfo*                 info;
-        float                            height;
-
-        bool operator==(const EventItem& other) const
-        {
-            return event_id == other.event_id;
-        }
+        int      id       = 0;
+        uint64_t event_id = 0;  // Info is deleted upon deselection so this must be
+                                // cached separately.
+        const EventInfo*                                    info = nullptr;
+        bool                                                open = true;
+        Details                                             details;
+        FlexContainer                                       groups;
+        std::array<std::shared_ptr<RocWidget>, kGroupCount> group_widgets;
     };
 
     struct FlowHighlightState
@@ -59,20 +122,6 @@ private:
         void Reset();
     };
 
-    bool RenderBasicData(const EventInfo* event_data);
-    bool RenderEventExtData(const EventInfo* event_data);
-    bool RenderEventFlowInfo(const EventInfo* event_data);
-    bool RenderCallStackData(const EventInfo* event_data);
-    bool RenderArgumentData(const EventInfo* event_data);
-
-    /* Renders the selected events' cards and returns how many were drawn. In
-     * compare mode source_index limits a column to one source's events.
-     */
-    size_t RenderEventList(std::optional<uint64_t> source_index);
-    void   RenderSourceColumn(size_t source_index);
-
-    bool XButton();
-
     struct CallStackHoverState
     {
         static constexpr uint64_t kInvalidId     = std::numeric_limits<uint64_t>::max();
@@ -81,6 +130,35 @@ private:
         uint64_t                  frame_track_id = kInvalidId;
     };
 
+    static void BuildDetails(const EventInfo& info, const TraceDataModel& model,
+                             TimeFormat time_format, Details& details);
+
+    /* Renders the selected events' cards and returns how many were drawn. In
+     * compare mode source_index limits a column to one source's events.
+     */
+    size_t RenderEventList(std::optional<uint64_t> source_index);
+    void   RenderSourceColumn(size_t source_index);
+
+    void CreateGroupWidgets(EventItem& item);
+    // Sets deselect when the card's X was clicked.
+    void RenderCard(EventItem& item, bool& deselect);
+    void RenderCardHeader(EventItem& item, bool& deselect);
+    void RenderCardBody(EventItem& item);
+    void RenderTiming(const Details& details);
+    void LayoutGroups(EventItem& item);
+    void RenderProperties(const char* title, const char* table_id,
+                          const std::vector<Property>& properties);
+    void RenderArguments(const EventInfo& info);
+    void RenderFlow(const EventItem& item);
+    void RenderCallStack(const EventItem& item);
+    // One line each for a flow or call stack the event does not have.
+    void RenderMissingRelations(const EventItem& item);
+    void RenderRawRecord(const EventInfo& info);
+
+    // Whether the given part of the event, or the extended data it waits on, is
+    // still being fetched.
+    bool IsFetching(const EventInfo& info, RequestType part) const;
+
     DataProvider&                      m_data_provider;
     SettingsManager&                   m_settings;
     std::shared_ptr<TimelineSelection> m_timeline_selection;
@@ -88,11 +166,11 @@ private:
     int                                m_event_item_id;
     bool                               m_compare_mode;
     std::shared_ptr<HSplitContainer>   m_events_split;
+    // Shared by the property tables of every card: only one menu is open at a time.
+    CellMenuTarget                     m_property_menu;
+    CellMenuTarget                     m_arg_menu;
     CellMenuTarget                     m_flow_menu;
     CellMenuTarget                     m_callstack_menu;
-    CellMenuTarget                     m_arg_menu;
-    CellMenuTarget                     m_basic_menu;
-    CellMenuTarget                     m_ext_menu;
     FlowHighlightState                 m_flow_hover;
     FlowHighlightState                 m_frame_flow_hover;
     CallStackHoverState                m_callstack_hover;

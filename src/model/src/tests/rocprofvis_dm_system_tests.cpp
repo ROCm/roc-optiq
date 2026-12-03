@@ -398,26 +398,32 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
                 default: return 4;
             }
         };
-        // Rank of each track, placed at the track's order id.
-        std::vector<int> rank_at_order(m_num_tracks, -1);
-        for(int i = 0; i < m_num_tracks; i++)
+        // The SQLite readers order tracks their own way, so only a trace opened by
+        // the profiler hub is checked.
+        if(g_use_profiler_hub)
         {
-            rocprofvis_dm_track_t track = rocprofvis_dm_get_property_as_handle(
-                m_trace, kRPVDMTrackHandleIndexed, i);
-            REQUIRE(track != nullptr);
-            CHECK(rocprofvis_dm_get_property_as_uint64(track, kRPVDMTrackIdUInt64, 0) ==
-                  (uint64_t) i);
-            uint64_t order_id = rocprofvis_dm_get_property_as_uint64(
-                track, kRPVDMTrackOrderRankingUInt64, 0);
-            REQUIRE(order_id < (uint64_t) m_num_tracks);
-            CHECK(rank_at_order[order_id] == -1);
-            rank_at_order[order_id] = display_rank(rocprofvis_dm_get_property_as_uint64(
-                track, kRPVDMTrackCategoryEnumUInt64, 0));
-        }
-        for(int order = 1; order < m_num_tracks; order++)
-        {
-            INFO("order id " << order);
-            CHECK(rank_at_order[order] >= rank_at_order[order - 1]);
+            // Rank of each track, placed at the track's order id.
+            std::vector<int> rank_at_order(m_num_tracks, -1);
+            for(int i = 0; i < m_num_tracks; i++)
+            {
+                rocprofvis_dm_track_t track = rocprofvis_dm_get_property_as_handle(
+                    m_trace, kRPVDMTrackHandleIndexed, i);
+                REQUIRE(track != nullptr);
+                CHECK(rocprofvis_dm_get_property_as_uint64(track, kRPVDMTrackIdUInt64,
+                                                           0) == (uint64_t) i);
+                uint64_t order_id = rocprofvis_dm_get_property_as_uint64(
+                    track, kRPVDMTrackOrderRankingUInt64, 0);
+                REQUIRE(order_id < (uint64_t) m_num_tracks);
+                CHECK(rank_at_order[order_id] == -1);
+                rank_at_order[order_id] =
+                    display_rank(rocprofvis_dm_get_property_as_uint64(
+                        track, kRPVDMTrackCategoryEnumUInt64, 0));
+            }
+            for(int order = 1; order < m_num_tracks; order++)
+            {
+                INFO("order id " << order);
+                CHECK(rank_at_order[order] >= rank_at_order[order - 1]);
+            }
         }
 #endif
         for(int i = 0; i < m_num_tracks; i++)

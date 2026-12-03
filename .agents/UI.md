@@ -2837,15 +2837,18 @@ unknown tool. The label list at the top of the schema file has to grow
 with it, since that is what `AssistantToolNameList` reports and what the
 activity card titles while that tool runs. The card stays pinned under
 the transcript for the whole turn, and only in the conversation of the
-trace the turn is pinned to. It shows a title, chips, and what the
-running tool does. That last line is the first paragraph of the tool's
+trace the turn is pinned to. Its title is the status line the turn
+machinery sets for each phase (`SetStatus`): the model's rounds, the
+summary warmup, each tool's label, and the waits on a loading trace or a
+script. While a read runs, chips from `DescribeToolScope` in
+`rocprofvis_ai_assistant.cpp` spell out the tracks and window it will
+really use when the call leaves them out, on the linked trace when the
+call passes `trace`, and under them is the first paragraph of the tool's
 schema description (`AssistantToolDescription`), the same text the model
-is given, so there is no second copy of it in the panel. The chips come
-from `DescribeToolScope` in `rocprofvis_ai_assistant.cpp`, which spells
-out the tracks and window a read will really use when the call leaves
-them out, on the linked trace when the call passes `trace`. Between
-reads they list the steps so far by `AssistantToolStepLabel`, the third
-column of the label list.
+is given. At any other time the chips list the steps so far by
+`AssistantToolStepLabel`, the third column of the label list. The card
+has no text of its own, so a new phase or tool needs only its status
+line.
 - `rocprofvis_ai_assistant.{h,cpp}` - `AssistantPanel`, a lazy
   singleton like `LogViewer`. Owns the per-trace conversations, the
   docked column, and the turn loop. The composer shows **Explain this

@@ -174,9 +174,10 @@ private:
     // The model, context, and token-usage pill under the title.
     void        RenderContextChip(const std::string& model, const std::string& endpoint);
     void        RenderTranscript();
-    // Pinned under the transcript while a turn runs: a title, chips for what
-    // the read covers or the steps so far, and the running tool's own
-    // description. Live state, so it cannot outlive the turn.
+    // Pinned under the transcript while a turn runs: the status line, then
+    // either chips for what the running read covers and its tool's
+    // description, or chips for the steps so far. Live state, so it cannot
+    // outlive the turn.
     void        RenderActivityCard();
     void        RenderMessageCard(Conversation& conversation, size_t index,
                                   const ChatLine& line);

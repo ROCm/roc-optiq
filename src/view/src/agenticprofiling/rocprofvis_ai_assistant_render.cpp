@@ -59,12 +59,6 @@ constexpr float   ASSISTANT_ACTIVITY_RESERVE       = 120.0f;
 constexpr int64_t ASSISTANT_ACTIVITY_CLOCK_SECONDS = 1;
 constexpr size_t  ASSISTANT_STEP_CHIPS             = 6;
 
-struct ActivityWords
-{
-    std::string title;
-    const char* detail;
-};
-
 // Rounded chips that wrap at the card edge. Accent chips describe the read in
 // flight; quiet ones list the steps the turn has already taken.
 void
@@ -158,82 +152,6 @@ FormatClock(int64_t seconds)
     const int64_t rest = seconds % 60;
     return std::to_string(seconds / 60) + "m " + (rest < 10 ? "0" : "") +
            std::to_string(rest) + "s";
-}
-
-std::string
-PlainStatus(const std::string& status)
-{
-    if(status.size() >= 3 && status.compare(status.size() - 3, 3, "...") == 0)
-    {
-        return status.substr(0, status.size() - 3);
-    }
-    return status;
-}
-
-ActivityWords
-DescribeActivity(bool tool_wait, bool force_final, bool warmup, uint32_t round,
-                 const std::string& tool, bool is_compute, AssistantFetchKind kind,
-                 bool contended, const std::string& status)
-{
-    ActivityWords words;
-    if(!tool_wait)
-    {
-        if(force_final)
-        {
-            words.title  = "Writing the answer";
-            words.detail =
-                "Every read is done. The model is turning the results into the answer.";
-        }
-        else if(round == 0)
-        {
-            words.title  = "Thinking";
-            words.detail =
-                "The model is reading your question and the trace briefing. Nothing is "
-                "read from the trace until it picks a tool.";
-        }
-        else
-        {
-            words.title  = "Thinking about the results";
-            words.detail =
-                "The model is weighing what the last read returned and choosing the "
-                "next one. The trace is idle while it does.";
-        }
-        return words;
-    }
-    if(warmup)
-    {
-        words.title  = "Loading the summary";
-        words.detail =
-            "Getting the trace summary ready, so the model starts from real numbers.";
-        return words;
-    }
-    if(kind == AssistantFetchKind::kTraceLoading)
-    {
-        words.title  = "Waiting for the trace";
-        words.detail =
-            "The trace is still opening. The read starts as soon as it is ready.";
-        return words;
-    }
-    if(kind == AssistantFetchKind::kScript)
-    {
-        words.title  = "Waiting for you";
-        words.detail =
-            "A script is ready in the Script tab. It runs only after you press Run.";
-        return words;
-    }
-    words.title = PlainStatus(status.empty() ? AssistantToolStatusLabel(tool) : status);
-    if(contended)
-    {
-        words.detail =
-            "Another read is using the same table. This one starts as soon as it "
-            "finishes.";
-        return words;
-    }
-    // The schema description is the one account of what the tool does. The card
-    // shows that instead of a second sentence kept beside the drawing code.
-    const char* description = AssistantToolDescription(tool, is_compute);
-    words.detail = description[0] != '\0' ? description : "Reading from the trace.";
-    return words;
 }
 
 constexpr size_t   ASSISTANT_CHART_MAX_BINS        = 64;
@@ -1270,33 +1188,20 @@ AssistantPanel::RenderActivityCard()
                                     .count();
     const int64_t elapsed = raw_elapsed < 0 ? 0 : raw_elapsed;
 
-    // A read that found its table taken by another query, as opposed to one
-    // whose own query is running. Summary and PC-sample reads park this way on
-    // purpose, so they are not counted.
-    const AssistantFetchKind kind      = m_fetch_wait.fetch.kind;
-    const bool               holding   = kind == AssistantFetchKind::kScript ||
-                           kind == AssistantFetchKind::kTraceLoading;
-    const bool               contended = tool_wait && !m_fetch_wait.warmup &&
-                             !m_fetch_wait.started_fetch &&
-                             (kind == AssistantFetchKind::kTopEvents ||
-                              kind == AssistantFetchKind::kEventInstances ||
-                              kind == AssistantFetchKind::kDataTable ||
-                              kind == AssistantFetchKind::kEventDetails ||
-                              kind == AssistantFetchKind::kTrackStatistics ||
-                              kind == AssistantFetchKind::kComputeMetrics);
-
-    const ActivityWords words = DescribeActivity(
-        tool_wait, m_force_final, m_fetch_wait.warmup, m_tool_round, m_fetch_wait.tool_name,
-        m_turn_is_compute, kind, contended, m_status);
-    const bool show_scope = tool_wait && !holding && !m_fetch_wait.warmup;
+    // Waiting for the trace to open or for the user to run a script is not the
+    // read itself, so those waits list the steps so far instead.
+    const AssistantFetchKind kind    = m_fetch_wait.fetch.kind;
+    const bool               reading = tool_wait && !m_fetch_wait.warmup &&
+                         kind != AssistantFetchKind::kScript &&
+                         kind != AssistantFetchKind::kTraceLoading;
     // A read can run for minutes, so its chips are drawn from where RunNextTool
     // left them rather than copied every frame.
     std::vector<std::string> step_chips;
-    if(!show_scope)
+    if(!reading)
     {
         step_chips = StepChips(m_turn_steps);
     }
-    const std::vector<std::string>& chips = show_scope ? m_activity_scope : step_chips;
+    const std::vector<std::string>& chips = reading ? m_activity_scope : step_chips;
 
     BeginPanelCard("##assistant_activity", PanelCardTone::kFrame, ASSISTANT_CARD_PADDING,
                    true, &settings);
@@ -1309,7 +1214,7 @@ AssistantPanel::RenderActivityCard()
     ImGui::PushFont(nullptr, settings.GetFontManager().GetFontSize(FontSize::kMedLarge));
     const float title_h = ImGui::GetTextLineHeight();
     ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextMain));
-    ImGui::TextUnformatted(words.title.c_str());
+    ImGui::TextUnformatted(m_status.c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
     if(elapsed >= ASSISTANT_ACTIVITY_CLOCK_SECONDS)
@@ -1320,10 +1225,15 @@ AssistantPanel::RenderActivityCard()
             ImVec2(row.x + row_w - size.x, row.y + (title_h - size.y) * 0.5f),
             settings.GetColor(Colors::kTextDim), clock.c_str());
     }
-    RenderChips(chips, show_scope, settings);
-    ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextDim));
-    ImGui::TextWrapped("%s", words.detail);
-    ImGui::PopStyleColor();
+    RenderChips(chips, reading, settings);
+    const char* description =
+        reading ? AssistantToolDescription(m_fetch_wait.tool_name, m_turn_is_compute) : "";
+    if(description[0] != '\0')
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextDim));
+        ImGui::TextWrapped("%s", description);
+        ImGui::PopStyleColor();
+    }
     ImGui::PopStyleVar();
     EndPanelCard();
 

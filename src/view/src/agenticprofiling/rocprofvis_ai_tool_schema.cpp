@@ -1025,77 +1025,23 @@ AssistantToolStepLabel(const std::string& tool_name)
 namespace
 {
 
-// The description's first paragraph is what the tool does. A line break starts
-// the calling instructions, which are for the model and not for the card.
-std::string
-FirstParagraph(const std::string& text)
+// Each tool's description up to its first line break, which says what the tool
+// does. The paragraphs after it are calling instructions for the model.
+std::unordered_map<std::string, std::string>
+FirstParagraphs(bool is_compute)
 {
-    const size_t end = text.find('\n');
-    if(end == std::string::npos)
+    std::unordered_map<std::string, std::string> out;
+    jt::Json                                     tools = BuildAssistantToolsJson(is_compute);
+    for(jt::Json& tool : tools.getArray())
     {
-        return text;
-    }
-    return text.substr(0, end);
-}
-
-void
-RememberToolDescription(std::unordered_map<std::string, std::string>& out,
-                        jt::Json&                                    tool)
-{
-    if(!tool.isObject() || !tool.contains("function"))
-    {
-        return;
-    }
-    jt::Json& function = tool["function"];
-    if(!function.isObject() || !function.contains("name") ||
-       !function.contains("description"))
-    {
-        return;
-    }
-    jt::Json& name_value        = function["name"];
-    jt::Json& description_value = function["description"];
-    if(!name_value.isString() || !description_value.isString())
-    {
-        return;
-    }
-    const std::string& name = name_value.getString();
-    if(out.find(name) != out.end())
-    {
-        return;
-    }
-    out.emplace(name, FirstParagraph(description_value.getString()));
-}
-
-// Built once. The schema itself is already a function-local static, so this
-// walks that copy instead of keeping a third list of what each tool does.
-const std::unordered_map<std::string, std::string>&
-ToolDescriptions(bool is_compute)
-{
-    static const std::unordered_map<std::string, std::string> system = []() {
-        std::unordered_map<std::string, std::string> out;
-        jt::Json                                     tools = BuildAssistantToolsJson(false);
-        if(tools.isArray())
+        jt::Json& function = tool["function"];
+        if(function["name"].isString() && function["description"].isString())
         {
-            for(jt::Json& tool : tools.getArray())
-            {
-                RememberToolDescription(out, tool);
-            }
+            const std::string& text           = function["description"].getString();
+            out[function["name"].getString()] = text.substr(0, text.find('\n'));
         }
-        return out;
-    }();
-    static const std::unordered_map<std::string, std::string> compute = []() {
-        std::unordered_map<std::string, std::string> out;
-        jt::Json                                     tools = BuildAssistantToolsJson(true);
-        if(tools.isArray())
-        {
-            for(jt::Json& tool : tools.getArray())
-            {
-                RememberToolDescription(out, tool);
-            }
-        }
-        return out;
-    }();
-    return is_compute ? compute : system;
+    }
+    return out;
 }
 
 }  // namespace
@@ -1103,23 +1049,15 @@ ToolDescriptions(bool is_compute)
 const char*
 AssistantToolDescription(const std::string& tool_name, bool is_compute)
 {
-    const std::unordered_map<std::string, std::string>& primary =
-        ToolDescriptions(is_compute);
+    static const std::unordered_map<std::string, std::string> system =
+        FirstParagraphs(false);
+    static const std::unordered_map<std::string, std::string> compute =
+        FirstParagraphs(true);
+    const std::unordered_map<std::string, std::string>& descriptions =
+        is_compute ? compute : system;
     const std::unordered_map<std::string, std::string>::const_iterator found =
-        primary.find(tool_name);
-    if(found != primary.end())
-    {
-        return found->second.c_str();
-    }
-    const std::unordered_map<std::string, std::string>& other =
-        ToolDescriptions(!is_compute);
-    const std::unordered_map<std::string, std::string>::const_iterator other_found =
-        other.find(tool_name);
-    if(other_found != other.end())
-    {
-        return other_found->second.c_str();
-    }
-    return "";
+        descriptions.find(tool_name);
+    return found != descriptions.end() ? found->second.c_str() : "";
 }
 
 }  // namespace View

@@ -38,7 +38,8 @@ struct PcSamplingFailureFixture
 
     // Newer databases let a sample state belong to a source line instead of an
     // instruction. Instruction 10 reaches lines 100 and 102 through its inline frames,
-    // plus line 101, whose number is unknown.
+    // plus line 101, whose number is unknown. The 5 samples stored on line 101 are
+    // the ones file 1 cannot attribute to a line.
     inline static const char* const SOURCE_LINE_STATE_SCHEMA = R"sql(
         ALTER TABLE compute_pc_sample_state ADD COLUMN source_line_uuid INTEGER;
         CREATE TABLE compute_source_line(source_line_uuid INTEGER,
@@ -698,7 +699,15 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingSourceLineStallReasonCount) == 160);
     CHECK(Get(kRPVControllerPCSamplingNumPcSampleStallReasonLookups) == 2);
 
+    // The state left out above comes back as its file's unattributed samples.
+    REQUIRE(Get(kRPVControllerPCSamplingNumUnattributedSourceSamples) == 1);
+    CHECK(Get(kRPVControllerPCSamplingUnattributedSourceFileUuid) == 1);
+    CHECK(Get(kRPVControllerPCSamplingUnattributedSampleCount) == 5);
+
     uint64_t value = 0;
+    CHECK(rocprofvis_controller_get_uint64(
+              sampling, kRPVControllerPCSamplingUnattributedSampleCount, 1, &value) ==
+          kRocProfVisResultInvalidArgument);
     CHECK(rocprofvis_controller_get_uint64(
               sampling, kRPVControllerPCSamplingSourceLineSampleStateUuid, 2, &value) ==
           kRocProfVisResultInvalidArgument);
@@ -720,6 +729,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
           kRPVControllerPcSamplingSourceLineStatusNotSupported);
     CHECK(Get(kRPVControllerPCSamplingNumSourceLineSampleStates) == 0);
     CHECK(Get(kRPVControllerPCSamplingNumSourceLineStallReasons) == 0);
+    CHECK(Get(kRPVControllerPCSamplingNumUnattributedSourceSamples) == 0);
 
     // The rest of the layer loads as before.
     CHECK(Get(kRPVControllerPCSamplingSampleStatesLoaded) == 1);
@@ -742,6 +752,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
           kRPVControllerPcSamplingSourceLineStatusNotLoaded);
     CHECK(Get(kRPVControllerPCSamplingStallDetailsLoaded) == 0);
     CHECK(Get(kRPVControllerPCSamplingNumSourceLineSampleStates) == 0);
+    CHECK(Get(kRPVControllerPCSamplingNumUnattributedSourceSamples) == 0);
 
     Execute("ALTER TABLE failed_query RENAME TO compute_instruction_source_line;");
     REQUIRE(Fetch() == kRocProfVisResultSuccess);
@@ -750,6 +761,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingStallDetailsLoaded) == 1);
     REQUIRE(Get(kRPVControllerPCSamplingNumSourceLineSampleStates) == 2);
     REQUIRE(Get(kRPVControllerPCSamplingNumSourceLineStallReasons) == 1);
+    REQUIRE(Get(kRPVControllerPCSamplingNumUnattributedSourceSamples) == 1);
 
     // A further fetch reuses the completed groups instead of reading the database.
     Execute("UPDATE compute_pc_sample_state SET total_count = 1;");
@@ -757,6 +769,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     REQUIRE(Fetch() == kRocProfVisResultSuccess);
     CHECK(Get(kRPVControllerPCSamplingSourceLineSampleStateTotalCount) == 250);
     CHECK(Get(kRPVControllerPCSamplingSourceLineStallReasonCount) == 160);
+    CHECK(Get(kRPVControllerPCSamplingUnattributedSampleCount) == 5);
 }
 
 TEST_CASE_METHOD(PcSamplingFailureFixture,
@@ -784,6 +797,12 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
                 sampling, kRPVControllerPCSamplingNumSourceLineStallReasons, 0, 1) ==
             kRocProfVisResultSuccess);
     CHECK(Get(kRPVControllerPCSamplingSourceLineStallReasonCount) == 0);
+
+    REQUIRE(rocprofvis_controller_set_uint64(
+                sampling, kRPVControllerPCSamplingNumUnattributedSourceSamples, 0, 1) ==
+            kRocProfVisResultSuccess);
+    CHECK(Get(kRPVControllerPCSamplingUnattributedSourceFileUuid) == 0);
+    CHECK(Get(kRPVControllerPCSamplingUnattributedSampleCount) == 0);
 
     // The status is reported by the fetch and cannot be written.
     CHECK(rocprofvis_controller_set_uint64(

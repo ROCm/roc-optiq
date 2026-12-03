@@ -30,6 +30,7 @@
 #include "compute/rocprofvis_compute_comparison.h"
 #include "compute/rocprofvis_compute_table_view.h"
 #include "compute/rocprofvis_compute_selection.h"
+#include "compute/isa/rocprofvis_compute_isa_view.h"
 #include "model/compute/rocprofvis_compute_model_types.h"
 #include "widgets/rocprofvis_infinite_scroll_table.h"
 #include "widgets/rocprofvis_tab_container.h"
@@ -269,6 +270,36 @@ struct ComputeTableViewTestPeer
     {
         v.m_pinned_metrics.erase(id);
         v.m_pinned_metric_table.RefillTable(v.m_pinned_metrics);
+    }
+};
+
+// The source pane's rows for the selected file. Each row carries the sampling
+// values the pane draws, so tests can compare them with the data model.
+struct SourceCodeWidgetTestPeer
+{
+    const SourceCodeWidget& v;
+    uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
+    const std::vector<IsaDataBuilder::SourceRow>& Rows() const { return v.m_lines; }
+};
+
+// ComputeIsaView fetches its ISA, source and sampling layers separately after a
+// kernel selection, so tests poll LayersSettled() for the kernel they selected
+// instead of assuming a frame count.
+struct ComputeIsaViewTestPeer
+{
+    const ComputeIsaView& v;
+    uint32_t KernelId() const { return v.m_current_kernel_id; }
+    SourceCodeWidget* SourceWidgetPtr() const { return v.m_source.widget.get(); }
+    bool LayersSettled() const
+    {
+        return Settled(v.m_isa.fetch) && Settled(v.m_source.fetch) && Settled(v.m_stalls);
+    }
+
+private:
+    static bool Settled(const ComputeIsaView::PcSamplingFetchState& state)
+    {
+        return !state.queued && !state.in_flight &&
+               state.status != CodeLoadState::kLoading;
     }
 };
 

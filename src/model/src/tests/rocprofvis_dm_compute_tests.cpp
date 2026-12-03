@@ -328,8 +328,9 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
     // Source-line-owned sample states have their own use cases, so the instruction
     // queries keep returning only instruction-owned rows. CTE fixtures stand in for a
     // schema-2.5 capture: kernel 42 owns instructions 10 and 11, kernel 43 owns 20.
-    // Line 101 is reached by both kernels, line 102 only by kernel 43, and line 103
-    // has no line number.
+    // Line 101 is reached by both kernels, line 102 only by kernel 43. Lines 103 and
+    // 104 have no line number: 103 is in file 1 and reached by kernel 42, 104 is in
+    // file 2 and reached by kernel 43.
     SECTION("PC sampling source-line states stay apart from instruction states")
     {
         const char* fixture = R"sql(
@@ -342,16 +343,18 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                 (4, NULL, 100, 120, 45, 75, 100, 45.8, NULL),
                 (5, NULL, 101, 107, NULL, NULL, 99.5, NULL, NULL),
                 (6, NULL, 102, 7, 7, 0, 100, 100, NULL),
-                (7, NULL, 103, 20, 5, 15, 100, 25, NULL)),
+                (7, NULL, 103, 20, 5, 15, 100, 25, NULL),
+                (8, NULL, 104, 3, NULL, NULL, 100, NULL, NULL)),
             compute_instruction_line(instruction_uuid, kernel_symbol_uuid)
                 AS (VALUES (10, 1), (11, 1), (20, 2)),
             compute_kernel_symbol(kernel_symbol_uuid, kernel_uuid)
                 AS (VALUES (1, 42), (2, 43)),
             compute_source_line(source_line_uuid, source_file_uuid, line_number)
-                AS (VALUES (100, 1, 7), (101, 1, 9), (102, 1, 12), (103, 1, NULL)),
+                AS (VALUES (100, 1, 7), (101, 1, 9), (102, 1, 12), (103, 1, NULL),
+                (104, 2, NULL)),
             compute_instruction_source_line(instruction_uuid, source_line_uuid,
                 frame_index) AS (VALUES (10, 100, 0), (10, 101, 1), (11, 100, 0),
-                (11, 103, 1), (20, 101, 0), (20, 102, 1)),
+                (11, 103, 1), (20, 101, 0), (20, 102, 1), (20, 104, 2)),
             compute_pc_sample_stall_reason(pc_sample_stall_reason_uuid,
                 pc_sample_state_uuid, pc_sample_stall_reason_lookup_uuid, count)
                 AS (VALUES (1, 1, 1, 60), (2, 2, 1, 15), (3, 4, 1, 75), (4, 5, 2, 9),
@@ -463,6 +466,36 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         CHECK(column(instruction_reasons, kRPVComputeColumnPcSampleStallReasonUuid) ==
               Values{ "1", "2" });
 
+        // The samples on a line without a number are reported per source file, to
+        // the kernel whose instructions reach that line.
+        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &kernel, query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult unattributed =
+            run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query);
+        CHECK(column(unattributed,
+                     kRPVComputeColumnPcSamplingUnattributedSourceFileUuid) ==
+              Values{ "1" });
+        CHECK(column(unattributed, kRPVComputeColumnPcSamplingUnattributedSampleCount) ==
+              Values{ "20" });
+        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &other_kernel,
+                                                                  query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult other_unattributed =
+            run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query);
+        CHECK(column(other_unattributed,
+                     kRPVComputeColumnPcSamplingUnattributedSourceFileUuid) ==
+              Values{ "2" });
+        CHECK(column(other_unattributed,
+                     kRPVComputeColumnPcSamplingUnattributedSampleCount) == Values{ "3" });
+        // A kernel that reaches no such line gets an empty result, not an error.
+        rocprofvis_db_compute_param_t idle_kernel = { kRPVComputeParamKernelId, "99" };
+        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &idle_kernel, query) ==
+                kRocProfVisDmResultSuccess);
+        CHECK(run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query)
+                  .rows.empty());
+
+        CHECK(factory.GetComputeKernelUnattributedSourceSamples(0, nullptr, query) ==
+              kRocProfVisDmResultInvalidParameter);
         CHECK(factory.GetComputeKernelSourceLinePcSampleStates(0, nullptr, query) ==
               kRocProfVisDmResultInvalidParameter);
         CHECK(factory.GetComputeKernelSourceLinePcSampleStallReasons(0, nullptr, query) ==
@@ -471,6 +504,8 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         CHECK(factory.GetComputeKernelSourceLinePcSampleStates(1, &kernel, query) ==
               kRocProfVisDmResultNotSupported);
         CHECK(factory.GetComputeKernelSourceLinePcSampleStallReasons(1, &kernel, query) ==
+              kRocProfVisDmResultNotSupported);
+        CHECK(factory.GetComputeKernelUnattributedSourceSamples(1, &kernel, query) ==
               kRocProfVisDmResultNotSupported);
     }
 
@@ -728,8 +763,9 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         {
             for(const std::string& kernel_uuid : workload.kernel_uuids)
             {
-                rocprofvis_dm_table_id_t states_id  = 0;
-                rocprofvis_dm_table_id_t reasons_id = 0;
+                rocprofvis_dm_table_id_t states_id       = 0;
+                rocprofvis_dm_table_id_t reasons_id      = 0;
+                rocprofvis_dm_table_id_t unattributed_id = 0;
                 REQUIRE(ExecuteComputeQuery(
                             m_db, kRPVComputeFetchKernelSourceLinePcSampleStates,
                             { { kRPVComputeParamKernelId, kernel_uuid } },
@@ -738,6 +774,10 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                             m_db, kRPVComputeFetchKernelSourceLinePcSampleStallReasons,
                             { { kRPVComputeParamKernelId, kernel_uuid } },
                             reasons_id) == expected);
+                REQUIRE(ExecuteComputeQuery(
+                            m_db, kRPVComputeFetchKernelUnattributedSourceSamples,
+                            { { kRPVComputeParamKernelId, kernel_uuid } },
+                            unattributed_id) == expected);
                 if(!has_source_line_states)
                 {
                     continue;
@@ -756,6 +796,22 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                         row[states.columns.at(kRPVComputeColumnPcSampleStateUuid)]);
                 }
                 CHECK(state_uuids.size() == states.rows.size());
+
+                // One row per source file, each naming the file and a count.
+                const ComputeQueryResult unattributed =
+                    ParseComputeQueryResult(m_trace, unattributed_id);
+                std::set<std::string> unattributed_files;
+                for(const std::vector<std::string>& row : unattributed.rows)
+                {
+                    const std::string& file_uuid = row[unattributed.columns.at(
+                        kRPVComputeColumnPcSamplingUnattributedSourceFileUuid)];
+                    CHECK(!file_uuid.empty());
+                    CHECK(!row[unattributed.columns.at(
+                               kRPVComputeColumnPcSamplingUnattributedSampleCount)]
+                               .empty());
+                    unattributed_files.insert(file_uuid);
+                }
+                CHECK(unattributed_files.size() == unattributed.rows.size());
 
                 const ComputeQueryResult reasons =
                     ParseComputeQueryResult(m_trace, reasons_id);

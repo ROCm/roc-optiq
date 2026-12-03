@@ -547,6 +547,11 @@ ComputeTrace::FetchPcSamplingStallData(rocprofvis_dm_database_t db, Future* futu
         result = FetchSourceLineSampleStates(db, future, kernel_id, output);
         if(result == kRocProfVisDmResultSuccess)
         {
+            // One group with the states: Loaded promises both are readable.
+            result = FetchUnattributedSourceSamples(db, future, kernel_id, output);
+        }
+        if(result == kRocProfVisDmResultSuccess)
+        {
             output.m_source_line_states_status =
                 kRPVControllerPcSamplingSourceLineStatusLoaded;
         }
@@ -721,6 +726,28 @@ ComputeTrace::FetchSourceLineSampleStates(rocprofvis_dm_database_t db, Future* f
             StorePcSamplingRows(output,
                                 kRPVControllerPCSamplingNumSourceLineSampleStates,
                                 data_store, true);
+        });
+}
+
+rocprofvis_dm_result_t
+ComputeTrace::FetchUnattributedSourceSamples(rocprofvis_dm_database_t db,
+                                             Future* future, uint64_t kernel_id,
+                                             PcSampling& output)
+{
+    QueryArgumentStore query_args = { {kRPVComputeParamKernelId, std::to_string(kernel_id)} };
+    QueryDataStore query_out = {
+        {
+            { kRPVComputeColumnPcSamplingUnattributedSourceFileUuid, std::nullopt },
+            { kRPVComputeColumnPcSamplingUnattributedSampleCount,    std::nullopt },
+        }, {}
+    };
+    return ExecuteQuery(
+        db, m_dm_handle, nullptr, future,
+        kRPVComputeFetchKernelUnattributedSourceSamples, query_args, query_out,
+        [this, &output](const QueryDataStore& data_store){
+            StorePcSamplingRows(output,
+                                kRPVControllerPCSamplingNumUnattributedSourceSamples,
+                                data_store);
         });
 }
 

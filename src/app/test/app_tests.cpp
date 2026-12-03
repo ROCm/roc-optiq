@@ -1556,6 +1556,121 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(selected != auto_kernel);
     };
 
+    // The ISA View's source pane shows the per-source-line PC sampling values a
+    // database stores, and derives them only when it stores none. Walks every kernel
+    // of the selected workload and checks the pane's rows against the data model.
+    t = IM_REGISTER_TEST(e, "app", "compute_isa_source_pane_matches_model");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        TabContainer*     tc  = ComputeViewTestPeer{*cv}.TabContainerPtr();
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(tc != nullptr);
+        IM_CHECK(sel != nullptr);
+        if (tc == nullptr || sel == nullptr) return;
+
+        const std::vector<const TabItem*> tabs = tc->GetTabs();
+        const auto isa_tab_it =
+            std::find_if(tabs.begin(), tabs.end(), [](const TabItem* tab) {
+                return tab && tab->m_id == ComputeIsaView::TAB_ID;
+            });
+        if (isa_tab_it == tabs.end())
+        {
+            ctx->LogWarning("SKIP: no ISA View tab in this build");
+            return;
+        }
+        if (!(*isa_tab_it)->m_enabled)
+        {
+            ctx->LogWarning("SKIP: ISA View tab is disabled (no kernel has ISA lines)");
+            return;
+        }
+        ComputeIsaView* isa = dynamic_cast<ComputeIsaView*>((*isa_tab_it)->m_widget.get());
+        IM_CHECK(isa != nullptr);
+        if (isa == nullptr) return;
+
+        ctx->Yield(3);
+        const TabItem*    previous_tab    = tc->GetActiveTab();
+        const std::string previous_tab_id = previous_tab ? previous_tab->m_id : std::string();
+        const uint32_t    workload        = sel->GetSelectedWorkload();
+        const uint32_t    auto_kernel     = sel->GetSelectedKernel();
+        IM_CHECK(workload != ComputeSelection::INVALID_SELECTION_ID);
+        IM_CHECK(auto_kernel != ComputeSelection::INVALID_SELECTION_ID);
+
+        // The view renders, and so fetches, only while its tab is active.
+        tc->SetActiveTab(ComputeIsaView::TAB_ID);
+        ctx->Yield(3);
+
+        // Generous bound for three small queries per kernel; a view that never
+        // settles is reported instead of hanging the run.
+        constexpr int ISA_SETTLE_FRAME_CAP = 1200;
+        size_t kernels_read      = 0;
+        size_t kernels_unsettled = 0;
+        size_t states_not_loaded = 0;
+        size_t rows_checked      = 0;
+        size_t rows_sampled      = 0;
+        size_t rows_mismatched   = 0;
+        const std::vector<const KernelInfo*> kernels =
+            cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload);
+        for (const KernelInfo* kernel : kernels)
+        {
+            if (kernel == nullptr || !kernel->has_isa_lines) continue;
+            sel->SelectKernel(kernel->id);
+            bool settled = false;
+            for (int frame = 0; frame < ISA_SETTLE_FRAME_CAP && !settled; ++frame)
+            {
+                ctx->Yield();
+                const ComputeIsaViewTestPeer peer{*isa};
+                settled = peer.KernelId() == kernel->id && peer.LayersSettled();
+            }
+            if (!settled)
+            {
+                ++kernels_unsettled;
+                continue;
+            }
+
+            const PcSamplingData& data = kernel->pc_sampling_data;
+            if (data.stalls_state != PcSamplingLayerState::kRead) continue;
+            ++kernels_read;
+            // A completed sampling read always says whether the database stores
+            // per-line states; kNotLoaded here would silently blank the pane.
+            if (data.source_line_states == PcSamplingSourceLineStates::kNotLoaded)
+            {
+                ++states_not_loaded;
+            }
+            if (data.source_line_states != PcSamplingSourceLineStates::kLoaded) continue;
+
+            std::unordered_map<uint64_t, uint64_t> stored_samples_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+            {
+                stored_samples_by_line[state.source_line_uuid] += state.total_count;
+            }
+            const SourceCodeWidget* source = ComputeIsaViewTestPeer{*isa}.SourceWidgetPtr();
+            if (source == nullptr) continue;
+            for (const IsaDataBuilder::SourceRow& row : SourceCodeWidgetTestPeer{*source}.Rows())
+            {
+                const auto     stored   = stored_samples_by_line.find(row.id);
+                const uint64_t expected = stored != stored_samples_by_line.end() ? stored->second : 0;
+                ++rows_checked;
+                if (expected > 0) ++rows_sampled;
+                if (row.sample_counts.total_count != expected) ++rows_mismatched;
+            }
+        }
+
+        // Restore, THEN assert: IM_CHECK returns early on failure, and the kernel
+        // selection and active tab are shared with the other compute tests.
+        sel->SelectKernel(auto_kernel);
+        if (!previous_tab_id.empty()) tc->SetActiveTab(previous_tab_id);
+        ctx->Yield(3);
+
+        ctx->LogInfo("ISA source pane: %d kernels read, %d rows checked, %d with stored samples",
+                     static_cast<int>(kernels_read), static_cast<int>(rows_checked),
+                     static_cast<int>(rows_sampled));
+        IM_CHECK(kernels_unsettled == 0);
+        IM_CHECK(states_not_loaded == 0);
+        IM_CHECK(rows_mismatched == 0);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "sys_event_search_finds_results");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {

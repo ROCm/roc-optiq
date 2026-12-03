@@ -101,6 +101,8 @@ public:
                         const IsaDataBuilder::PreparedSamplingData& sampling);
 
 private:
+    friend struct SourceCodeWidgetTestPeer;
+
     enum class SourceColumn : int32_t
     {
         kLineNumber,

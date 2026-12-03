@@ -471,6 +471,8 @@ column also store sample states owned by a source line. They are served by
 `kRPVComputeFetchKernelSourceLinePcSampleStallReasons`, which return
 `kRocProfVisDmResultNotSupported` for a database without that column. The
 instruction use cases never return these rows.
+`kRPVComputeFetchKernelUnattributedSourceSamples` returns, per source file, the
+samples stored on a line without a number.
 
 The authoritative model-layer reference is
 [`.agents/DATABASE.md`](../../.agents/DATABASE.md). Controller and UI behavior

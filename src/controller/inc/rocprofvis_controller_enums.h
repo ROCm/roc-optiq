@@ -1085,6 +1085,13 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
     kRPVControllerPCSamplingSourceLineStallReasonLookupUuid,
     kRPVControllerPCSamplingSourceLineStallReasonCount,
 
+    // Per source file, the samples the database could not attribute to a line
+    // number. Loaded together with the source-line sample states, so they are
+    // valid whenever kRPVControllerPCSamplingSourceLineStatesStatus is Loaded.
+    kRPVControllerPCSamplingNumUnattributedSourceSamples,
+    kRPVControllerPCSamplingUnattributedSourceFileUuid,
+    kRPVControllerPCSamplingUnattributedSampleCount,
+
     __kRPVControllerPCSamplingPropertiesLast
 
 } rocprofvis_controller_pc_sampling_data_properties_t;

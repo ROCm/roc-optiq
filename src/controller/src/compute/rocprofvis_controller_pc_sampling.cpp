@@ -616,6 +616,27 @@ rocprofvis_result_t PcSampling::GetUInt64(rocprofvis_property_t property, uint64
                 }
                 break;
             }
+            case kRPVControllerPCSamplingNumUnattributedSourceSamples:
+            {
+                (void)index;
+                *value = m_unattributed_source_samples.size();
+                result = kRocProfVisResultSuccess;
+                break;
+            }
+            case kRPVControllerPCSamplingUnattributedSourceFileUuid:
+            case kRPVControllerPCSamplingUnattributedSampleCount:
+            {
+                if(index < m_unattributed_source_samples.size())
+                {
+                    const UnattributedSourceSamples& samples =
+                        m_unattributed_source_samples[index];
+                    *value = property == kRPVControllerPCSamplingUnattributedSourceFileUuid
+                                 ? samples.source_file_uuid
+                                 : samples.sample_count;
+                    result = kRocProfVisResultSuccess;
+                }
+                break;
+            }
             default:
             {
                 result = UnhandledProperty(property);
@@ -1137,6 +1158,32 @@ rocprofvis_result_t PcSampling::SetUInt64(rocprofvis_property_t property, uint64
                 else
                 {
                     reason.count = value;
+                }
+                result = kRocProfVisResultSuccess;
+            }
+            break;
+        }
+        case kRPVControllerPCSamplingNumUnattributedSourceSamples:
+        {
+            (void)index;
+            m_unattributed_source_samples.clear();
+            m_unattributed_source_samples.resize(value);
+            result = kRocProfVisResultSuccess;
+            break;
+        }
+        case kRPVControllerPCSamplingUnattributedSourceFileUuid:
+        case kRPVControllerPCSamplingUnattributedSampleCount:
+        {
+            if(index < m_unattributed_source_samples.size())
+            {
+                UnattributedSourceSamples& samples = m_unattributed_source_samples[index];
+                if(property == kRPVControllerPCSamplingUnattributedSourceFileUuid)
+                {
+                    samples.source_file_uuid = value;
+                }
+                else
+                {
+                    samples.sample_count = value;
                 }
                 result = kRocProfVisResultSuccess;
             }
@@ -1752,6 +1799,18 @@ bool PcSampling::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, roc
         {
             property = kRPVControllerPCSamplingInstructionSampleLookupText;
             type = kRPVControllerPrimitiveTypeString;
+            break;
+        }
+        case kRPVComputeColumnPcSamplingUnattributedSourceFileUuid:
+        {
+            property = kRPVControllerPCSamplingUnattributedSourceFileUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSamplingUnattributedSampleCount:
+        {
+            property = kRPVControllerPCSamplingUnattributedSampleCount;
+            type = kRPVControllerPrimitiveTypeUInt64;
             break;
         }
         default:

@@ -2020,7 +2020,10 @@ numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
   the line, at any frame and in any kernel. The values are therefore workload-wide:
   they can exceed the kernel's own samples and do not add up to the ISA pane's
   totals. A line without a stored state shows no samples, even when its
-  instructions were sampled.
+  instructions were sampled. The profiler's per-source-line CSV
+  (`<file>_pc_sampling.csv`) reads the same rows, so known lines match it. Its
+  `?` row per file, for instructions without a line number, has no counterpart:
+  the source pane omits unknown lines and the model query drops their states.
 - `kNotSupported` - an older database. `GroupSamplingByHighestFrame` sums all
   sampled instructions with the same primary source line in the selected file,
   using the highest `frame_index` mapping per instruction, consistently with ISA
@@ -2035,6 +2038,15 @@ with the same code: `AggregateSampleCounts` and `BuildStallReasonCounts` take a
 `source_line_uuid`). Count validation, checked addition, weighted percentages and
 OTHER_WAIT normalization are therefore identical for both. Highlighting, scrolling
 and clicks between the panes use the highest frame in every case.
+
+`ComputeIsaView` and `SourceCodeWidget` grant test-peer friendship
+(`ComputeIsaViewTestPeer`, `SourceCodeWidgetTestPeer` in `src/view/test/`). The UI
+test `compute_isa_source_pane_matches_model` (`src/app/test/app_tests.cpp`, built
+with `ROCPROFVIS_ENABLE_UI_TESTS`) opens the ISA View, selects each kernel of the
+workload, waits for the three layers to settle, and checks that every source row
+shows the stored per-line samples from `PcSamplingData` when the database has
+them. It also fails if a completed sampling read leaves `source_line_states` at
+`kNotLoaded`. It skips when no kernel has ISA lines.
 
 `BuildSourceLocations` groups all
 recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,

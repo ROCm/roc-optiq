@@ -131,6 +131,13 @@ private:
                                                        uint64_t                 kernel_id,
                                                        PcSampling&              output);
 
+    // Fetches, per source file, the samples the database stores without a line
+    // number. Part of the source-line state group.
+    rocprofvis_dm_result_t FetchUnattributedSourceSamples(rocprofvis_dm_database_t db,
+                                                          Future*                  future,
+                                                          uint64_t                 kernel_id,
+                                                          PcSampling&              output);
+
     rocprofvis_dm_result_t FetchStalls(rocprofvis_dm_database_t db,
                                        Future*                  future,
                                        uint64_t                 kernel_id,

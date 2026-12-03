@@ -1201,6 +1201,7 @@ The compute-side counterpart. One method per
 - `GetComputeMetadata`
 - `GetComputeKernelSourceLinePcSampleStates`
 - `GetComputeKernelSourceLinePcSampleStallReasons`
+- `GetComputeKernelUnattributedSourceSamples`
 
 All of them share the signature
 `rocprofvis_dm_result_t GetComputeX(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query)`
@@ -1256,8 +1257,10 @@ unknown-line frames, so the UI can navigate mappings across files.
 `kRPVComputeParamSourceFileUuid`; the others use
 `kRPVComputeParamKernelId`.
 
-Newer compute databases (seen in schema 2.5.0, absent in 2.3.0) also store
-sample states owned by a source line. `compute_pc_sample_state` then has a
+Compute schema 2.5.0 added sample states owned by a source line (ROCm Compute
+Profiler raised `SCHEMA_VERSION` from 2.4.0 to 2.5.0 for it, rocm-systems PR
+#14295). The profiler's per-source-line CSV export (`<file>_pc_sampling.csv`)
+reads the same rows. `compute_pc_sample_state` then has a
 `source_line_uuid` column and every row sets exactly one of `instruction_uuid`
 and `source_line_uuid`. A source-line row holds the counts of every instruction
 in the workload whose inline chain touches that line at any frame, with
@@ -1273,7 +1276,15 @@ The feature is detected by column, not by version.
   the owner as `pc_sample_state_source_line_uuid`
   (`kRPVComputeColumnPcSampleStateSourceLineUuid`) and has no instruction
   column; NULL counts and percentages stay empty cells.
-- Both return `kRocProfVisDmResultNotSupported` when the column is absent.
+- `GetComputeKernelUnattributedSourceSamples` returns the states those two
+  skip: the ones on a line without a number, which the profiler's CSV prints as
+  the `?` row of a source file. They are summed per source file
+  (`unattributed_source_file_uuid`, `unattributed_sample_count`) and returned
+  to a kernel only when one of its instructions reaches that line, the same
+  rule as for numbered lines. A kernel that reaches none gets no rows.
+  `KernelSourceLineStatesClause(kernel_id, numbered_lines)` builds the shared
+  join and filter for all three queries.
+- All three return `kRocProfVisDmResultNotSupported` when the column is absent.
   That is how a caller learns the database has no per-source-line data.
 - The instruction use cases (`GetComputeKernelPcSampleStates`,
   `GetComputeKernelPcSampleStallReasons`, `GetComputeKernelInstructionSamples`)
@@ -1796,7 +1807,9 @@ measurements, the lookup union, and that the instruction use cases return no
 source-line rows. A further section runs the source-line use cases for every
 kernel of the input database and expects `NotSupported` when
 `source_line_uuid` is absent, so `--input_file` on a newer capture exercises
-real data.
+real data. Both also cover the unattributed-sample query: one row per file,
+only for the kernel that reaches the unknown line, and an empty result for a
+kernel that reaches none.
 Other PC-sampling query use cases still need matching fixtures when changed.
 
 Both accept `--input_file <path>` (Catch2 + Clara). When you add a

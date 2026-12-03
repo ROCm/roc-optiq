@@ -38,6 +38,8 @@ public:
     void Render() override;
 
 private:
+    friend struct ComputeIsaViewTestPeer;
+
     struct PcSamplingFetchState
     {
         bool          queued        = false;

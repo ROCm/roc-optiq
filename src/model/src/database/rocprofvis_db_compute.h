@@ -53,13 +53,15 @@ namespace DataModel
         rocprofvis_dm_result_t GetComputeMetadata(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeKernelSourceLinePcSampleStates(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeKernelSourceLinePcSampleStallReasons(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
+        rocprofvis_dm_result_t GetComputeKernelUnattributedSourceSamples(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
     private:
         // True when compute_pc_sample_state rows can be owned by a source line. A
         // factory without a database assumes so, like the percentage columns.
         bool HasPcSourceLineStates() const;
-        // Join and filter selecting the source-line-owned sample states of one kernel.
-        // Expects compute_pc_sample_state to be aliased as "s" in the query.
-        std::string KernelSourceLineStatesClause(const char* kernel_id) const;
+        // Join and filter selecting the source-line-owned sample states of one kernel:
+        // those on numbered lines, or those on a line without a number. Expects
+        // compute_pc_sample_state to be aliased as "s" in the query.
+        std::string KernelSourceLineStatesClause(const char* kernel_id, bool numbered_lines = true) const;
         MetricIdFormat ClassifyMetricIdFormat(const std::string& s);
         std::string SanitizeMetricValueName(const std::string& name);
         void ParseMetricParam(std::string metric_str, uint32_t workload_id, std::set<uint32_t>& metric_ids);

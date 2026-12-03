@@ -148,6 +148,13 @@ private:
         std::optional<double>   active_thread_percent;
         std::optional<double>   wave_occupancy_percent;
     };
+    // The samples of one source file that have no line number, workload-wide like
+    // the source-line states.
+    struct UnattributedSourceSamples
+    {
+        uint64_t source_file_uuid = 0;
+        uint64_t sample_count     = 0;
+    };
 
     std::vector<SourceFile>                m_source_files;
     std::vector<SourceLine>                m_source_lines;
@@ -163,6 +170,7 @@ private:
     std::vector<InstructionSampleLookup>   m_instruction_sample_lookups;
     std::vector<SourceLineSampleState>     m_source_line_sample_states;
     std::vector<PcSampleStallReason>       m_source_line_stall_reasons;
+    std::vector<UnattributedSourceSamples> m_unattributed_source_samples;
 
     std::unordered_map<uint64_t, std::string>             m_instruction_type_lookup_map;
     std::unordered_map<uint64_t, std::vector<SourceLine>> m_source_line_cache;
@@ -180,8 +188,9 @@ private:
     bool m_pc_sample_states_loaded    = false;
     bool m_stalls_loaded              = false;
     bool m_instruction_samples_loaded = false;
-    // NotLoaded until the source-line state query succeeds or the database turns
-    // out not to store such states. Their reasons count towards m_stalls_loaded.
+    // NotLoaded until the source-line state query and the unattributed-sample query
+    // succeed, or the database turns out not to store such states. The reasons of
+    // the source-line states count towards m_stalls_loaded.
     rocprofvis_controller_pc_sampling_source_line_status_t m_source_line_states_status =
         kRPVControllerPcSamplingSourceLineStatusNotLoaded;
 

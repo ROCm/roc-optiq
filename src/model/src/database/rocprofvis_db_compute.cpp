@@ -36,7 +36,8 @@ namespace DataModel
 		{kRPVComputeFetchKernelInstructionSampleLookups, "Fetch instruction sample types for a kernel"},
 		{kRPVComputeFetchMetadata, "Fetch compute profiler metadata"},
 		{kRPVComputeFetchKernelSourceLinePcSampleStates, "Fetch source-line PC sampling states for a kernel"},
-		{kRPVComputeFetchKernelSourceLinePcSampleStallReasons, "Fetch source-line PC sampling stall reasons for a kernel"}
+		{kRPVComputeFetchKernelSourceLinePcSampleStallReasons, "Fetch source-line PC sampling stall reasons for a kernel"},
+		{kRPVComputeFetchKernelUnattributedSourceSamples, "Fetch PC samples without a source line number for a kernel"}
 	};
 
 	static const std::unordered_map<std::string, rocprofvis_db_compute_column_enum_t> ColumnNameToEnum {
@@ -118,6 +119,8 @@ namespace DataModel
 		{"pc_sample_state_uuid", kRPVComputeColumnPcSampleStateUuid},
 		{"pc_sample_state_instruction_uuid", kRPVComputeColumnPcSampleStateInstructionUuid},
 		{"pc_sample_state_source_line_uuid", kRPVComputeColumnPcSampleStateSourceLineUuid},
+		{"unattributed_source_file_uuid", kRPVComputeColumnPcSamplingUnattributedSourceFileUuid},
+		{"unattributed_sample_count", kRPVComputeColumnPcSamplingUnattributedSampleCount},
 		{"pc_sample_state_total_count", kRPVComputeColumnPcSampleStateTotalCount},
 		{"pc_sample_state_issue_count", kRPVComputeColumnPcSampleStateIssueCount},
 		{"pc_sample_state_stall_count", kRPVComputeColumnPcSampleStateStallCount},
@@ -632,14 +635,18 @@ namespace DataModel
 		return m_db == nullptr || m_db->m_has_pc_source_line_states;
 	}
 
-	std::string ComputeQueryFactory::KernelSourceLineStatesClause(const char* kernel_id) const {
+	std::string ComputeQueryFactory::KernelSourceLineStatesClause(const char* kernel_id, bool numbered_lines) const {
 		// The schema does not tie a source-line state to a kernel: its counts cover every
 		// instruction in the workload whose inline chain touches the line. The kernel only
 		// selects the lines, those reached by one of its instructions at any frame. States
-		// on a line with an unknown number are dropped, as in the source-line query.
+		// on a line without a number are kept apart: the per-line queries drop them, as
+		// the source-line query does, and the unattributed-sample query selects only them.
 		std::string clause =
 			"JOIN compute_source_line sl ON sl.source_line_uuid = s.source_line_uuid "
-			"WHERE COALESCE(sl.line_number, 0) > 0 AND s.source_line_uuid IN ("
+			"WHERE COALESCE(sl.line_number, 0) ";
+		clause += numbered_lines ? "> 0" : "= 0";
+		clause +=
+			" AND s.source_line_uuid IN ("
 			"SELECT isl.source_line_uuid FROM compute_instruction_source_line isl "
 			"JOIN compute_instruction_line il ON il.instruction_uuid = isl.instruction_uuid "
 			"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
@@ -696,6 +703,27 @@ namespace DataModel
 					"JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid ";
 				query_out += KernelSourceLineStatesClause(params[0].param_str);
 				query_out += " ORDER BY r.pc_sample_stall_reason_uuid";
+				result = kRocProfVisDmResultSuccess;
+			}
+		}
+		return result;
+	}
+
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelUnattributedSourceSamples(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
+		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
+		if (IsVersionGreaterOrEqual("2.2.0") && HasPcSourceLineStates())
+		{
+			result = kRocProfVisDmResultInvalidParameter;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			{
+				// The profiler reports these as the "?" row of a source file: samples of
+				// instructions whose debug information names the file but no line.
+				query_out =
+					"SELECT sl.source_file_uuid AS unattributed_source_file_uuid, "
+					"SUM(COALESCE(s.total_count, 0)) AS unattributed_sample_count "
+					"FROM compute_pc_sample_state s ";
+				query_out += KernelSourceLineStatesClause(params[0].param_str, false);
+				query_out += " GROUP BY sl.source_file_uuid ORDER BY sl.source_file_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}
@@ -1396,6 +1424,9 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		case kRPVComputeFetchKernelSourceLinePcSampleStallReasons:
 			result = m_query_factory.GetComputeKernelSourceLinePcSampleStallReasons(num, params, query);
 			break;
+		case kRPVComputeFetchKernelUnattributedSourceSamples:
+			result = m_query_factory.GetComputeKernelUnattributedSourceSamples(num, params, query);
+			break;
 		default:
 			break;
 		}
@@ -1481,6 +1512,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 				case kRPVComputeFetchKernelPcSampleStallReasonLookups:
 				case kRPVComputeFetchKernelSourceLinePcSampleStates:
 				case kRPVComputeFetchKernelSourceLinePcSampleStallReasons:
+				case kRPVComputeFetchKernelUnattributedSourceSamples:
 				case kRPVComputeFetchMetadata:
 					callback = CallbackGetComputeGeneric;
 					break;

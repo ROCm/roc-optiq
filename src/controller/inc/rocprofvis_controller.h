@@ -316,6 +316,9 @@ rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_source_async(
 
 /*
  * Fetch PC sample states and stall reasons for a specific kernel asynchronously.
+ * Sample states owned by a source line are fetched as well when the database stores
+ * them; kRPVControllerPCSamplingSourceLineStatesStatus reports the outcome, and a
+ * database without them does not fail the fetch.
  * Instruction sample metadata is also fetched unless the optional
  * kRPVControllerPcSamplingArgsIncludeInstructionSamples argument is zero.
  * The future's result is kRocProfVisResultNotSupported when the trace's compute

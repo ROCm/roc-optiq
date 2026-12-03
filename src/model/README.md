@@ -465,6 +465,13 @@ kernel. Source-line and correlation queries exclude NULL or zero line numbers;
 correlation rows include the owning source-file UUID for cross-file UI
 navigation.
 
+Databases whose `compute_pc_sample_state` table has a `source_line_uuid`
+column also store sample states owned by a source line. They are served by
+`kRPVComputeFetchKernelSourceLinePcSampleStates` and
+`kRPVComputeFetchKernelSourceLinePcSampleStallReasons`, which return
+`kRocProfVisDmResultNotSupported` for a database without that column. The
+instruction use cases never return these rows.
+
 The authoritative model-layer reference is
 [`.agents/DATABASE.md`](../../.agents/DATABASE.md). Controller and UI behavior
 is documented in [`.agents/CONTROLLER.md`](../../.agents/CONTROLLER.md) and

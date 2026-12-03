@@ -670,8 +670,7 @@ namespace DataModel
 					? "s.wave_occupancy_percent"
 					: "NULL";
 				query_out +=
-					" AS pc_sample_state_wave_occupancy_percent, "
-					"COALESCE(s.dispatch_uuid, 0) AS pc_sample_state_dispatch_uuid "
+					" AS pc_sample_state_wave_occupancy_percent "
 					"FROM compute_pc_sample_state s ";
 				query_out += KernelSourceLineStatesClause(params[0].param_str);
 				query_out += " ORDER BY s.pc_sample_state_uuid";

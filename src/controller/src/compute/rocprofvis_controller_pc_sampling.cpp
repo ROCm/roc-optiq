@@ -519,6 +519,103 @@ rocprofvis_result_t PcSampling::GetUInt64(rocprofvis_property_t property, uint64
                 }
                 break;
             }
+            case kRPVControllerPCSamplingSourceLineStatesStatus:
+            {
+                (void)index;
+                *value = m_source_line_states_status;
+                result = kRocProfVisResultSuccess;
+                break;
+            }
+            case kRPVControllerPCSamplingNumSourceLineSampleStates:
+            {
+                (void)index;
+                *value = m_source_line_sample_states.size();
+                result = kRocProfVisResultSuccess;
+                break;
+            }
+            case kRPVControllerPCSamplingSourceLineSampleStateUuid:
+            case kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid:
+            case kRPVControllerPCSamplingSourceLineSampleStateTotalCount:
+            {
+                if(index < m_source_line_sample_states.size())
+                {
+                    const SourceLineSampleState& state = m_source_line_sample_states[index];
+                    if(property == kRPVControllerPCSamplingSourceLineSampleStateUuid)
+                    {
+                        *value = state.pc_sample_state_uuid;
+                    }
+                    else if(property ==
+                            kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid)
+                    {
+                        *value = state.source_line_uuid;
+                    }
+                    else
+                    {
+                        *value = state.total_count;
+                    }
+                    result = kRocProfVisResultSuccess;
+                }
+                break;
+            }
+            case kRPVControllerPCSamplingSourceLineSampleStateIssueCount:
+            case kRPVControllerPCSamplingSourceLineSampleStateStallCount:
+            {
+                if(index < m_source_line_sample_states.size())
+                {
+                    const SourceLineSampleState& state = m_source_line_sample_states[index];
+                    const std::optional<uint64_t>& count =
+                        property == kRPVControllerPCSamplingSourceLineSampleStateIssueCount
+                            ? state.issue_count
+                            : state.stall_count;
+                    if(count)
+                    {
+                        *value = *count;
+                        result = kRocProfVisResultSuccess;
+                    }
+                    else
+                    {
+                        result = kRocProfVisResultNotLoaded;
+                    }
+                }
+                break;
+            }
+            case kRPVControllerPCSamplingNumSourceLineStallReasons:
+            {
+                (void)index;
+                *value = m_source_line_stall_reasons.size();
+                result = kRocProfVisResultSuccess;
+                break;
+            }
+            case kRPVControllerPCSamplingSourceLineStallReasonUuid:
+            case kRPVControllerPCSamplingSourceLineStallReasonStateUuid:
+            case kRPVControllerPCSamplingSourceLineStallReasonLookupUuid:
+            case kRPVControllerPCSamplingSourceLineStallReasonCount:
+            {
+                if(index < m_source_line_stall_reasons.size())
+                {
+                    const PcSampleStallReason& reason = m_source_line_stall_reasons[index];
+                    if(property == kRPVControllerPCSamplingSourceLineStallReasonUuid)
+                    {
+                        *value = reason.pc_sample_stall_reason_uuid;
+                    }
+                    else if(property ==
+                            kRPVControllerPCSamplingSourceLineStallReasonStateUuid)
+                    {
+                        *value = reason.pc_sample_state_uuid;
+                    }
+                    else if(property ==
+                            kRPVControllerPCSamplingSourceLineStallReasonLookupUuid)
+                    {
+                        *value = reason.pc_sample_stall_reason_lookup_uuid;
+                    }
+                    else
+                    {
+                        *value = reason.count;
+                    }
+                    result = kRocProfVisResultSuccess;
+                }
+                break;
+            }
             default:
             {
                 result = UnhandledProperty(property);
@@ -967,6 +1064,84 @@ rocprofvis_result_t PcSampling::SetUInt64(rocprofvis_property_t property, uint64
             }
             break;
         }
+        case kRPVControllerPCSamplingNumSourceLineSampleStates:
+        {
+            (void)index;
+            m_source_line_sample_states.clear();
+            m_source_line_sample_states.resize(value);
+            result = kRocProfVisResultSuccess;
+            break;
+        }
+        case kRPVControllerPCSamplingSourceLineSampleStateUuid:
+        case kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid:
+        case kRPVControllerPCSamplingSourceLineSampleStateTotalCount:
+        case kRPVControllerPCSamplingSourceLineSampleStateIssueCount:
+        case kRPVControllerPCSamplingSourceLineSampleStateStallCount:
+        {
+            if(index < m_source_line_sample_states.size())
+            {
+                SourceLineSampleState& state = m_source_line_sample_states[index];
+                if(property == kRPVControllerPCSamplingSourceLineSampleStateUuid)
+                {
+                    state.pc_sample_state_uuid = value;
+                }
+                else if(property ==
+                        kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid)
+                {
+                    state.source_line_uuid = value;
+                }
+                else if(property == kRPVControllerPCSamplingSourceLineSampleStateTotalCount)
+                {
+                    state.total_count = value;
+                }
+                else if(property == kRPVControllerPCSamplingSourceLineSampleStateIssueCount)
+                {
+                    state.issue_count = value;
+                }
+                else
+                {
+                    state.stall_count = value;
+                }
+                result = kRocProfVisResultSuccess;
+            }
+            break;
+        }
+        case kRPVControllerPCSamplingNumSourceLineStallReasons:
+        {
+            (void)index;
+            m_source_line_stall_reasons.clear();
+            m_source_line_stall_reasons.resize(value);
+            result = kRocProfVisResultSuccess;
+            break;
+        }
+        case kRPVControllerPCSamplingSourceLineStallReasonUuid:
+        case kRPVControllerPCSamplingSourceLineStallReasonStateUuid:
+        case kRPVControllerPCSamplingSourceLineStallReasonLookupUuid:
+        case kRPVControllerPCSamplingSourceLineStallReasonCount:
+        {
+            if(index < m_source_line_stall_reasons.size())
+            {
+                PcSampleStallReason& reason = m_source_line_stall_reasons[index];
+                if(property == kRPVControllerPCSamplingSourceLineStallReasonUuid)
+                {
+                    reason.pc_sample_stall_reason_uuid = value;
+                }
+                else if(property == kRPVControllerPCSamplingSourceLineStallReasonStateUuid)
+                {
+                    reason.pc_sample_state_uuid = value;
+                }
+                else if(property == kRPVControllerPCSamplingSourceLineStallReasonLookupUuid)
+                {
+                    reason.pc_sample_stall_reason_lookup_uuid = value;
+                }
+                else
+                {
+                    reason.count = value;
+                }
+                result = kRocProfVisResultSuccess;
+            }
+            break;
+        }
         default:
         {
             result = UnhandledProperty(property);
@@ -993,6 +1168,29 @@ rocprofvis_result_t PcSampling::GetDouble(rocprofvis_property_t property, uint64
                     const std::optional<double>& percent =
                         property ==
                                 kRPVControllerPCSamplingPcSampleStateActiveThreadPercent
+                            ? state.active_thread_percent
+                            : state.wave_occupancy_percent;
+                    if(percent)
+                    {
+                        *value = *percent;
+                        result = kRocProfVisResultSuccess;
+                    }
+                    else
+                    {
+                        result = kRocProfVisResultNotLoaded;
+                    }
+                }
+                break;
+            }
+            case kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent:
+            case kRPVControllerPCSamplingSourceLineSampleStateWaveOccupancyPercent:
+            {
+                if(index < m_source_line_sample_states.size())
+                {
+                    const SourceLineSampleState& state = m_source_line_sample_states[index];
+                    const std::optional<double>& percent =
+                        property ==
+                                kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent
                             ? state.active_thread_percent
                             : state.wave_occupancy_percent;
                     if(percent)
@@ -1037,6 +1235,25 @@ rocprofvis_result_t PcSampling::SetDouble(rocprofvis_property_t property, uint64
             if(index < m_pc_sample_states.size())
             {
                 m_pc_sample_states[index].wave_occupancy_percent = value;
+                result = kRocProfVisResultSuccess;
+            }
+            break;
+        }
+        case kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent:
+        case kRPVControllerPCSamplingSourceLineSampleStateWaveOccupancyPercent:
+        {
+            if(index < m_source_line_sample_states.size())
+            {
+                SourceLineSampleState& state = m_source_line_sample_states[index];
+                if(property ==
+                   kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent)
+                {
+                    state.active_thread_percent = value;
+                }
+                else
+                {
+                    state.wave_occupancy_percent = value;
+                }
                 result = kRocProfVisResultSuccess;
             }
             break;
@@ -1535,6 +1752,86 @@ bool PcSampling::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, roc
         {
             property = kRPVControllerPCSamplingInstructionSampleLookupText;
             type = kRPVControllerPrimitiveTypeString;
+            break;
+        }
+        default:
+        {
+            valid = false;
+            break;
+        }
+    }
+    return valid;
+}
+
+bool PcSampling::SourceLineQueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocprofvis_property_t& property, rocprofvis_controller_primitive_type_t& type) const
+{
+    bool valid = true;
+    switch(in)
+    {
+        case kRPVComputeColumnPcSampleStateUuid:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateSourceLineUuid:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateTotalCount:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateTotalCount;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateIssueCount:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateIssueCount;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateStallCount:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateStallCount;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateActiveThreadPercent:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent;
+            type = kRPVControllerPrimitiveTypeDouble;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateWaveOccupancyPercent:
+        {
+            property = kRPVControllerPCSamplingSourceLineSampleStateWaveOccupancyPercent;
+            type = kRPVControllerPrimitiveTypeDouble;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStallReasonUuid:
+        {
+            property = kRPVControllerPCSamplingSourceLineStallReasonUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStallReasonStateUuid:
+        {
+            property = kRPVControllerPCSamplingSourceLineStallReasonStateUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStallReasonLookupUuid:
+        {
+            property = kRPVControllerPCSamplingSourceLineStallReasonLookupUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStallReasonCount:
+        {
+            property = kRPVControllerPCSamplingSourceLineStallReasonCount;
+            type = kRPVControllerPrimitiveTypeUInt64;
             break;
         }
         default:

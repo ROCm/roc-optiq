@@ -182,6 +182,11 @@ struct PcSamplingData
     std::vector<PcSampleStallReason> source_line_stall_reasons;
     PcSamplingSourceLineStates       source_line_states =
         PcSamplingSourceLineStates::kNotLoaded;
+    // Samples the database stores for a source file without a line number, by
+    // source-file UUID. Workload-wide like the states above and filled only when
+    // they are kLoaded. A file is listed only when this kernel has an instruction
+    // in it without a line number.
+    std::unordered_map<uint64_t, uint64_t> unattributed_samples_by_file;
     PcSamplingLayerState isa_state    = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState source_state = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState stalls_state = PcSamplingLayerState::kNotRead;

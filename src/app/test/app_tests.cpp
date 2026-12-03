@@ -1558,7 +1558,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
     // The ISA View's source pane shows the per-source-line PC sampling values a
     // database stores, and derives them only when it stores none. Walks every kernel
-    // of the selected workload and checks the pane's rows against the data model.
+    // of the selected workload and checks the pane's rows against the data model,
+    // and the warning for samples without a line number against the stored count.
     t = IM_REGISTER_TEST(e, "app", "compute_isa_source_pane_matches_model");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -1610,6 +1611,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         size_t rows_checked      = 0;
         size_t rows_sampled      = 0;
         size_t rows_mismatched   = 0;
+        size_t warnings_shown      = 0;
+        size_t warnings_mismatched = 0;
         const std::vector<const KernelInfo*> kernels =
             cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload);
         for (const KernelInfo* kernel : kernels)
@@ -1638,6 +1641,25 @@ void RegisterAppTests(ImGuiTestEngine* e)
             {
                 ++states_not_loaded;
             }
+
+            // The warning shows the stored count of the selected file, and stays
+            // hidden for a database without per-line states.
+            ctx->Yield();
+            uint64_t expected_unattributed = 0;
+            if (data.source_line_states == PcSamplingSourceLineStates::kLoaded)
+            {
+                const auto stored_unattributed = data.unattributed_samples_by_file.find(
+                    ComputeIsaViewTestPeer{*isa}.SelectedSourceFileUuid());
+                if (stored_unattributed != data.unattributed_samples_by_file.end())
+                {
+                    expected_unattributed = stored_unattributed->second;
+                }
+            }
+            const uint64_t shown_unattributed =
+                ComputeIsaViewTestPeer{*isa}.UnattributedSampleCount();
+            if (shown_unattributed > 0) ++warnings_shown;
+            if (shown_unattributed != expected_unattributed) ++warnings_mismatched;
+
             if (data.source_line_states != PcSamplingSourceLineStates::kLoaded) continue;
 
             std::unordered_map<uint64_t, uint64_t> stored_samples_by_line;
@@ -1663,12 +1685,14 @@ void RegisterAppTests(ImGuiTestEngine* e)
         if (!previous_tab_id.empty()) tc->SetActiveTab(previous_tab_id);
         ctx->Yield(3);
 
-        ctx->LogInfo("ISA source pane: %d kernels read, %d rows checked, %d with stored samples",
+        ctx->LogInfo("ISA source pane: %d kernels read, %d rows checked, %d with stored samples, "
+                     "%d warnings for samples without a line number",
                      static_cast<int>(kernels_read), static_cast<int>(rows_checked),
-                     static_cast<int>(rows_sampled));
+                     static_cast<int>(rows_sampled), static_cast<int>(warnings_shown));
         IM_CHECK(kernels_unsettled == 0);
         IM_CHECK(states_not_loaded == 0);
         IM_CHECK(rows_mismatched == 0);
+        IM_CHECK(warnings_mismatched == 0);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_event_search_finds_results");

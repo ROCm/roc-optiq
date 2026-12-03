@@ -1785,8 +1785,21 @@ After trace metadata loads, `ComputeView` disables the ISA View tab and
 shows a tooltip without constructing its widget when no kernel in the database
 has ISA lines. The availability flag is initialized once with the other
 data-dependent tab states.
-`RenderControlPanel()` hosts the source-file dropdown, an always-visible
-Experimental notice, and the source-code visibility control, in that order.
+`RenderControlPanel()` hosts the source-file dropdown, the warning for samples
+without a line number, an always-visible Experimental notice, and the
+source-code visibility control, in that order.
+`RenderUnattributedSamplesNotice()` draws the warning right after the dropdown:
+the `ICON_INFORMATION` glyph and a label such as `24,026 samples without a line
+number` in `Colors::kTextWarning`, with a tooltip explaining that the samples
+belong to instructions whose debug information names the file but no line and
+that the count is workload-wide. It is shown only when the dropdown is shown and
+`m_unattributed_sample_count` is above zero. `Update()` recomputes that count
+every frame through `UpdateUnattributedSampleCount()`: zero unless the sampling
+layer is loaded, otherwise `IsaDataBuilder::UnattributedSampleCount` for the
+selected file. So the warning is absent while sampling loads or after it fails,
+for databases without per-line states, and for a kernel that has no instruction
+in the file without a line number. `IsaDataBuilder::FormatUnattributedSamples`
+owns the label text.
 `RenderDevelopmentNotice(button_width)` owns the notice text, icon, tooltip,
 and layout. It groups the `ICON_INFORMATION` glyph (`PanelIcon`, dim text
 color) with the label and places that group immediately after the source-file
@@ -2046,7 +2059,9 @@ with `ROCPROFVIS_ENABLE_UI_TESTS`) opens the ISA View, selects each kernel of th
 workload, waits for the three layers to settle, and checks that every source row
 shows the stored per-line samples from `PcSamplingData` when the database has
 them. It also fails if a completed sampling read leaves `source_line_states` at
-`kNotLoaded`. It skips when no kernel has ISA lines.
+`kNotLoaded`, or if the count in the warning for samples without a line number
+differs from the stored count of the selected file (zero, so no warning, when the
+database stores none). It skips when no kernel has ISA lines.
 
 `BuildSourceLocations` groups all
 recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
@@ -2172,6 +2187,14 @@ state already counts every instruction in the workload that touches its line.
 list through a small table of controller property IDs
 (`PcSampleStateProperties`, `PcSampleStallReasonProperties`), so the
 instruction and source-line lists share one loader.
+
+`PcSamplingData::unattributed_samples_by_file` maps a source-file UUID to the
+samples the database stores for that file without a line number (the `?` row of
+the profiler's per-source-line CSV). It is filled and cleared together with the
+source-line states, so it is meaningful only when `source_line_states` is
+`kLoaded`. The count is workload-wide. A file is listed only when the selected
+kernel has an instruction in it without a line number, so a file missing from
+the map has nothing to warn about for this kernel.
 
 If sample counts loaded but stall details failed, Sampling State displays neutral
 total-sample bars with formatted sample counts and the existing hottest-row

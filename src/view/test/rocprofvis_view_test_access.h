@@ -290,6 +290,9 @@ struct ComputeIsaViewTestPeer
     const ComputeIsaView& v;
     uint32_t KernelId() const { return v.m_current_kernel_id; }
     SourceCodeWidget* SourceWidgetPtr() const { return v.m_source.widget.get(); }
+    uint64_t SelectedSourceFileUuid() const { return v.m_source.selected_uuid; }
+    // Count in the control panel's warning; zero when the warning is hidden.
+    uint64_t UnattributedSampleCount() const { return v.m_unattributed_sample_count; }
     bool LayersSettled() const
     {
         return Settled(v.m_isa.fetch) && Settled(v.m_source.fetch) && Settled(v.m_stalls);

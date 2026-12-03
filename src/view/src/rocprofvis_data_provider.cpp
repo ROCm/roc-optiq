@@ -5808,6 +5808,30 @@ DataProvider::LoadPcSamplingSourceLineStallReasons(KernelInfo&          kernel,
 }
 
 inline void
+DataProvider::LoadPcSamplingUnattributedSourceSamples(KernelInfo&          kernel,
+                                                      rocprofvis_handle_t* pc_handle)
+{
+    std::unordered_map<uint64_t, uint64_t>& samples_by_file =
+        kernel.pc_sampling_data.unattributed_samples_by_file;
+    samples_by_file.clear();
+
+    uint64_t num_files = 0;
+    rocprofvis_controller_get_uint64(
+        pc_handle, kRPVControllerPCSamplingNumUnattributedSourceSamples, 0, &num_files);
+    for(uint64_t i = 0; i < num_files; i++)
+    {
+        uint64_t source_file_uuid = 0;
+        uint64_t sample_count     = 0;
+        rocprofvis_controller_get_uint64(
+            pc_handle, kRPVControllerPCSamplingUnattributedSourceFileUuid, i,
+            &source_file_uuid);
+        rocprofvis_controller_get_uint64(
+            pc_handle, kRPVControllerPCSamplingUnattributedSampleCount, i, &sample_count);
+        samples_by_file[source_file_uuid] = sample_count;
+    }
+}
+
+inline void
 DataProvider::LoadPcSamplingStallReasonLookups(KernelInfo&          kernel,
                                                rocprofvis_handle_t* pc_handle)
 {
@@ -6462,10 +6486,12 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     if(data.source_line_states == PcSamplingSourceLineStates::kLoaded)
                     {
                         LoadPcSamplingSourceLineStates(*kernel, pc_handle);
+                        LoadPcSamplingUnattributedSourceSamples(*kernel, pc_handle);
                     }
                     else
                     {
                         data.source_line_sample_states.clear();
+                        data.unattributed_samples_by_file.clear();
                     }
                     if(data.source_line_states == PcSamplingSourceLineStates::kLoaded &&
                        data.stall_details_loaded)

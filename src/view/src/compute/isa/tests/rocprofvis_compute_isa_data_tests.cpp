@@ -1406,5 +1406,28 @@ TEST_CASE("Per-line states share instruction validation and issued-sample normal
     CHECK(hottest == 100);
 }
 
+TEST_CASE("Samples without a line number are reported per source file", "[isa]")
+{
+    PcSamplingData data               = make_isa_data();
+    data.unattributed_samples_by_file = { { 1, 24026 }, { 2, 1 } };
+
+    // The counts belong to the stored per-line states; without them there is
+    // nothing to report.
+    data.source_line_states = PcSamplingSourceLineStates::kNotSupported;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
+    data.source_line_states = PcSamplingSourceLineStates::kNotLoaded;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
+
+    data.source_line_states = PcSamplingSourceLineStates::kLoaded;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 24026);
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 2) == 1);
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 3) == 0);
+
+    CHECK(IsaDataBuilder::FormatUnattributedSamples(24026) ==
+          "24,026 samples without a line number");
+    CHECK(IsaDataBuilder::FormatUnattributedSamples(1) ==
+          "1 sample without a line number");
+}
+
 }  // namespace View
 }  // namespace RocProfVis

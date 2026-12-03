@@ -243,6 +243,13 @@ public:
     [[nodiscard]] static const char*     GetInstructionTypeName(InstructionKind kind);
     [[nodiscard]] static double      CalculatePercentage(uint64_t value, uint64_t total);
     [[nodiscard]] static std::string FormatSampleCount(uint64_t value);
+    // Samples the database stores for this source file without a line number.
+    // Zero unless the per-line states are loaded and the file is listed for
+    // this kernel.
+    [[nodiscard]] static uint64_t UnattributedSampleCount(const PcSamplingData& data,
+                                                          uint64_t source_file_uuid);
+    // Label of the warning shown for a source file with such samples.
+    [[nodiscard]] static std::string FormatUnattributedSamples(uint64_t count);
     [[nodiscard]] static std::string     FormatSamplePercentage(
             const PercentageSummary& value);
 

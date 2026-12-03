@@ -607,6 +607,25 @@ ComputeIsaView::Update()
     SelectSourceFileForScroll();
     FetchPendingPcSampling();
     UpdateWidgetLoadStates();
+    UpdateUnattributedSampleCount();
+}
+
+void
+ComputeIsaView::UpdateUnattributedSampleCount()
+{
+    m_unattributed_sample_count = 0;
+    // Sampling that is still loading or failed has no count to report.
+    if(m_stalls.status != CodeLoadState::kLoaded)
+    {
+        return;
+    }
+    const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+        m_current_workload_id, m_current_kernel_id);
+    if(kernel_info)
+    {
+        m_unattributed_sample_count = IsaDataBuilder::UnattributedSampleCount(
+            kernel_info->pc_sampling_data, m_source.selected_uuid);
+    }
 }
 
 void
@@ -645,6 +664,7 @@ ComputeIsaView::RenderControlPanel()
     ImGui::BeginGroup();
 
     RenderSourceFileDropdown();
+    RenderUnattributedSamplesNotice();
 
     const float button_source_code_width =
         std::max(ImGui::CalcTextSize(show_source_code_str).x,
@@ -681,6 +701,40 @@ ComputeIsaView::RenderControlPanel()
     m_control_panel_height = content_height + ImGui::GetStyle().WindowPadding.y * 2.0f;
 
     ImGui::EndChild();
+}
+
+void
+ComputeIsaView::RenderUnattributedSamplesNotice()
+{
+    constexpr const char* TOOLTIP =
+        "These samples belong to instructions whose debug information\n"
+        "names this file but no line, so they are not shown on any\n"
+        "source line. The count covers the whole workload.";
+
+    // The warning describes the file in the selector, so it follows it.
+    if(m_unattributed_sample_count == 0 || !m_source_layout_item->m_visible ||
+       m_source.file_uuid_by_path.empty())
+    {
+        return;
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const std::string label =
+        IsaDataBuilder::FormatUnattributedSamples(m_unattributed_sample_count);
+
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    const ImU32 color = m_settings.GetColor(Colors::kTextWarning);
+    ImGui::AlignTextToFramePadding();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", label.c_str());
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        SetTooltipStyled("%s", TOOLTIP);
+    }
 }
 
 void

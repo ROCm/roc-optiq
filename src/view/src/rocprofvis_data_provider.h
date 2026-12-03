@@ -519,6 +519,8 @@ private:
                                                rocprofvis_handle_t* pc_handle);
     inline void LoadPcSamplingSourceLineStallReasons(KernelInfo&          kernel,
                                                      rocprofvis_handle_t* pc_handle);
+    inline void LoadPcSamplingUnattributedSourceSamples(KernelInfo&          kernel,
+                                                        rocprofvis_handle_t* pc_handle);
 
     // Controller properties one list of PC sample states is read through. The
     // instruction and source-line lists have the same row shape and differ only

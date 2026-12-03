@@ -418,6 +418,26 @@ IsaDataBuilder::CalculatePercentage(uint64_t value, uint64_t total)
                      : 0.0;
 }
 
+uint64_t
+IsaDataBuilder::UnattributedSampleCount(const PcSamplingData& data,
+                                        uint64_t              source_file_uuid)
+{
+    if(data.source_line_states != PcSamplingSourceLineStates::kLoaded)
+    {
+        return 0;
+    }
+    const std::unordered_map<uint64_t, uint64_t>::const_iterator it =
+        data.unattributed_samples_by_file.find(source_file_uuid);
+    return it != data.unattributed_samples_by_file.end() ? it->second : 0;
+}
+
+std::string
+IsaDataBuilder::FormatUnattributedSamples(uint64_t count)
+{
+    return FormatSampleCount(count) +
+           (count == 1 ? " sample" : " samples") + " without a line number";
+}
+
 std::string
 IsaDataBuilder::FormatSampleCount(uint64_t value)
 {

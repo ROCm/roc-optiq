@@ -111,6 +111,11 @@ void AssistantRedactKey(const std::string& api_token, std::string& text);
  * failed straight away is tried once more after a short wait, which Cancel()
  * also cuts short. A peer that resets the connection while the request is
  * still being written fails the request rather than raising SIGPIPE.
+ *
+ * A route that refuses function tools beside the reasoning effort it applies by
+ * default is asked once more with reasoning_effort set to none. Once that
+ * works, the route and model send it from the first try for the rest of the
+ * session.
  */
 class AssistantChatCall
 {

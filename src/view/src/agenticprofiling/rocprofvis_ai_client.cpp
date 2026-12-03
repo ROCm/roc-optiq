@@ -27,6 +27,8 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -66,6 +68,7 @@ constexpr int  ASSISTANT_HTTP_TIMEOUT_SECONDS      = 300;
 constexpr int  ASSISTANT_HTTP_OK                   = 200;
 constexpr int  ASSISTANT_FIRST_REDIRECT_STATUS     = 300;
 constexpr int  ASSISTANT_FIRST_ERROR_STATUS        = 400;
+constexpr int  ASSISTANT_HTTP_BAD_REQUEST          = 400;
 constexpr int  ASSISTANT_HTTP_NOT_FOUND            = 404;
 constexpr int  ASSISTANT_HTTP_TOO_MANY_REQUESTS    = 429;
 constexpr int  ASSISTANT_HTTP_BAD_GATEWAY          = 502;
@@ -102,6 +105,14 @@ constexpr int ASSISTANT_RETRY_POLL_MILLISECONDS = 100;
 // A write that failed later than this most likely timed out, and trying again
 // would only double the wait.
 constexpr int ASSISTANT_RETRY_FAST_FAILURE_SECONDS = 10;
+
+// Some reasoning models fill in a reasoning effort when the request names none,
+// and their chat route then refuses function tools. Naming the effort none is
+// the way round that their error offers. Only the start of the error body is
+// searched: the wording sits there, and a page of anything else is not it.
+constexpr char   ASSISTANT_REASONING_EFFORT_FIELD[]   = "reasoning_effort";
+constexpr char   ASSISTANT_REASONING_EFFORT_NONE[]    = "none";
+constexpr size_t ASSISTANT_REASONING_ERROR_SCAN_BYTES = 4096;
 
 // Stock OpenAI: the key is a bearer token and the model is named in the body.
 constexpr char ASSISTANT_OPENAI_AUTH_HEADER[] = "Authorization";
@@ -910,11 +921,12 @@ MessageToJson(const AssistantMessage& message, const std::string& api_token)
 }
 
 // Builds the whole request body: model, budget, conversation, and tool schema.
-// temperature and reasoning_effort are deliberately absent - reasoning models
-// reject a non-default temperature, and every model's own default effort is
-// what we want.
+// temperature is deliberately absent - reasoning models reject a non-default
+// one. reasoning_effort is too, so every model keeps its own default effort,
+// unless without_reasoning: the route refused tools beside that default.
 jt::Json
-BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour)
+BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour,
+                 bool without_reasoning)
 {
     jt::Json body;
     // Azure names the deployment in the path, and a model beside it is ignored
@@ -944,6 +956,10 @@ BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour)
     {
         body["tools"]       = BuildAssistantToolsJson(request.compute_tools);
         body["tool_choice"] = "auto";
+    }
+    if(without_reasoning)
+    {
+        body[ASSISTANT_REASONING_EFFORT_FIELD] = ASSISTANT_REASONING_EFFORT_NONE;
     }
     return body;
 }
@@ -1001,6 +1017,51 @@ RetryWaitSeconds(const httplib::Result&                       response,
     }
     return (seconds == 0) ? ASSISTANT_RETRY_WAIT_SECONDS
                           : std::min(seconds, ASSISTANT_RETRY_WAIT_MAX_SECONDS);
+}
+
+// Whether a 400 says the route refuses function tools beside a reasoning
+// effort. Told by what it names rather than by model, so any model that answers
+// this way is handled the same.
+bool
+RefusesToolsBesideReasoning(const std::string& body)
+{
+    const std::string head =
+        Core::String::to_lower_copy(body.substr(0, ASSISTANT_REASONING_ERROR_SCAN_BYTES));
+    return head.find(ASSISTANT_REASONING_EFFORT_FIELD) != std::string::npos &&
+           head.find("tool") != std::string::npos &&
+           head.find("supported") != std::string::npos;
+}
+
+// The chat routes, by URL and model, that refused tools beside their default
+// reasoning effort this session. Their tool rounds start with the effort set to
+// none rather than being refused every round. Requests run on worker threads.
+struct tools_without_reasoning_t
+{
+    std::mutex            mutex;
+    std::set<std::string> routes;
+};
+
+tools_without_reasoning_t&
+ToolsWithoutReasoning()
+{
+    static tools_without_reasoning_t known;
+    return known;
+}
+
+bool
+RouteNeedsToolsWithoutReasoning(const std::string& route)
+{
+    tools_without_reasoning_t&  known = ToolsWithoutReasoning();
+    std::lock_guard<std::mutex> lock(known.mutex);
+    return known.routes.count(route) > 0;
+}
+
+void
+RememberToolsWithoutReasoning(const std::string& route)
+{
+    tools_without_reasoning_t&  known = ToolsWithoutReasoning();
+    std::lock_guard<std::mutex> lock(known.mutex);
+    known.routes.insert(route);
 }
 
 // A write into a connection the peer has reset raises SIGPIPE, whose default
@@ -1651,9 +1712,15 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    httplib::Headers  headers = AuthHeaders(request.api_token, endpoint.flavour);
-    const std::string body =
-        BuildRequestBody(request, endpoint.flavour).toString();
+    httplib::Headers headers = AuthHeaders(request.api_token, endpoint.flavour);
+    // The model goes with the URL: another model behind the same route may take
+    // tools beside its reasoning.
+    const std::string route =
+        endpoint.url + '\n' + Core::String::trim_copy(request.model);
+    bool without_reasoning =
+        request.enable_tools && RouteNeedsToolsWithoutReasoning(route);
+    std::string body =
+        BuildRequestBody(request, endpoint.flavour, without_reasoning).toString();
     const std::string loggable = LoggableUrl(endpoint.url);
     spdlog::info("Assistant POST {}", loggable);
 
@@ -1690,6 +1757,26 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
         {
             response = client.Post(endpoint.path, headers, body,
                                    ASSISTANT_JSON_CONTENT_TYPE, unless_cancelled);
+        }
+    }
+    // Asked once more with the effort set to none, as such a refusal suggests,
+    // and remembered only once that works, so a route that rejects none as well
+    // starts without the field again next time. A route that never refuses
+    // never sees the field.
+    if(response && response->status == ASSISTANT_HTTP_BAD_REQUEST &&
+       request.enable_tools && !without_reasoning && !Cancelled() &&
+       RefusesToolsBesideReasoning(response->body))
+    {
+        spdlog::info("Assistant endpoint refuses tools beside its default reasoning "
+                     "effort; asking again with reasoning_effort none");
+        without_reasoning = true;
+        body = BuildRequestBody(request, endpoint.flavour, without_reasoning)
+                   .toString();
+        response = client.Post(endpoint.path, headers, body, ASSISTANT_JSON_CONTENT_TYPE,
+                               unless_cancelled);
+        if(response && response->status == ASSISTANT_HTTP_OK)
+        {
+            RememberToolsWithoutReasoning(route);
         }
     }
     Release();

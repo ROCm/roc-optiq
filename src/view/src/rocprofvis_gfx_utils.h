@@ -12,19 +12,9 @@ namespace View
 namespace GfxUtils
 {
 
-// General interpolation and colour maths for drawing code. Dear ImGui already
-// has ImLerp for ImVec2 and ImVec4, ImSaturate, and ImBezierCubicCalc in
-// imgui_internal.h, so only what it lacks belongs here.
-
-/**
- * @brief The ease-in-out curve 3t^2 - 2t^3, also known as smoothstep.
- *
- * @param t Progress along the ramp. Clamped to [0, 1].
- * @return float 0 at the start, 1 at the end, and level at both, so a fade or
- * a move driven by it starts and stops gently.
- */
-float
-SmoothStep(float t);
+// Colour maths for drawing code. Dear ImGui already has ImLerp for ImVec2 and
+// ImVec4, ImSaturate, and ImBezierCubicCalc in imgui_internal.h, so only what
+// it lacks belongs here.
 
 /**
  * @brief Blends two packed colours channel by channel, alpha included.

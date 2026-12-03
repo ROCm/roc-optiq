@@ -12,13 +12,6 @@ namespace View
 namespace GfxUtils
 {
 
-float
-SmoothStep(float t)
-{
-    const float clamped = ImSaturate(t);
-    return clamped * clamped * (3.0f - 2.0f * clamped);
-}
-
 ImU32
 LerpColor(ImU32 a, ImU32 b, float t)
 {

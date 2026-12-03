@@ -2,19 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 // The Ask Optiq panel's drawing half: the dock and its splitter, the
-// transcript and its cards, the wait animation, the composer, the context
-// pill, the activity strip, and the toolbar button that opens it. Everything
-// here reads panel state and emits ImGui; the turn machinery that fills that
-// state lives in rocprofvis_ai_assistant.cpp, and the two only meet through
-// AssistantPanel members.
+// transcript and its cards, the activity card, the composer, the context
+// pill, and the toolbar button that opens it. Everything here reads panel
+// state and emits ImGui; the turn machinery that fills that state lives in
+// rocprofvis_ai_assistant.cpp, and the two only meet through AssistantPanel
+// members.
 
 #include "rocprofvis_ai_assistant.h"
 
 #include <algorithm>
-#include <cfloat>
 #include <chrono>
-#include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -22,7 +19,6 @@
 #include <vector>
 
 #include "imgui.h"
-#include "imgui_internal.h"
 #include "textselect.hpp"
 
 #include "icons/rocprovfis_icon_defines.h"
@@ -30,7 +26,6 @@
 #include "rocprofvis_ai_tool_schema.h"
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_data_provider.h"
-#include "rocprofvis_gfx_utils.h"
 #include "rocprofvis_render_scheduler.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_timeline_selection.h"
@@ -58,34 +53,10 @@ constexpr float  ASSISTANT_SEND_WIDTH     = 80.0f;
 constexpr float  ASSISTANT_COMPOSER_MIN_INPUT_WIDTH = 80.0f;
 constexpr int    ASSISTANT_COMPOSER_ICON_BUTTONS    = 3;
 constexpr int    ASSISTANT_COMPOSER_GAP_COUNT       = 4;
-// While a turn runs, the card under the transcript shows a few trace lanes
-// scrolling past, with an event lighting up here and there. A read scrolls them
-// fast, thinking and writing let them drift, and a wait stops and dims them. It
-// draws only in the theme's accent colour, so it suits light and dark alike.
-constexpr int   ASSISTANT_LANES          = 3;
-constexpr float ASSISTANT_LANE_PITCH     = 10.0f;
-constexpr float ASSISTANT_EVENT_HEIGHT   = 6.0f;
-constexpr float ASSISTANT_EVENT_ROUNDING = 2.0f;
-constexpr float ASSISTANT_GLOW_PAD       = 2.0f;
-constexpr float ASSISTANT_STAGE_HEIGHT =
-    ASSISTANT_LANE_PITCH * static_cast<float>(ASSISTANT_LANES);
-// A lane is an endless row of slots, each holding one event or none.
-constexpr float ASSISTANT_SLOT_WIDTH  = 34.0f;
-constexpr float ASSISTANT_EMPTY_SLOTS = 0.3f;
-constexpr float ASSISTANT_EDGE_FADE   = 32.0f;
-constexpr float ASSISTANT_READ_SPEED  = 90.0f;
-constexpr float ASSISTANT_THINK_SPEED = 16.0f;
-constexpr float ASSISTANT_SPEED_EASE  = 5.0f;
-constexpr float ASSISTANT_WAIT_DIM    = 0.5f;
-// Every event has a beat of its own and lights up on about one beat in
-// ASSISTANT_GLINT_ODDS.
-constexpr float    ASSISTANT_GLINT_SECONDS = 1.4f;
-constexpr uint32_t ASSISTANT_GLINT_ODDS    = 8;
-
-constexpr float   ASSISTANT_ACTIVITY_RESERVE       = 167.0f;
+// First-frame guess for the activity card, before it has been measured.
+// Title, one row of chips, and a wrapped description.
+constexpr float   ASSISTANT_ACTIVITY_RESERVE       = 120.0f;
 constexpr int64_t ASSISTANT_ACTIVITY_CLOCK_SECONDS = 1;
-constexpr float   ASSISTANT_SHIMMER_SPEED          = 150.0f;
-constexpr float   ASSISTANT_SHIMMER_REST           = 160.0f;
 constexpr size_t  ASSISTANT_STEP_CHIPS             = 6;
 
 struct ActivityWords
@@ -93,129 +64,6 @@ struct ActivityWords
     std::string title;
     const char* detail;
 };
-
-// A 32-bit integer hash. Each event's size and highlights come from hashing
-// where it sits, one more round per choice, so every frame redraws the same
-// events without storing them.
-uint32_t
-Hash32(uint32_t x)
-{
-    x ^= x >> 16;
-    x *= 0x0be9c77du;
-    x ^= x >> 13;
-    x *= 0x5cebb869u;
-    x ^= x >> 15;
-    return x;
-}
-
-float
-Unit(uint32_t h)
-{
-    return static_cast<float>(h >> 8) * (1.0f / 16777216.0f);
-}
-
-// The strip of scrolling lanes. scroll is how far the lanes have moved, and dim
-// scales every alpha so a wait can hold the strip faded.
-void
-RenderActivityStage(float width, double scroll, float dim, ImU32 accent)
-{
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(width, ASSISTANT_STAGE_HEIGHT));
-    const float  right = origin.x + width;
-    const double beat  = ImGui::GetTime() / ASSISTANT_GLINT_SECONDS;
-    ImDrawList*  draw  = ImGui::GetWindowDrawList();
-    draw->PushClipRect(origin, ImVec2(right, origin.y + ASSISTANT_STAGE_HEIGHT), true);
-    for(int lane = 0; lane < ASSISTANT_LANES; ++lane)
-    {
-        const float y0 = origin.y + ASSISTANT_LANE_PITCH * static_cast<float>(lane) +
-                         (ASSISTANT_LANE_PITCH - ASSISTANT_EVENT_HEIGHT) * 0.5f;
-        const float y1 = y0 + ASSISTANT_EVENT_HEIGHT;
-        draw->AddRectFilled(ImVec2(origin.x, y0), ImVec2(right, y1),
-                            ApplyAlpha(accent, 0.06f * dim),
-                            ASSISTANT_EVENT_HEIGHT * 0.5f);
-
-        const int64_t first = static_cast<int64_t>(scroll / ASSISTANT_SLOT_WIDTH);
-        const int64_t last =
-            static_cast<int64_t>((scroll + width) / ASSISTANT_SLOT_WIDTH);
-        for(int64_t slot = first; slot <= last; ++slot)
-        {
-            const uint32_t id =
-                Hash32(static_cast<uint32_t>(slot * ASSISTANT_LANES + lane));
-            if(Unit(id) < ASSISTANT_EMPTY_SLOTS)
-            {
-                continue;
-            }
-            const double offset = static_cast<double>(slot) * ASSISTANT_SLOT_WIDTH;
-            const float  x0     = origin.x + static_cast<float>(offset - scroll);
-            const float  fill   = 0.3f + 0.6f * Unit(Hash32(id));
-            const float  x1     = x0 + ASSISTANT_SLOT_WIDTH * fill;
-            const float  mid    = (x0 + x1) * 0.5f;
-            const float  edge   = std::min(mid - origin.x, right - mid);
-            const float  alpha  = dim * GfxUtils::SmoothStep(edge / ASSISTANT_EDGE_FADE);
-
-            // Every event's beats are offset by a phase of its own, so the ones
-            // that light up do not start and stop together.
-            const double phase = beat + Unit(Hash32(Hash32(id)));
-            const double whole = std::floor(phase);
-            float        glint = 0.0f;
-            if(Hash32(id + static_cast<uint32_t>(whole)) % ASSISTANT_GLINT_ODDS == 0)
-            {
-                const float wave = std::sin(IM_PI * static_cast<float>(phase - whole));
-                glint            = wave * wave;
-            }
-            if(glint > 0.0f)
-            {
-                draw->AddRectFilled(
-                    ImVec2(x0 - ASSISTANT_GLOW_PAD, y0 - ASSISTANT_GLOW_PAD),
-                    ImVec2(x1 + ASSISTANT_GLOW_PAD, y1 + ASSISTANT_GLOW_PAD),
-                    ApplyAlpha(accent, 0.3f * glint * alpha),
-                    ASSISTANT_EVENT_ROUNDING + ASSISTANT_GLOW_PAD);
-            }
-            draw->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1),
-                                ApplyAlpha(accent, ImLerp(0.3f, 1.0f, glint) * alpha),
-                                ASSISTANT_EVENT_ROUNDING);
-        }
-    }
-    draw->PopClipRect();
-}
-
-// Draws text with a highlight that sweeps across it and then rests, so a title
-// reads as live rather than stuck. Uses the current font.
-void
-RenderShimmerText(const std::string& text, ImU32 base, ImU32 glint)
-{
-    const ImVec2 pos  = ImGui::GetCursorScreenPos();
-    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
-    ImGui::Dummy(size);
-    ImDrawList*  draw  = ImGui::GetWindowDrawList();
-    ImFont*      font  = ImGui::GetFont();
-    const float  fsize = ImGui::GetFontSize();
-    const float  band  = std::max(24.0f, fsize * 2.0f);
-    const float  cycle = size.x + band * 2.0f + ASSISTANT_SHIMMER_REST;
-    const float  sweep =
-        std::fmod(static_cast<float>(ImGui::GetTime()) * ASSISTANT_SHIMMER_SPEED, cycle) -
-        band;
-    const ImVec4 from  = ImGui::ColorConvertU32ToFloat4(base);
-    const ImVec4 to    = ImGui::ColorConvertU32ToFloat4(glint);
-    const char*  begin = text.c_str();
-    const char*  end   = begin + text.size();
-    const char*  glyph = begin;
-    while(glyph < end)
-    {
-        const char* next = glyph + 1;
-        while(next < end && (static_cast<unsigned char>(*next) & 0xC0u) == 0x80u)
-        {
-            ++next;
-        }
-        const float x0 = font->CalcTextSizeA(fsize, FLT_MAX, 0.0f, begin, glyph).x;
-        const float x1 = font->CalcTextSizeA(fsize, FLT_MAX, 0.0f, begin, next).x;
-        const float k =
-            GfxUtils::SmoothStep(1.0f - std::fabs((x0 + x1) * 0.5f - sweep) / band);
-        draw->AddText(font, fsize, ImVec2(pos.x + x0, pos.y),
-                      ImGui::ColorConvertFloat4ToU32(ImLerp(from, to, k)), glyph, next);
-        glyph = next;
-    }
-}
 
 // Rounded chips that wrap at the card edge. Accent chips describe the read in
 // flight; quiet ones list the steps the turn has already taken.
@@ -322,53 +170,10 @@ PlainStatus(const std::string& status)
     return status;
 }
 
-const char*
-ToolDetail(const std::string& tool)
-{
-    struct Blurb
-    {
-        const char* name;
-        const char* detail;
-    };
-    static const Blurb blurbs[] = {
-        { "track_events",
-          "The database returns every event in this window, then Optiq filters, "
-          "sorts and pages them. Wide windows on large traces take the longest." },
-        { "track_samples",
-          "The database returns every counter sample in this window. Counters "
-          "sample densely, so long windows take the longest." },
-        { "top_events", "Ranking event names by their total time across this scope." },
-        { "event_instances",
-          "Finding the individual events with this name, with the ids the timeline "
-          "needs to select one." },
-        { "search_events",
-          "Matching event names across the trace, the same as the toolbar search." },
-        { "event_details", "Loading this event's arguments, flow links and call stack." },
-        { "track_statistics",
-          "Measuring how busy this queue was, or a counter's range and mean, over "
-          "the window." },
-        { "get_summary", "Loading the summary Optiq builds for the trace." },
-        { "compare_traces",
-          "Loading the summary of each run, which is what the two are compared by." },
-        { "kernel_triage", "Reading the standard diagnostic tables for this kernel." },
-        { "get_metrics", "Reading hardware counter values from the database." },
-        { "kernel_pc_samples",
-          "Reading where this kernel's waves were when the profiler sampled them." },
-    };
-    for(const Blurb& blurb : blurbs)
-    {
-        if(tool == blurb.name)
-        {
-            return blurb.detail;
-        }
-    }
-    return "Reading from the trace.";
-}
-
 ActivityWords
 DescribeActivity(bool tool_wait, bool force_final, bool warmup, uint32_t round,
-                 const std::string& tool, AssistantFetchKind kind, bool contended,
-                 const std::string& status)
+                 const std::string& tool, bool is_compute, AssistantFetchKind kind,
+                 bool contended, const std::string& status)
 {
     ActivityWords words;
     if(!tool_wait)
@@ -424,7 +229,10 @@ DescribeActivity(bool tool_wait, bool force_final, bool warmup, uint32_t round,
             "finishes.";
         return words;
     }
-    words.detail = ToolDetail(tool);
+    // The schema description is the one account of what the tool does. The card
+    // shows that instead of a second sentence kept beside the drawing code.
+    const char* description = AssistantToolDescription(tool, is_compute);
+    words.detail = description[0] != '\0' ? description : "Reading from the trace.";
     return words;
 }
 
@@ -1477,18 +1285,9 @@ AssistantPanel::RenderActivityCard()
                               kind == AssistantFetchKind::kTrackStatistics ||
                               kind == AssistantFetchKind::kComputeMetrics);
 
-    const bool  waiting = tool_wait && (holding || contended);
-    const float target  = waiting     ? 0.0f
-                          : tool_wait ? ASSISTANT_READ_SPEED
-                                      : ASSISTANT_THINK_SPEED;
-    const float dt      = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
-    const float ease    = 1.0f - std::exp(-dt * ASSISTANT_SPEED_EASE);
-    m_stream_speed += (target - m_stream_speed) * ease;
-    m_stream_offset += static_cast<double>(m_stream_speed * dt);
-
-    const ActivityWords words =
-        DescribeActivity(tool_wait, m_force_final, m_fetch_wait.warmup, m_tool_round,
-                         m_fetch_wait.tool_name, kind, contended, m_status);
+    const ActivityWords words = DescribeActivity(
+        tool_wait, m_force_final, m_fetch_wait.warmup, m_tool_round, m_fetch_wait.tool_name,
+        m_turn_is_compute, kind, contended, m_status);
     const bool show_scope = tool_wait && !holding && !m_fetch_wait.warmup;
     // A read can run for minutes, so its chips are drawn from where RunNextTool
     // left them rather than copied every frame.
@@ -1497,14 +1296,11 @@ AssistantPanel::RenderActivityCard()
     {
         step_chips = StepChips(m_turn_steps);
     }
-    const std::vector<std::string>& chips  = show_scope ? m_activity_scope : step_chips;
-    const ImU32                     accent = settings.GetColor(Colors::kAccent);
+    const std::vector<std::string>& chips = show_scope ? m_activity_scope : step_chips;
 
     BeginPanelCard("##assistant_activity", PanelCardTone::kFrame, ASSISTANT_CARD_PADDING,
                    true, &settings);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 7.0f));
-    RenderActivityStage(ImGui::GetContentRegionAvail().x, m_stream_offset,
-                        waiting ? ASSISTANT_WAIT_DIM : 1.0f, accent);
 
     // The clock is drawn rather than laid out, so it sits on the title's row
     // without changing that row's height.
@@ -1512,7 +1308,9 @@ AssistantPanel::RenderActivityCard()
     const float  row_w = ImGui::GetContentRegionAvail().x;
     ImGui::PushFont(nullptr, settings.GetFontManager().GetFontSize(FontSize::kMedLarge));
     const float title_h = ImGui::GetTextLineHeight();
-    RenderShimmerText(words.title, settings.GetColor(Colors::kTextMain), accent);
+    ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextMain));
+    ImGui::TextUnformatted(words.title.c_str());
+    ImGui::PopStyleColor();
     ImGui::PopFont();
     if(elapsed >= ASSISTANT_ACTIVITY_CLOCK_SECONDS)
     {

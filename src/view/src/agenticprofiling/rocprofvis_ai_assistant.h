@@ -174,10 +174,9 @@ private:
     // The model, context, and token-usage pill under the title.
     void        RenderContextChip(const std::string& model, const std::string& endpoint);
     void        RenderTranscript();
-    // Pinned under the transcript while a turn runs: a strip of scrolling trace
-    // events whose pace follows the kind of wait, a title, chips for what the
-    // read covers or the steps so far, and one sentence about the wait. Live
-    // state, so it cannot outlive the turn.
+    // Pinned under the transcript while a turn runs: a title, chips for what
+    // the read covers or the steps so far, and the running tool's own
+    // description. Live state, so it cannot outlive the turn.
     void        RenderActivityCard();
     void        RenderMessageCard(Conversation& conversation, size_t index,
                                   const ChatLine& line);
@@ -279,10 +278,6 @@ private:
     uint64_t m_step_key;
     // What the running call reads, as short facts for the card.
     std::vector<std::string> m_activity_scope;
-    // How far the card's lanes have scrolled. The speed eases toward each
-    // phase's own, so a change of phase glides instead of jumping.
-    double m_stream_offset;
-    float  m_stream_speed;
 
     // Every open trace's conversation, keyed by Project::GetID(). Held by
     // pointer so a TextSelect callback can keep its conversation's address.

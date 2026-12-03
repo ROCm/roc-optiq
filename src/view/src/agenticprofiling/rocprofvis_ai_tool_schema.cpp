@@ -5,6 +5,7 @@
 
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "rocprofvis_ai_actions.h"
@@ -1019,6 +1020,106 @@ AssistantToolStepLabel(const std::string& tool_name)
         }
     }
     return tool_name;
+}
+
+namespace
+{
+
+// The description's first paragraph is what the tool does. A line break starts
+// the calling instructions, which are for the model and not for the card.
+std::string
+FirstParagraph(const std::string& text)
+{
+    const size_t end = text.find('\n');
+    if(end == std::string::npos)
+    {
+        return text;
+    }
+    return text.substr(0, end);
+}
+
+void
+RememberToolDescription(std::unordered_map<std::string, std::string>& out,
+                        jt::Json&                                    tool)
+{
+    if(!tool.isObject() || !tool.contains("function"))
+    {
+        return;
+    }
+    jt::Json& function = tool["function"];
+    if(!function.isObject() || !function.contains("name") ||
+       !function.contains("description"))
+    {
+        return;
+    }
+    jt::Json& name_value        = function["name"];
+    jt::Json& description_value = function["description"];
+    if(!name_value.isString() || !description_value.isString())
+    {
+        return;
+    }
+    const std::string& name = name_value.getString();
+    if(out.find(name) != out.end())
+    {
+        return;
+    }
+    out.emplace(name, FirstParagraph(description_value.getString()));
+}
+
+// Built once. The schema itself is already a function-local static, so this
+// walks that copy instead of keeping a third list of what each tool does.
+const std::unordered_map<std::string, std::string>&
+ToolDescriptions(bool is_compute)
+{
+    static const std::unordered_map<std::string, std::string> system = []() {
+        std::unordered_map<std::string, std::string> out;
+        jt::Json                                     tools = BuildAssistantToolsJson(false);
+        if(tools.isArray())
+        {
+            for(jt::Json& tool : tools.getArray())
+            {
+                RememberToolDescription(out, tool);
+            }
+        }
+        return out;
+    }();
+    static const std::unordered_map<std::string, std::string> compute = []() {
+        std::unordered_map<std::string, std::string> out;
+        jt::Json                                     tools = BuildAssistantToolsJson(true);
+        if(tools.isArray())
+        {
+            for(jt::Json& tool : tools.getArray())
+            {
+                RememberToolDescription(out, tool);
+            }
+        }
+        return out;
+    }();
+    return is_compute ? compute : system;
+}
+
+}  // namespace
+
+const char*
+AssistantToolDescription(const std::string& tool_name, bool is_compute)
+{
+    const std::unordered_map<std::string, std::string>& primary =
+        ToolDescriptions(is_compute);
+    const std::unordered_map<std::string, std::string>::const_iterator found =
+        primary.find(tool_name);
+    if(found != primary.end())
+    {
+        return found->second.c_str();
+    }
+    const std::unordered_map<std::string, std::string>& other =
+        ToolDescriptions(!is_compute);
+    const std::unordered_map<std::string, std::string>::const_iterator other_found =
+        other.find(tool_name);
+    if(other_found != other.end())
+    {
+        return other_found->second.c_str();
+    }
+    return "";
 }
 
 }  // namespace View

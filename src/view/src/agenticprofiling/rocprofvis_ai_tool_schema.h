@@ -44,6 +44,14 @@ std::string AssistantToolStatusLabel(const std::string& tool_name);
 // back to the raw name for one the model invented.
 std::string AssistantToolStepLabel(const std::string& tool_name);
 
+// What a tool does, in the words its schema already gives the model. That is
+// the first paragraph of the description; the paragraphs after it are calling
+// instructions, so the activity card leaves them out. The trace kind is tried
+// first, then the other set, because a shared name is worded for each kind.
+// Empty when the name is not registered. The returned text lives for the
+// process, so a caller may keep the pointer.
+const char* AssistantToolDescription(const std::string& tool_name, bool is_compute);
+
 // Every tool name registered for this kind of trace, for telling the model when
 // it invents one or reaches for the other kind's.
 std::string AssistantToolNameList(bool is_compute);

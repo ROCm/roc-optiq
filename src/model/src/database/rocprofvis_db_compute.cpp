@@ -34,7 +34,9 @@ namespace DataModel
 		{kRPVComputeFetchKernelInstructionTypeLookups, "Fetch instruction types for a kernel"},
 		{kRPVComputeFetchKernelInstructionSamples, "Fetch instruction samples for a kernel"},
 		{kRPVComputeFetchKernelInstructionSampleLookups, "Fetch instruction sample types for a kernel"},
-		{kRPVComputeFetchMetadata, "Fetch compute profiler metadata"}
+		{kRPVComputeFetchMetadata, "Fetch compute profiler metadata"},
+		{kRPVComputeFetchKernelSourceLinePcSampleStates, "Fetch source-line PC sampling states for a kernel"},
+		{kRPVComputeFetchKernelSourceLinePcSampleStallReasons, "Fetch source-line PC sampling stall reasons for a kernel"}
 	};
 
 	static const std::unordered_map<std::string, rocprofvis_db_compute_column_enum_t> ColumnNameToEnum {
@@ -115,6 +117,7 @@ namespace DataModel
 		{"instruction_sample_lookup_text", kRPVComputeColumnPcSamplingInstructionSampleLookupText},
 		{"pc_sample_state_uuid", kRPVComputeColumnPcSampleStateUuid},
 		{"pc_sample_state_instruction_uuid", kRPVComputeColumnPcSampleStateInstructionUuid},
+		{"pc_sample_state_source_line_uuid", kRPVComputeColumnPcSampleStateSourceLineUuid},
 		{"pc_sample_state_total_count", kRPVComputeColumnPcSampleStateTotalCount},
 		{"pc_sample_state_issue_count", kRPVComputeColumnPcSampleStateIssueCount},
 		{"pc_sample_state_stall_count", kRPVComputeColumnPcSampleStateStallCount},
@@ -602,7 +605,98 @@ namespace DataModel
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
 				query_out += params[0].param_str;
-				query_out += " ORDER BY l.pc_sample_stall_reason_lookup_uuid";
+				if (HasPcSourceLineStates())
+				{
+					// A source-line state sums the reasons of every kernel sharing its line, so
+					// it can carry a reason this kernel's own instructions never reported.
+					query_out +=
+						" UNION SELECT l.pc_sample_stall_reason_lookup_uuid, COALESCE(l.text, '') "
+						"FROM compute_pc_sample_stall_reason_lookup l "
+						"JOIN compute_pc_sample_stall_reason r ON "
+						"r.pc_sample_stall_reason_lookup_uuid = l.pc_sample_stall_reason_lookup_uuid "
+						"JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid ";
+					query_out += KernelSourceLineStatesClause(params[0].param_str);
+					query_out += " ORDER BY pc_sample_stall_reason_lookup_record_uuid";
+				}
+				else
+				{
+					query_out += " ORDER BY l.pc_sample_stall_reason_lookup_uuid";
+				}
+				result = kRocProfVisDmResultSuccess;
+			}
+		}
+		return result;
+	}
+
+	bool ComputeQueryFactory::HasPcSourceLineStates() const {
+		return m_db == nullptr || m_db->m_has_pc_source_line_states;
+	}
+
+	std::string ComputeQueryFactory::KernelSourceLineStatesClause(const char* kernel_id) const {
+		// The schema does not tie a source-line state to a kernel: its counts cover every
+		// instruction in the workload whose inline chain touches the line. The kernel only
+		// selects the lines, those reached by one of its instructions at any frame. States
+		// on a line with an unknown number are dropped, as in the source-line query.
+		std::string clause =
+			"JOIN compute_source_line sl ON sl.source_line_uuid = s.source_line_uuid "
+			"WHERE COALESCE(sl.line_number, 0) > 0 AND s.source_line_uuid IN ("
+			"SELECT isl.source_line_uuid FROM compute_instruction_source_line isl "
+			"JOIN compute_instruction_line il ON il.instruction_uuid = isl.instruction_uuid "
+			"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
+			"WHERE ks.kernel_uuid = ";
+		clause += kernel_id;
+		clause += ")";
+		return clause;
+	}
+
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelSourceLinePcSampleStates(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
+		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
+		if (IsVersionGreaterOrEqual("2.2.0") && HasPcSourceLineStates())
+		{
+			result = kRocProfVisDmResultInvalidParameter;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			{
+				query_out =
+					"SELECT s.pc_sample_state_uuid, "
+					"s.source_line_uuid AS pc_sample_state_source_line_uuid, "
+					"COALESCE(s.total_count, 0) AS pc_sample_state_total_count, "
+					"s.issue_count AS pc_sample_state_issue_count, "
+					"s.stall_count AS pc_sample_state_stall_count, ";
+				query_out += m_db == nullptr || m_db->m_has_pc_active_thread_percent
+					? "s.active_thread_percent"
+					: "NULL";
+				query_out += " AS pc_sample_state_active_thread_percent, ";
+				query_out += m_db == nullptr || m_db->m_has_pc_wave_occupancy_percent
+					? "s.wave_occupancy_percent"
+					: "NULL";
+				query_out +=
+					" AS pc_sample_state_wave_occupancy_percent, "
+					"COALESCE(s.dispatch_uuid, 0) AS pc_sample_state_dispatch_uuid "
+					"FROM compute_pc_sample_state s ";
+				query_out += KernelSourceLineStatesClause(params[0].param_str);
+				query_out += " ORDER BY s.pc_sample_state_uuid";
+				result = kRocProfVisDmResultSuccess;
+			}
+		}
+		return result;
+	}
+
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelSourceLinePcSampleStallReasons(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
+		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
+		if (IsVersionGreaterOrEqual("2.2.0") && HasPcSourceLineStates())
+		{
+			result = kRocProfVisDmResultInvalidParameter;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			{
+				query_out =
+					"SELECT r.pc_sample_stall_reason_uuid, "
+					"r.pc_sample_state_uuid AS pc_sample_stall_reason_state_uuid, "
+					"r.pc_sample_stall_reason_lookup_uuid, "
+					"COALESCE(r.count, 0) AS pc_sample_stall_reason_count "
+					"FROM compute_pc_sample_stall_reason r "
+					"JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid ";
+				query_out += KernelSourceLineStatesClause(params[0].param_str);
+				query_out += " ORDER BY r.pc_sample_stall_reason_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}
@@ -1154,6 +1248,10 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			vec.push_back("CREATE INDEX IF NOT EXISTS idx_kernel_symbol_code_object ON compute_kernel_symbol(code_object_uuid);");
 			vec.push_back("CREATE INDEX IF NOT EXISTS idx_pc_sample_state_instruction ON compute_pc_sample_state(instruction_uuid);");
 			vec.push_back("CREATE INDEX IF NOT EXISTS idx_pc_sample_stall_reason_state ON compute_pc_sample_stall_reason(pc_sample_state_uuid);");
+			if (m_has_pc_source_line_states)
+			{
+				vec.push_back("CREATE INDEX IF NOT EXISTS idx_pc_sample_state_source_line ON compute_pc_sample_state(source_line_uuid);");
+			}
 		}
 		
 	    threads.emplace_back(task, file_node_id);      
@@ -1181,11 +1279,13 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			ExecuteSQLQuery(future, &tmp_db_instance, "SELECT name FROM pragma_table_info('compute_workload') WHERE name = 'memory_chart_layout_extdata';", &CallbackDetectMemoryChartColumn);
             m_has_pc_wave_occupancy_percent = false;
             m_has_pc_active_thread_percent  = false;
+            m_has_pc_source_line_states     = false;
             ExecuteSQLQuery(
                 future, &tmp_db_instance,
                 "SELECT name FROM pragma_table_info('compute_pc_sample_state') "
-                "WHERE name IN ('wave_occupancy_percent', 'active_thread_percent');",
-                &CallbackDetectPcSamplingMetricColumns);
+                "WHERE name IN ('wave_occupancy_percent', 'active_thread_percent', "
+                "'source_line_uuid');",
+                &CallbackDetectPcSampleStateColumns);
             if (kRocProfVisDmResultSuccess != CreateIndexes()) break;
 			TraceProperties()->metadata_loaded=true;
 			ShowProgress(100-future->Progress(), "Trace metadata successfully loaded", kRPVDbSuccess, future );
@@ -1291,6 +1391,12 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		case kRPVComputeFetchKernelPcSampleStallReasonLookups:
 			result = m_query_factory.GetComputeKernelPcSampleStallReasonLookups(num, params, query);
 			break;
+		case kRPVComputeFetchKernelSourceLinePcSampleStates:
+			result = m_query_factory.GetComputeKernelSourceLinePcSampleStates(num, params, query);
+			break;
+		case kRPVComputeFetchKernelSourceLinePcSampleStallReasons:
+			result = m_query_factory.GetComputeKernelSourceLinePcSampleStallReasons(num, params, query);
+			break;
 		default:
 			break;
 		}
@@ -1374,6 +1480,8 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 				case kRPVComputeFetchKernelPcSampleStates:
 				case kRPVComputeFetchKernelPcSampleStallReasons:
 				case kRPVComputeFetchKernelPcSampleStallReasonLookups:
+				case kRPVComputeFetchKernelSourceLinePcSampleStates:
+				case kRPVComputeFetchKernelSourceLinePcSampleStallReasons:
 				case kRPVComputeFetchMetadata:
 					callback = CallbackGetComputeGeneric;
 					break;
@@ -1544,19 +1652,20 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 	}
 
     int
-    ComputeDatabase::CallbackDetectPcSamplingMetricColumns(void* data, int /*argc*/,
-                                                           sqlite3_stmt* stmt,
-                                                           char**        azColName)
+    ComputeDatabase::CallbackDetectPcSampleStateColumns(void* data, int /*argc*/,
+                                                        sqlite3_stmt* stmt,
+                                                        char**        azColName)
     {
         ROCPROFVIS_ASSERT_MSG_RETURN(data, ERROR_SQL_QUERY_PARAMETERS_CANNOT_BE_NULL, 1);
         auto* callback_params =
             static_cast<rocprofvis_db_query_callback_parameters*>(data);
         auto*       db   = static_cast<ComputeDatabase*>(callback_params->db);
         const char* name = db->Sqlite3ColumnText(
-            (void*) &CallbackDetectPcSamplingMetricColumns, stmt, azColName, 0);
+            (void*) &CallbackDetectPcSampleStateColumns, stmt, azColName, 0);
         db->m_has_pc_wave_occupancy_percent |=
             strcmp(name, "wave_occupancy_percent") == 0;
         db->m_has_pc_active_thread_percent |= strcmp(name, "active_thread_percent") == 0;
+        db->m_has_pc_source_line_states |= strcmp(name, "source_line_uuid") == 0;
         callback_params->future->CountThisRow();
         return 0;
     }

@@ -51,7 +51,15 @@ namespace DataModel
         rocprofvis_dm_result_t GetComputeKernelInstructionSamples(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeKernelInstructionSampleLookups(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeMetadata(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
+        rocprofvis_dm_result_t GetComputeKernelSourceLinePcSampleStates(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
+        rocprofvis_dm_result_t GetComputeKernelSourceLinePcSampleStallReasons(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
     private:
+        // True when compute_pc_sample_state rows can be owned by a source line. A
+        // factory without a database assumes so, like the percentage columns.
+        bool HasPcSourceLineStates() const;
+        // Join and filter selecting the source-line-owned sample states of one kernel.
+        // Expects compute_pc_sample_state to be aliased as "s" in the query.
+        std::string KernelSourceLineStatesClause(const char* kernel_id) const;
         MetricIdFormat ClassifyMetricIdFormat(const std::string& s);
         std::string SanitizeMetricValueName(const std::string& name);
         void ParseMetricParam(std::string metric_str, uint32_t workload_id, std::set<uint32_t>& metric_ids);
@@ -159,6 +167,9 @@ namespace DataModel
         bool m_has_memory_chart_layout_extdata = false;
         bool                                      m_has_pc_wave_occupancy_percent = false;
         bool                                      m_has_pc_active_thread_percent  = false;
+        // True when compute_pc_sample_state has the source_line_uuid owner column, so
+        // the database stores per-source-line sample states (detected at metadata load).
+        bool                                      m_has_pc_source_line_states     = false;
         std::unordered_map<uint32_t, KernelStats> m_kernel_stats;
         std::vector<MetricRow> m_metric_rows;
         std::mutex m_mutex;
@@ -176,9 +187,9 @@ namespace DataModel
         static int CallbackGetComputeKernelMetricsMatrix(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackParseMetadata(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackDetectMemoryChartColumn(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
-        static int CallbackDetectPcSamplingMetricColumns(void* data, int argc,
-                                                         sqlite3_stmt* stmt,
-                                                         char**        azColName);
+        static int CallbackDetectPcSampleStateColumns(void* data, int argc,
+                                                      sqlite3_stmt* stmt,
+                                                      char**        azColName);
         static int CallbackGetComputeWorkloadTopKernels(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackGetComputeMetricsData(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackStoreMetricsLookupTable(void* data, int argc, sqlite3_stmt* stmt, char** azColName);

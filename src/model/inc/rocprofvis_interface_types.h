@@ -636,6 +636,9 @@ typedef enum rocprofvis_db_compute_column_enum_t
     kRPVComputeColumnMetadataGitVersion,
     kRPVComputeColumnMetadataSchemaVersion,
     kRPVComputeColumnPcSamplingInstructionLineInstructionType,
+    // Source line that owns a PC sample state; only the source-line state use cases
+    // return it. Appended to preserve the numeric values of this public enum.
+    kRPVComputeColumnPcSampleStateSourceLineUuid,
 } rocprofvis_db_compute_column_enum_t;
 
 // Compute database query use case enumerations
@@ -666,6 +669,10 @@ typedef enum rocprofvis_db_compute_use_case_enum_t
     kRPVComputeFetchKernelInstructionSamples,
     kRPVComputeFetchKernelInstructionSampleLookups,
     kRPVComputeFetchMetadata,
+    // PC sample states and stall reasons owned by a source line instead of an
+    // instruction. Not supported by databases without that ownership.
+    kRPVComputeFetchKernelSourceLinePcSampleStates,
+    kRPVComputeFetchKernelSourceLinePcSampleStallReasons,
 } rocprofvis_db_compute_use_case_enum_t;
 
 // Compute database query parameter enumeration

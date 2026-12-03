@@ -628,6 +628,10 @@ databases:
   for a physically absent percentage column, preserving sample counts and the
   other available metric. These flags reset before every metadata probe and default
   to unavailable if the probe returns no column. No schema migration is required.
+  The same probe (`CallbackDetectPcSampleStateColumns`) looks for
+  `source_line_uuid` and records it in `m_has_pc_source_line_states`. That column
+  is what lets a sample state belong to a source line instead of an instruction;
+  the source-line use cases in section 8.3 depend on it.
 - `CallbackParseMetadata` reads only `schema_version` from
   `compute_metadata` to select the query dialect. The full row
   (`compute_version`, `git_version`, `schema_version`) is served to the
@@ -1194,6 +1198,9 @@ The compute-side counterpart. One method per
 - `GetComputeKernelInstructionTypeLookups`
 - `GetComputeKernelInstructionSamples`
 - `GetComputeKernelInstructionSampleLookups`
+- `GetComputeMetadata`
+- `GetComputeKernelSourceLinePcSampleStates`
+- `GetComputeKernelSourceLinePcSampleStallReasons`
 
 All of them share the signature
 `rocprofvis_dm_result_t GetComputeX(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query)`
@@ -1249,9 +1256,37 @@ unknown-line frames, so the UI can navigate mappings across files.
 `kRPVComputeParamSourceFileUuid`; the others use
 `kRPVComputeParamKernelId`.
 
+Newer compute databases (seen in schema 2.5.0, absent in 2.3.0) also store
+sample states owned by a source line. `compute_pc_sample_state` then has a
+`source_line_uuid` column and every row sets exactly one of `instruction_uuid`
+and `source_line_uuid`. A source-line row holds the counts of every instruction
+in the workload whose inline chain touches that line at any frame, with
+sample-count-weighted percentages. It is therefore workload-wide: the schema
+gives it no kernel key, and a line shared by several kernels has one row.
+The feature is detected by column, not by version.
+
+- `GetComputeKernelSourceLinePcSampleStates` and
+  `GetComputeKernelSourceLinePcSampleStallReasons` serve those rows and their
+  stall reasons. The kernel only selects the lines: those reached by one of
+  its instructions at any frame. States on a line whose number is NULL or zero
+  are skipped, matching the source-line query. The state projection reports
+  the owner as `pc_sample_state_source_line_uuid`
+  (`kRPVComputeColumnPcSampleStateSourceLineUuid`) and has no instruction
+  column; NULL counts and percentages stay empty cells.
+- Both return `kRocProfVisDmResultNotSupported` when the column is absent.
+  That is how a caller learns the database has no per-source-line data.
+- The instruction use cases (`GetComputeKernelPcSampleStates`,
+  `GetComputeKernelPcSampleStallReasons`, `GetComputeKernelInstructionSamples`)
+  inner-join on `instruction_uuid` and never return source-line rows. Keep it
+  that way: their consumers add the rows up into kernel totals.
+- `GetComputeKernelPcSampleStallReasonLookups` unions in the lookups used by
+  the kernel's source-line states when the column exists, because a shared
+  line can carry a reason the kernel's own instructions never reported.
+
 `CreateIndexes` probes `compute_pc_sample_state` before adding indexes for
 instruction-to-symbol, symbol-to-kernel, symbol-to-code-object,
-state-to-instruction, and stall-reason-to-state joins.
+state-to-instruction, and stall-reason-to-state joins, plus a
+state-to-source-line index when the database has source-line states.
 
 `GetComputeKernelInstructionLines` selects the fields needed for the
 initial ISA display (formerly "Code View"), including the resolved instruction
@@ -1755,6 +1790,13 @@ The compute model test covers the PC-sample-state query for schema 2.2 and 2.3.
 CTE fixtures exercise the real query factory, kernel filtering, and generic-table
 results without modifying the input database. They distinguish NULL percentages,
 measured zero, independent metric availability, and populated hotspot values.
+A second CTE fixture covers the source-line use cases: kernel scoping through
+inline frames, a line shared by two kernels, unknown-line rows, NULL
+measurements, the lookup union, and that the instruction use cases return no
+source-line rows. A further section runs the source-line use cases for every
+kernel of the input database and expects `NotSupported` when
+`source_line_uuid` is absent, so `--input_file` on a newer capture exercises
+real data.
 Other PC-sampling query use cases still need matching fixtures when changed.
 
 Both accept `--input_file <path>` (Catch2 + Clara). When you add a

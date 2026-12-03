@@ -1662,16 +1662,10 @@ ProfilerHub::CatalogTextAnywhere(const char* table, uint64_t row_id, const char*
 void
 ProfilerHub::RemapFilterIds(DbInstance* instance, source_filter_ids& filter)
 {
-    // Remap incoming filter identifiers so they are valid for the selected source
-    // instance. Filters may originate from another database where numeric ids differ.
-    // When a unique semantic match cannot be found in this instance, disable that
-    // specific filter to avoid applying an incorrect id.
     if(instance == nullptr) return;
     const uint32_t       guid    = instance->GuidIndex();
     const InformationCatalog& catalog = CachedTables(guid)->Catalog();
 
-    // Agent remap: if the exact id is not present on this source, match by stable
-    // attributes ("type" and "type_index"), optionally constrained by node.
     if(filter.has_agent && filter.agent != 0 &&
        !IdentifierOnSource(instance, trace_identifier_t::agent, filter.agent))
     {
@@ -1699,8 +1693,6 @@ ProfilerHub::RemapFilterIds(DbInstance* instance, source_filter_ids& filter)
                 if(id != UINT64_MAX) add_unique_id(matches, id);
             }
         }
-        // Accept only an unambiguous remap. Zero or multiple matches means the
-        // original id cannot be safely translated for this source.
         if(matches.size() == 1)
         {
             filter.agent = matches[0];
@@ -1810,6 +1802,79 @@ ProfilerHub::TrackOnSource(uint32_t source_index)
         return props->track_indentifiers.track_id;
     }
     return 0;
+}
+
+// The hub reports an event's depth only as part of a track's event list, and the
+// detail calls do not say which tracks an event is drawn on. So the event is looked
+// up in the tracks it can be on, with a window that holds only the instant it starts.
+// The depth in a windowed list is still the depth on the whole track.
+std::vector<ProfilerHubExtData::placement_t>
+ProfilerHub::EventPlacements(const ph_event_t& event, uint64_t start_ts,
+                             uint32_t db_instance, Future* future)
+{
+    std::vector<ProfilerHubExtData::placement_t> placements;
+
+    // A region is on one host thread track. The other events are on a queue track
+    // of their own type and may also be on a stream track.
+    rocprofvis_dm_track_category_t own_category = kRocProfVisDmRegionMainTrack;
+    switch(event.type)
+    {
+        case PH_EVENT_TYPE_REGION: break;
+        case PH_EVENT_TYPE_KERNEL_DISPATCH:
+            own_category = kRocProfVisDmKernelDispatchTrack;
+            break;
+        case PH_EVENT_TYPE_MEMORY_COPY:
+            own_category = kRocProfVisDmMemoryCopyTrack;
+            break;
+        case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+            own_category = kRocProfVisDmMemoryAllocationTrack;
+            break;
+        case PH_EVENT_TYPE_HIP_EVENT: own_category = kRocProfVisDmHipEventTrack; break;
+        default: return placements;
+    }
+    const bool is_region = event.type == PH_EVENT_TYPE_REGION;
+
+    for(int index = 0; index < NumTracks(); ++index)
+    {
+        if(future->Interrupted()) break;
+        rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+        if(props == nullptr) continue;
+        auto* instance = static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+        if(instance == nullptr || instance->GuidIndex() != db_instance) continue;
+
+        const rocprofvis_dm_track_category_t category =
+            props->track_indentifiers.category;
+        const bool stream = category == kRocProfVisDmStreamTrack;
+        if(category != own_category && (is_region || !stream)) continue;
+
+        struct ph_event_list_hold_t
+        {
+            ph_ctx_t        ctx;
+            ph_event_list_t list{};
+            ~ph_event_list_hold_t()
+            {
+                if(ctx != nullptr) ph_release_track_events(ctx, &list);
+            }
+        } window{ m_ph_trace };
+        const uint32_t track_id = props->track_indentifiers.track_id;
+        if(ph_get_track_events(m_ph_trace, track_id, start_ts, start_ts + 1, &window.list,
+                               nullptr) != PH_RESULT_SUCCESS)
+        {
+            continue;
+        }
+        for(uint32_t slot = 0; slot < window.list.list_size; ++slot)
+        {
+            const ph_event_t& listed = window.list.events[slot];
+            if(listed.id != event.id || listed.type != event.type) continue;
+            placements.push_back(ProfilerHubExtData::placement_t{
+                track_id, listed.nesting_depth > 0 ? listed.nesting_depth - 1 : 0,
+                stream });
+            break;
+        }
+        // A region is drawn on one track only.
+        if(is_region && !placements.empty()) break;
+    }
+    return placements;
 }
 
 bool
@@ -2058,7 +2123,34 @@ ProfilerHub::ReadExtEventInfo(rocprofvis_dm_event_id_t event_id, Future* future)
         ProfilerHubExtData writer(
             this, container, (rocprofvis_dm_event_operation_t) event_id.bitfield.event_op,
             db_instance, TraceProperties()->db_inst_start_time[db_instance]);
-        bool stored = writer.AddTrack(event.track_id, region.event);
+        // Details carry the start time, hub time. An event without details cannot be
+        // looked up and keeps the level the view read from the timeline.
+        uint64_t start_ts = 0;
+        bool     timed    = true;
+        switch(event.type)
+        {
+            case PH_EVENT_TYPE_REGION:
+                start_ts = region.start_timestamp;
+                timed    = region.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_KERNEL_DISPATCH:
+                start_ts = kernel.start_timestamp;
+                timed    = kernel.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_MEMORY_COPY:
+                start_ts = copy.start_timestamp;
+                timed    = copy.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+                start_ts = alloc.start_timestamp;
+                timed    = alloc.is_valid != 0;
+                break;
+            default: timed = false; break;
+        }
+        bool stored =
+            writer.AddTrack(timed ? EventPlacements(event, start_ts, db_instance, future)
+                                  : std::vector<ProfilerHubExtData::placement_t>{},
+                            event.track_id, region.event);
         if(stored && event.type == PH_EVENT_TYPE_REGION && region.is_valid != 0)
         {
             stored = writer.AddRegion(region);

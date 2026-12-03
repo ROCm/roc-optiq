@@ -1084,6 +1084,26 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
                                                  "type={4}, enum={5} \n",
                                                  k, data_category, data_name, data_value,
                                                  data_type, data_enum);
+
+                                    // The view reads these categories as numbers
+                                    // and asserts on the type, so a text member
+                                    // mapped to one of them would end the app.
+                                    const bool numeric_category =
+                                        data_enum == kRocProfVisEventEssentialDataStart ||
+                                        data_enum ==
+                                            kRocProfVisEventEssentialDataDuration ||
+                                        data_enum == kRocProfVisEventEssentialDataLevel ||
+                                        data_enum ==
+                                            kRocProfVisEventEssentialDataStreamLevel ||
+                                        data_enum == kRocProfVisEventEssentialDataTrack ||
+                                        data_enum ==
+                                            kRocProfVisEventEssentialDataStreamTrack;
+                                    if(numeric_category)
+                                    {
+                                        INFO("member " << data_name << " has type "
+                                                       << data_type);
+                                        CHECK(data_type == kRPVDataTypeInt);
+                                    }
                                 }
 
                                 uint64_t num_args = rocprofvis_dm_get_property_as_uint64(
@@ -1144,6 +1164,183 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
 
             rocprofvis_db_future_free(object2wait);
         }
+    }
+
+    // Reads the extended data of one event of each duration type and checks what
+    // the view relies on: the track and level records are numbers, they agree with
+    // the slice the event came from, and the event name is not the name of a thread.
+    // Fixture Reads: m_trace, m_db, m_start_time, m_end_time, m_num_tracks
+    SECTION("Event Extended Data Layout")
+    {
+        PrintHeader("Event Extended Data Layout");
+        const uint64_t                  wanted_ops[] = { kRocProfVisDmOperationLaunch,
+                                                         kRocProfVisDmOperationDispatch,
+                                                         kRocProfVisDmOperationMemoryAllocate,
+                                                         kRocProfVisDmOperationMemoryCopy };
+        bool                            seen[4]      = {};
+        const rocprofvis_dm_timestamp_t window_end   = m_end_time;
+        const uint64_t                  hash_time = rocprofvis_dm_hash_combine_timestamp(
+            m_start_time, window_end, kRocProfVisDmHashedTimestampTagTrackSlice);
+
+        // m_num_tracks was cut to the random selection by an earlier section.
+        const uint64_t trace_tracks =
+            rocprofvis_dm_get_property_as_uint64(m_trace, kRPVDMNumberOfTracksUInt64, 0);
+        for(uint32_t i = 0; i < trace_tracks; i++)
+        {
+            if(seen[0] && seen[1] && seen[2] && seen[3]) break;
+
+            uint32_t               selection  = i;
+            rocprofvis_db_future_t slice_wait = rocprofvis_db_future_alloc(db_progress);
+            REQUIRE(nullptr != slice_wait);
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_db_read_trace_slice_async(
+                        m_db, m_start_time, window_end,
+                        kRocProfVisDmHashedTimestampTagTrackSlice, 1, &selection,
+                        slice_wait));
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_db_future_wait(slice_wait, UINT64_MAX));
+            rocprofvis_db_future_free(slice_wait);
+
+            rocprofvis_dm_track_t track = rocprofvis_dm_get_property_as_handle(
+                m_trace, kRPVDMTrackHandleIndexed, i);
+            REQUIRE(track != nullptr);
+            rocprofvis_dm_slice_t slice = rocprofvis_dm_get_property_as_handle(
+                track, kRPVDMSliceHandleTimed, hash_time);
+            if(slice == nullptr || rocprofvis_dm_get_property_as_uint64(
+                                       slice, kRPVDMNumberOfRecordsUInt64, 0) == 0)
+            {
+                rocprofvis_dm_delete_all_time_slices(m_trace);
+                continue;
+            }
+
+            const uint64_t op = rocprofvis_dm_get_property_as_uint64(
+                slice, kRPVDMEventIdOperationEnumIndexed, 0);
+            int kind = -1;
+            for(int k = 0; k < 4; k++)
+            {
+                if(wanted_ops[k] == op) kind = k;
+            }
+            if(kind < 0 || seen[kind])
+            {
+                rocprofvis_dm_delete_all_time_slices(m_trace);
+                continue;
+            }
+            seen[kind] = true;
+
+            const uint64_t track_id =
+                rocprofvis_dm_get_property_as_uint64(track, kRPVDMTrackIdUInt64, 0);
+            // The deepest event of the slice, so a level of 0 cannot pass by default.
+            const uint64_t num_records = rocprofvis_dm_get_property_as_uint64(
+                slice, kRPVDMNumberOfRecordsUInt64, 0);
+            uint64_t pick        = 0;
+            uint64_t slice_level = 0;
+            for(uint64_t r = 0; r < num_records; r++)
+            {
+                const uint64_t level = rocprofvis_dm_get_property_as_uint64(
+                    slice, kRPVDMEventLevelUInt64Indexed, r);
+                if(level > slice_level)
+                {
+                    slice_level = level;
+                    pick        = r;
+                }
+            }
+            rocprofvis_dm_event_id_t dm_event_id;
+            dm_event_id.value = rocprofvis_dm_get_property_as_uint64(
+                slice, kRPVDMEventIdUInt64Indexed, pick);
+
+            rocprofvis_db_future_t ext_wait = rocprofvis_db_future_alloc(db_progress);
+            REQUIRE(nullptr != ext_wait);
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_db_read_event_property_async(m_db, kRPVDMEventExtData,
+                                                            dm_event_id, ext_wait));
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    rocprofvis_db_future_wait(ext_wait, UINT64_MAX));
+            rocprofvis_db_future_free(ext_wait);
+
+            rocprofvis_dm_extdata_t extdata = rocprofvis_dm_get_property_as_handle(
+                m_trace, kRPVDMExtInfoHandleByEventID, dm_event_id.value);
+            REQUIRE(extdata != nullptr);
+
+            int            level_records        = 0;
+            int            track_records        = 0;
+            int            stream_level_records = 0;
+            int            stream_track_records = 0;
+            uint64_t       level_value          = 0;
+            uint64_t       track_value          = 0;
+            std::string    event_name;
+            const uint64_t records = rocprofvis_dm_get_property_as_uint64(
+                extdata, kRPVDMNumberOfExtDataRecordsUInt64, 0);
+            for(uint64_t k = 0; k < records; k++)
+            {
+                const uint64_t data_enum = rocprofvis_dm_get_property_as_uint64(
+                    extdata, kRPVDMExtDataEnumUint64Indexed, k);
+                const uint64_t data_type = rocprofvis_dm_get_property_as_uint64(
+                    extdata, kRPVDMExtDataTypeUint64Indexed, k);
+                const char* data_name = rocprofvis_dm_get_property_as_charptr(
+                    extdata, kRPVDMExtDataNameCharPtrIndexed, k);
+                const char* data_value = rocprofvis_dm_get_property_as_charptr(
+                    extdata, kRPVDMExtDataValueCharPtrIndexed, k);
+                REQUIRE(data_name);
+                REQUIRE(data_value);
+                INFO("op " << op << " member " << data_name);
+
+                switch(data_enum)
+                {
+                    case kRocProfVisEventEssentialDataLevel:
+                        CHECK(data_type == kRPVDataTypeInt);
+                        level_records++;
+                        level_value = std::strtoull(data_value, nullptr, 10);
+                        break;
+                    case kRocProfVisEventEssentialDataTrack:
+                        CHECK(data_type == kRPVDataTypeInt);
+                        track_records++;
+                        track_value = std::strtoull(data_value, nullptr, 10);
+                        break;
+                    case kRocProfVisEventEssentialDataStreamLevel:
+                        CHECK(data_type == kRPVDataTypeInt);
+                        stream_level_records++;
+                        break;
+                    case kRocProfVisEventEssentialDataStreamTrack:
+                        CHECK(data_type == kRPVDataTypeInt);
+                        stream_track_records++;
+                        break;
+                    case kRocProfVisEventEssentialDataStart:
+                    case kRocProfVisEventEssentialDataDuration:
+                        CHECK(data_type == kRPVDataTypeInt);
+                        break;
+                    case kRocProfVisEventEssentialDataName:
+                        event_name = data_value;
+                        break;
+                    default: break;
+                }
+            }
+
+            spdlog::info("op={} track={} slice level={} -> ext track={} level={} stream "
+                         "track records={} name={}",
+                         op, track_id, slice_level, track_value, level_value,
+                         stream_track_records, event_name);
+
+            // The view takes the last Name record and the single Track and Level
+            // records, so each may appear at most once.
+            CHECK(level_records <= 1);
+            CHECK(track_records <= 1);
+            CHECK(stream_level_records == stream_track_records);
+            CHECK(stream_track_records <= 1);
+            CHECK(event_name.rfind("Thread ", 0) != 0);
+            // The slice track is a queue or host thread track, never the stream
+            // track, so the event is on it at the level the slice reports.
+            CHECK(level_records == 1);
+            CHECK(track_records == 1);
+            CHECK(track_value == track_id);
+            CHECK(level_value == slice_level);
+
+            rocprofvis_dm_delete_event_property_for(m_trace, kRPVDMEventExtData,
+                                                    dm_event_id);
+            rocprofvis_dm_delete_all_time_slices(m_trace);
+        }
+        spdlog::info("Event kinds checked: region={} dispatch={} alloc={} copy={}",
+                     seen[0], seen[1], seen[2], seen[3]);
+        CHECK(seen[0]);
     }
 
     // Executes a SQL query against the database, validates the resulting table

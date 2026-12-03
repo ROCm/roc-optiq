@@ -8,6 +8,7 @@
 // #include "rocprofvis_db_profiler_hub_client.h"
 #include "rocprofvis_db_systems.h"
 // #include "profiler_hub_lib_interface.h"
+#include "rocprofvis_db_profiler_hub_ext.h"
 #include "rocprofvis_db_table_processor.h"
 #include <profiler-hub/c/profiler_hub.h>
 #include <profiler-hub/c/profiler_hub_types.h>
@@ -50,6 +51,8 @@ public:
     //                the files the profiler hub supports are kept as source files.
     //                Duplicates are ignored. Open() fails when none is supported.
     ProfilerHub(rocprofvis_db_filename_t path, const std::vector<std::string>& files);
+    // True when the profiler hub can open every one of @p files as a trace.
+    static bool CanOpenAll(const std::vector<std::string>& files);
     // ProfilerHub destructor, must be defined as virtual to free resources of derived
     // classes
     virtual ~ProfilerHub() { Close(); }
@@ -62,10 +65,6 @@ public:
     rocprofvis_dm_result_t      Close() override;
     void                        InterruptQuery(void* connection) override {};
     static rocprofvis_db_type_t Detect(rocprofvis_db_filename_t filename);
-    // @return true when @p files is not empty and the profiler hub can open every one
-    //         of them. Each file is probed as a trace file, not as a yaml manifest, which
-    //         matches how the multi file constructor treats its files.
-    static bool CanOpenAll(const std::vector<std::string>& files);
 
 protected:
     rocprofvis_dm_result_t BuildTableQuery(
@@ -259,6 +258,13 @@ private:
     // A track published from the hub source stored in an event's node field.
     // Correlation, call stack, and details use it to open that file.
     uint32_t TrackOnSource(uint32_t source_index);
+
+    // The tracks the event is drawn on, with its level on each. Empty when the event
+    // is not found. start_ts is the event start in hub time.
+    std::vector<ProfilerHubExtData::placement_t> EventPlacements(const ph_event_t& event,
+                                                                 uint64_t start_ts,
+                                                                 uint32_t db_instance,
+                                                                 Future*  future);
 
     // Node, agent, process, and thread ids are catalog row ids local to one
     // trace. The event tables store the same row ids in their nid, pid, and tid

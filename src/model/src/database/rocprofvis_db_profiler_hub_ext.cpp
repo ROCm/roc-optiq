@@ -395,10 +395,56 @@ ProfilerHubExtData::AddCodeObject(const ph_detail_code_object_t& object)
            AddTexts(category, texts, sizeof(texts) / sizeof(texts[0]));
 }
 
+// The names are the ones the SQLite readers write, so the view reads one layout.
 bool
-ProfilerHubExtData::AddTrack(uint32_t track_id, const ph_event_data_t& event)
+ProfilerHubExtData::AddTrackRecord(const char* name, uint64_t value,
+                                   rocprofvis_event_data_category_enum_t category_enum)
 {
-    return AddInt("Track", "trackId", track_id) && AddEventData(event);
+    rocprofvis_db_ext_data_t record{};
+    const std::string        text = std::to_string(value);
+    record.category               = "Track";
+    record.name                   = name;
+    record.data                   = text.c_str();
+    record.type                   = kRPVDataTypeInt;
+    record.db_instance            = m_db_instance;
+    record.category_enum          = category_enum;
+    return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
+           kRocProfVisDmResultSuccess;
+}
+
+bool
+ProfilerHubExtData::AddPlacement(const placement_t& placement)
+{
+    if(placement.stream)
+    {
+        return AddTrackRecord("streamTrackId", placement.track_id,
+                              kRocProfVisEventEssentialDataStreamTrack) &&
+               AddTrackRecord("levelForStreamTrack", placement.level,
+                              kRocProfVisEventEssentialDataStreamLevel);
+    }
+    return AddTrackRecord("trackId", placement.track_id,
+                          kRocProfVisEventEssentialDataTrack) &&
+           AddTrackRecord("levelForTrack", placement.level,
+                          kRocProfVisEventEssentialDataLevel);
+}
+
+bool
+ProfilerHubExtData::AddTrack(const std::vector<placement_t>& placements,
+                             uint32_t fallback_track_id, const ph_event_data_t& event)
+{
+    if(placements.empty())
+    {
+        if(!AddTrackRecord("trackId", fallback_track_id,
+                           kRocProfVisEventEssentialDataTrack))
+        {
+            return false;
+        }
+    }
+    for(const placement_t& placement : placements)
+    {
+        if(!AddPlacement(placement)) return false;
+    }
+    return AddEventData(event);
 }
 
 bool

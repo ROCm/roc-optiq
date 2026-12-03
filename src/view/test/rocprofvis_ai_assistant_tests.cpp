@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // Ask Optiq logic that needs no trace, UI, or endpoint: how the link store
-// survives its file, and the run diff behind compare_traces.
+// survives its file, the run diff behind compare_traces, and how a follow-up
+// reply becomes buttons.
 
+#include "agenticprofiling/rocprofvis_ai_next_steps.h"
 #include "agenticprofiling/rocprofvis_ai_trace_compare.h"
 #include "agenticprofiling/rocprofvis_ai_trace_links.h"
 
@@ -396,4 +398,93 @@ TEST_CASE("A family neither run has says so", "[assistant][compare]")
     RunCategoryFigures empty;
     CHECK(FormatRunCategory("memory_ops", empty, empty, 10) ==
           "memory_ops: none in either run\n");
+}
+
+TEST_CASE("Follow-ups lose the numbering, bullets and marks around them",
+          "[assistant][next_steps]")
+{
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps("1. **Which queue sits idle longest?**\n"
+                                "2) \"Why is gemm_kernel slow?\"\n"
+                                "- `copy_kernel` against the rest\n",
+                                3);
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[0] == "Which queue sits idle longest?");
+    CHECK(steps[1] == "Why is gemm_kernel slow?");
+    CHECK(steps[2] == "`copy_kernel` against the rest");
+}
+
+TEST_CASE("A follow-up that starts with a number keeps it", "[assistant][next_steps]")
+{
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps("2.5 ms gaps between dispatches: where from?\n"
+                                "1. 3 kernels own most of the time - which matters?\n",
+                                3);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[0] == "2.5 ms gaps between dispatches: where from?");
+    CHECK(steps[1] == "3 kernels own most of the time - which matters?");
+}
+
+TEST_CASE("Headings, rules, fences and blank lines are not follow-ups",
+          "[assistant][next_steps]")
+{
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps("## Follow-ups\n"
+                                "\n"
+                                "Next steps:\n"
+                                "---\n"
+                                "```\n"
+                                "Which kernel is slowest?\r\n"
+                                "```\n"
+                                "Is the copy engine ever idle?\n",
+                                3);
+    REQUIRE(steps.size() == 2);
+    CHECK(steps[0] == "Which kernel is slowest?");
+    CHECK(steps[1] == "Is the copy engine ever idle?");
+}
+
+TEST_CASE("Nested marks are peeled, but marks around two spans stay",
+          "[assistant][next_steps]")
+{
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps("1. **\"Why does the GPU go idle at 2 s?\"**\n"
+                                "**2. Which queue waits on the host?**\n"
+                                "**fft_kernel** or **gemm_kernel**\n",
+                                3);
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[0] == "Why does the GPU go idle at 2 s?");
+    CHECK(steps[1] == "Which queue waits on the host?");
+    CHECK(steps[2] == "**fft_kernel** or **gemm_kernel**");
+}
+
+TEST_CASE("A label cannot hide its own text", "[assistant][next_steps]")
+{
+    // ImGui stops drawing a label at "##", and a tab has no glyph.
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps("Why does ## cut\tthis label short?\n", 3);
+    REQUIRE(steps.size() == 1);
+    CHECK(steps[0] == "Why does # cut this label short?");
+}
+
+TEST_CASE("Length is counted in characters, not bytes", "[assistant][next_steps]")
+{
+    // A hundred characters of three bytes each fit; four hundred never do.
+    std::string wide;
+    for(size_t i = 0; i < 100; ++i)
+    {
+        wide += "\xE5\x86\x85";
+    }
+    const std::string              rambling(400, 'a');
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps(rambling + "\n" + wide + "\n", 3);
+    REQUIRE(steps.size() == 1);
+    CHECK(steps[0] == wide);
+}
+
+TEST_CASE("No more follow-ups come back than were asked for", "[assistant][next_steps]")
+{
+    const std::vector<std::string> steps =
+        ParseAssistantNextSteps("One?\nTwo?\nThree?\nFour?\n", 3);
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[2] == "Three?");
 }

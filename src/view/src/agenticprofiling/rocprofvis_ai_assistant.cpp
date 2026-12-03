@@ -7,7 +7,6 @@
 #include <cfloat>
 #include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <future>
 #include <memory>
 #include <sstream>
@@ -20,11 +19,11 @@
 // complete type.
 #include "textselect.hpp"
 
+#include "rocprofvis_ai_next_steps.h"
 #include "rocprofvis_ai_prompts.h"
 #include "rocprofvis_ai_tool_schema.h"
 #include "rocprofvis_ai_tools_internal.h"
 #include "rocprofvis_appwindow.h"
-#include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_data_provider.h"
 #include "rocprofvis_events.h"
 #include "rocprofvis_project.h"
@@ -85,28 +84,10 @@ constexpr int      ASSISTANT_FETCH_TIMEOUT_SECONDS = 350;
 // ordinary query never shows a timer, short enough that a slow one is visibly
 // working rather than stuck.
 constexpr int64_t  ASSISTANT_SLOW_FETCH_NOTICE_SECONDS = 5;
-// A follow-up longer than this is prose the model wrapped around the list, so it
-// is dropped rather than cut off mid-question. Twice what the prompt asks for,
-// which leaves room for one that ran a little long.
-constexpr size_t   ASSISTANT_MAX_NEXT_STEP_CHARS = 160;
 // How many of the user's earlier questions the follow-up request sees, so it
 // does not offer ground they have already covered. The most recent ones, since
 // a long chat has moved on from where it started.
 constexpr size_t   ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS = 8;
-// List markers a model puts in front of a follow-up despite being asked not to.
-// The last is a bullet point, U+2022.
-constexpr const char* ASSISTANT_NEXT_STEP_BULLETS[] = { "- ", "* ", "\xE2\x80\xA2 " };
-
-// One pair of marks a model wraps a follow-up in.
-struct NextStepWrapper
-{
-    const char* open;
-    const char* close;
-};
-// Bold, straight quotes, code, and curly quotes (U+201C and U+201D).
-constexpr NextStepWrapper ASSISTANT_NEXT_STEP_WRAPPERS[] = {
-    { "**", "**" }, { "\"", "\"" }, { "`", "`" }, { "\xE2\x80\x9C", "\xE2\x80\x9D" }
-};
 
 // Points a request at the active endpoint. False when none is configured.
 bool
@@ -124,81 +105,6 @@ AddressRequest(AssistantChatRequest& request)
     request.model        = endpoint.model;
     settings.GetAssistantToken(endpoint.name, request.api_token);
     return true;
-}
-
-// Drops a leading "1." or "1)", or a bullet. A dot with a digit after it is a
-// decimal point, as in "2.5 ms gaps", so that line is kept whole.
-std::string
-StripListMarker(const std::string& line)
-{
-    size_t digits = 0;
-    while(digits < line.size() && line[digits] >= '0' && line[digits] <= '9')
-    {
-        ++digits;
-    }
-    if(digits > 0 && digits < line.size() && (line[digits] == '.' || line[digits] == ')'))
-    {
-        const size_t after   = digits + 1;
-        const bool   decimal = line[digits] == '.' && after < line.size() &&
-                               line[after] >= '0' && line[after] <= '9';
-        if(!decimal)
-        {
-            return line.substr(after);
-        }
-    }
-    for(const char* bullet : ASSISTANT_NEXT_STEP_BULLETS)
-    {
-        if(Core::String::starts_with(line, bullet))
-        {
-            return line.substr(std::strlen(bullet));
-        }
-    }
-    return line;
-}
-
-// Drops one pair of wrapping marks from a follow-up.
-std::string
-UnwrapNextStep(const std::string& step)
-{
-    for(const NextStepWrapper& wrapper : ASSISTANT_NEXT_STEP_WRAPPERS)
-    {
-        const size_t open  = std::strlen(wrapper.open);
-        const size_t close = std::strlen(wrapper.close);
-        if(step.size() > open + close && Core::String::starts_with(step, wrapper.open) &&
-           Core::String::ends_with(step, wrapper.close))
-        {
-            return Core::String::trim_copy(step.substr(open, step.size() - open - close));
-        }
-    }
-    return step;
-}
-
-// Turns the follow-up reply into button labels, one per line, without the
-// numbering, bullets or quotes the model was asked to leave out. Blank lines,
-// code fences, a heading introducing the list, and lines too long to be a
-// follow-up are skipped.
-std::vector<std::string>
-ParseNextSteps(const std::string& reply, size_t max_steps)
-{
-    std::vector<std::string> steps;
-    std::istringstream       lines(reply);
-    std::string              line;
-    while(steps.size() < max_steps && std::getline(lines, line))
-    {
-        std::string step = Core::String::trim_copy(line);
-        if(Core::String::starts_with(step, "```"))
-        {
-            continue;
-        }
-        step = UnwrapNextStep(Core::String::trim_copy(StripListMarker(step)));
-        if(step.empty() || Core::String::ends_with(step, ":") ||
-           step.size() > ASSISTANT_MAX_NEXT_STEP_CHARS)
-        {
-            continue;
-        }
-        steps.push_back(step);
-    }
-    return steps;
 }
 
 }  // namespace
@@ -746,7 +652,7 @@ AssistantPanel::PollNextStepsRequest()
         return;
     }
     spdlog::debug("Assistant follow-ups:\n{}", result.reply);
-    conversation.next_steps = ParseNextSteps(result.reply, MAX_NEXT_STEPS);
+    conversation.next_steps = ParseAssistantNextSteps(result.reply, MAX_NEXT_STEPS);
     if(!conversation.next_steps.empty() && m_transcript_at_bottom &&
        project_id == m_view_project_id)
     {

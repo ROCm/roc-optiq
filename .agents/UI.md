@@ -897,8 +897,9 @@ is on screen. The bouncing-dots spinner predates the folder and stays in
   their way: a column of button-sized slots, each a miniature timeline
   track that a playhead sweeps across, laying event blocks down behind
   it, with each slot a beat behind the one above. Drawn under the same
-  `FramePadding` as the buttons it stands in for, it takes exactly their
-  room. Ask Optiq shows it while the follow-up buttons are written.
+  `FramePadding` as the buttons it stands in for, it takes the room they
+  take on one line each. Ask Optiq shows it while the follow-up buttons
+  are written; a label that wraps makes its button taller than its slot.
 
 ## 8. Track Item Hierarchy
 
@@ -2891,11 +2892,15 @@ Rules that are easy to get wrong here:
   A failure costs only the buttons, never a transcript
   line. Do not turn them back into a tool: a tool
   the model calls last spends a whole round before the answer, and the
-  user waits through it with nothing to read. `ParseNextSteps` takes one
-  per line and strips the numbering, bullets and quotes models add
-  anyway. Because that request sees no tool results, its prompt carries
-  what the analyst can and cannot do for each trace kind - a follow-up
-  it cannot act on only earns an apology when clicked.
+  user waits through it with nothing to read. `ParseAssistantNextSteps`
+  (`rocprofvis_ai_next_steps.{h,cpp}`, a pure module covered by
+  `roc-optiq-assistant-tests`) takes one per line, strips the numbering,
+  bullets and quotes models add anyway, and skips headings and rules. A
+  label is also what its click sends, so it cuts `##` to `#`: ImGui stops
+  drawing a label at `##`. Because that request sees no tool results,
+  its prompt carries what the analyst can and cannot do for each trace
+  kind - a follow-up it cannot act on only earns an apology when
+  clicked.
 - **The prompt is a shared base plus one body per trace kind.**
   `AssistantSystemPrompt(is_compute)` concatenates
   `ASSISTANT_SHARED_OPENING`, then either
@@ -3962,6 +3967,9 @@ All under `agenticprofiling/`, compiled only with
 - `DiffRunCategory`, `FormatRunChange`, `FormatRunCategory` ->
   `agenticprofiling/rocprofvis_ai_trace_compare.h` -> The arithmetic
   behind `compare_traces`, free of the data model.
+- `ParseAssistantNextSteps` ->
+  `agenticprofiling/rocprofvis_ai_next_steps.h` -> The follow-up
+  request's reply as button labels, free of the panel.
 - `AssistantToolContext`, `AssistantFetchState`, `AssistantFetchKind`,
   `AssistantToolStartResult`, `ASSISTANT_COMPUTE_WORKLOAD_SCOPE`,
   `StartAssistantTool`, `MakeAssistantToolContext`,

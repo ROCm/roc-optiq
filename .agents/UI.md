@@ -1737,7 +1737,8 @@ The ISA implementation is organized as follows:
   updates source mappings and sampling independently, and prepares count validity,
   percentages, reason identities, formatted legend counts, and reason/bar shares.
   `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
-  normalized reason counts, and lookup names. It holds no pointers into controller
+  normalized reason counts, and lookup names, plus the database's per-source-line
+  values (`source_lines`) when it stores them. It holds no pointers into controller
   result vectors. ISA and source projections consume the same const prepared data.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
@@ -1818,6 +1819,12 @@ independent layers:
   active-thread percentages, together with the stall-reason rows and lookup text.
   A controller getter returns `kRocProfVisResultNotLoaded` for an unmeasured count
   or percentage, and `DataProvider` preserves that distinction with `std::optional`.
+  The same request carries the sample states a newer database attributes to
+  source lines, with their stall reasons. `DataProvider` copies them into
+  `PcSamplingData::source_line_sample_states` and `source_line_stall_reasons`,
+  apart from the instruction lists, and records `source_line_states`
+  (`PcSamplingSourceLineStates`): `kLoaded`, `kNotSupported` for a database
+  that stores none, or `kNotLoaded` when the read has not happened or failed.
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
@@ -2003,9 +2010,33 @@ and Source code, hidden by default, and independently enabled through the header
 context menu. Source text remains selectable and copyable with any visible metrics.
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
-numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
-source line in the selected file, using the highest `frame_index` mapping per
-instruction, consistently with ISA correlation. `BuildSourceLocations` groups all
+numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
+`PreparedSamplingData::source_line_states`:
+
+- `kLoaded` - the per-line states the database stores
+  (`PreparedSamplingData::source_lines`, keyed by source-line UUID). They are shown
+  as stored, so the source pane agrees with ROCm Compute Profiler's own report. A
+  stored state counts every instruction in the workload whose inline chain touches
+  the line, at any frame and in any kernel. The values are therefore workload-wide:
+  they can exceed the kernel's own samples and do not add up to the ISA pane's
+  totals. A line without a stored state shows no samples, even when its
+  instructions were sampled.
+- `kNotSupported` - an older database. `GroupSamplingByHighestFrame` sums all
+  sampled instructions with the same primary source line in the selected file,
+  using the highest `frame_index` mapping per instruction, consistently with ISA
+  correlation.
+- `kNotLoaded` - the states were not read, or failed to load. Lines get no values.
+  The view does not fall back to grouping instructions, which would show numbers
+  that differ from the stored ones.
+
+`PrepareSampling` builds the instruction values and the stored per-line values
+with the same code: `AggregateSampleCounts` and `BuildStallReasonCounts` take a
+`PcSampleState` list and its owner field (`instruction_uuid` or
+`source_line_uuid`). Count validation, checked addition, weighted percentages and
+OTHER_WAIT normalization are therefore identical for both. Highlighting, scrolling
+and clicks between the panes use the highest frame in every case.
+
+`BuildSourceLocations` groups all
 recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
 stable-sorted by ascending `frame_index`, in a `SourceFramesByInstruction` map.
 Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs
@@ -2021,8 +2052,8 @@ line number is unknown stays in the chain with its file UUID and source-line
 UUID 0. When that is the highest frame the instruction is unmapped; it does not
 fall back to an inlined frame. Widgets use the highest frame for highlighting,
 scroll indexing, and clicks; they do not cache a second pair of source IDs.
-Sampling attributes each instruction to that one frame, so duplicate mappings
-and inline frames cannot double-count observations. Instructions without a
+For an older database, sampling attributes each instruction to that one frame, so
+duplicate mappings and inline frames cannot double-count observations. Instructions without a
 primary mapping or belonging to other files do not contribute. Source aggregation operates on
 source correlations and sample states, so it also works when these layers arrive
 before the ISA instruction text. Issued-sample normalization occurs per sample
@@ -2118,6 +2149,17 @@ sampling request, except cancellation or a superseded request. It copies only
 completed query groups into `PcSamplingData`; reasons are published together with
 their lookups. Explicit completion flags distinguish successful empty results from
 failed queries. The view prepares any retained sample counts for both panes.
+
+Source-line states use the same `PcSampleState` row with `source_line_uuid` set
+in place of `instruction_uuid`. They are copied only when the controller reports
+`kRPVControllerPcSamplingSourceLineStatusLoaded`, and their reasons only together
+with the stall details; any other status clears both lists. They never enter
+`pc_sample_states`: those rows are summed into kernel totals, while a source-line
+state already counts every instruction in the workload that touches its line.
+`DataProvider::LoadPcSampleStates` and `LoadPcSampleStallReasons` read either
+list through a small table of controller property IDs
+(`PcSampleStateProperties`, `PcSampleStallReasonProperties`), so the
+instruction and source-line lists share one loader.
 
 If sample counts loaded but stall details failed, Sampling State displays neutral
 total-sample bars with formatted sample counts and the existing hottest-row
@@ -4193,7 +4235,8 @@ All under `agenticprofiling/`, compiled only with
 - `ComputeDataModel`, `ComputeKernelSelectionTable` ->
   `model/compute/rocprofvis_compute_data_model.h`.
 - `AvailableMetrics`, `PcSampleState`, `PcSampleStallReason`,
-  `PcSampleStallReasonLookup`, `PcSamplingLayerState`, `InstructionSourceLine`,
+  `PcSampleStallReasonLookup`, `PcSamplingLayerState`,
+  `PcSamplingSourceLineStates`, `InstructionSourceLine`,
   `InstructionLine`, `KernelSymbol`, `CodeObjectStore`, `SourceLine`,
   `SourceFile`, `PcSamplingData`, `KernelInfo`, `WorkloadInfo`,
   `MetricValue`, `MetricId`, `MetricIdHash`, `Point`, `ComputeTableInfo` ->

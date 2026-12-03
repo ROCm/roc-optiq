@@ -5675,84 +5675,136 @@ DataProvider::LoadPcSamplingInstructionSourceLines(KernelInfo&          kernel,
     }
 }
 
-inline void
-DataProvider::LoadPcSamplingStates(KernelInfo& kernel, rocprofvis_handle_t* pc_handle)
+void
+DataProvider::LoadPcSampleStates(std::vector<PcSampleState>&    states,
+                                 rocprofvis_handle_t*           pc_handle,
+                                 const PcSampleStateProperties& properties)
 {
-    uint64_t num_sampling_states = 0;
-    rocprofvis_controller_get_uint64(
-        pc_handle, kRPVControllerPCSamplingNumPcSampleStates, 0,
-        &num_sampling_states);
+    uint64_t num_states = 0;
+    rocprofvis_controller_get_uint64(pc_handle, properties.count, 0, &num_states);
 
-    kernel.pc_sampling_data.pc_sample_states.resize(num_sampling_states);
-    for(uint64_t i = 0; i < num_sampling_states; i++)
+    // Fresh rows, so an unmeasured count or percentage cannot keep a value from an
+    // earlier read.
+    states.clear();
+    states.resize(num_states);
+    for(uint64_t i = 0; i < num_states; i++)
     {
-        PcSampleState& state = kernel.pc_sampling_data.pc_sample_states[i];
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStateUuid, i,
-            &state.pc_sample_state_uuid);
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStateInstructionUuid, i,
-            &state.instruction_uuid);
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStateTotalCount, i,
-            &state.total_count);
-        state.issue_count.reset();
-        state.stall_count.reset();
-        state.wave_occupancy_percent.reset();
-        state.active_thread_percent.reset();
+        PcSampleState& state = states[i];
+        rocprofvis_controller_get_uint64(pc_handle, properties.uuid, i,
+                                         &state.pc_sample_state_uuid);
+        rocprofvis_controller_get_uint64(pc_handle, properties.owner_uuid, i,
+                                         &(state.*properties.owner));
+        rocprofvis_controller_get_uint64(pc_handle, properties.total_count, i,
+                                         &state.total_count);
         uint64_t count = 0;
-        if(rocprofvis_controller_get_uint64(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateIssueCount, i,
-               &count) == kRocProfVisResultSuccess)
+        if(rocprofvis_controller_get_uint64(pc_handle, properties.issue_count, i,
+                                            &count) == kRocProfVisResultSuccess)
         {
             state.issue_count = count;
         }
-        if(rocprofvis_controller_get_uint64(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateStallCount, i,
-               &count) == kRocProfVisResultSuccess)
+        if(rocprofvis_controller_get_uint64(pc_handle, properties.stall_count, i,
+                                            &count) == kRocProfVisResultSuccess)
         {
             state.stall_count = count;
         }
         double percent = 0.0;
-        if(rocprofvis_controller_get_double(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, i,
-               &percent) == kRocProfVisResultSuccess)
+        if(rocprofvis_controller_get_double(pc_handle, properties.wave_occupancy_percent,
+                                            i, &percent) == kRocProfVisResultSuccess)
         {
             state.wave_occupancy_percent = percent;
         }
-        if(rocprofvis_controller_get_double(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateActiveThreadPercent, i,
-               &percent) == kRocProfVisResultSuccess)
+        if(rocprofvis_controller_get_double(pc_handle, properties.active_thread_percent,
+                                            i, &percent) == kRocProfVisResultSuccess)
         {
             state.active_thread_percent = percent;
         }
     }
 }
 
+void
+DataProvider::LoadPcSampleStallReasons(std::vector<PcSampleStallReason>&    reasons,
+                                       rocprofvis_handle_t*                 pc_handle,
+                                       const PcSampleStallReasonProperties& properties)
+{
+    uint64_t num_stall_reasons = 0;
+    rocprofvis_controller_get_uint64(pc_handle, properties.count, 0, &num_stall_reasons);
+
+    reasons.clear();
+    reasons.resize(num_stall_reasons);
+    for(uint64_t i = 0; i < num_stall_reasons; i++)
+    {
+        PcSampleStallReason& reason = reasons[i];
+        rocprofvis_controller_get_uint64(pc_handle, properties.state_uuid, i,
+                                         &reason.pc_sample_state_uuid);
+        rocprofvis_controller_get_uint64(pc_handle, properties.lookup_uuid, i,
+                                         &reason.pc_sample_stall_reason_lookup_uuid);
+        rocprofvis_controller_get_uint64(pc_handle, properties.reason_count, i,
+                                         &reason.count);
+    }
+}
+
+inline void
+DataProvider::LoadPcSamplingStates(KernelInfo& kernel, rocprofvis_handle_t* pc_handle)
+{
+    static constexpr PcSampleStateProperties PROPERTIES = {
+        kRPVControllerPCSamplingNumPcSampleStates,
+        kRPVControllerPCSamplingPcSampleStateUuid,
+        kRPVControllerPCSamplingPcSampleStateInstructionUuid,
+        &PcSampleState::instruction_uuid,
+        kRPVControllerPCSamplingPcSampleStateTotalCount,
+        kRPVControllerPCSamplingPcSampleStateIssueCount,
+        kRPVControllerPCSamplingPcSampleStateStallCount,
+        kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent,
+        kRPVControllerPCSamplingPcSampleStateActiveThreadPercent
+    };
+    LoadPcSampleStates(kernel.pc_sampling_data.pc_sample_states, pc_handle, PROPERTIES);
+}
+
 inline void
 DataProvider::LoadPcSamplingStallReasons(KernelInfo&          kernel,
                                          rocprofvis_handle_t* pc_handle)
 {
-    uint64_t num_stall_reasons = 0;
-    rocprofvis_controller_get_uint64(
-        pc_handle, kRPVControllerPCSamplingNumPcSampleStallReasons, 0,
-        &num_stall_reasons);
+    static constexpr PcSampleStallReasonProperties PROPERTIES = {
+        kRPVControllerPCSamplingNumPcSampleStallReasons,
+        kRPVControllerPCSamplingPcSampleStallReasonStateUuid,
+        kRPVControllerPCSamplingPcSampleStallReasonLookupUuid,
+        kRPVControllerPCSamplingPcSampleStallReasonCount
+    };
+    LoadPcSampleStallReasons(kernel.pc_sampling_data.pc_sample_stall_reasons, pc_handle,
+                             PROPERTIES);
+}
 
-    kernel.pc_sampling_data.pc_sample_stall_reasons.resize(num_stall_reasons);
-    for(uint64_t i = 0; i < num_stall_reasons; i++)
-    {
-        PcSampleStallReason& reason =
-            kernel.pc_sampling_data.pc_sample_stall_reasons[i];
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStallReasonStateUuid, i,
-            &reason.pc_sample_state_uuid);
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStallReasonLookupUuid, i,
-            &reason.pc_sample_stall_reason_lookup_uuid);
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStallReasonCount, i,
-            &reason.count);
-    }
+inline void
+DataProvider::LoadPcSamplingSourceLineStates(KernelInfo&          kernel,
+                                             rocprofvis_handle_t* pc_handle)
+{
+    static constexpr PcSampleStateProperties PROPERTIES = {
+        kRPVControllerPCSamplingNumSourceLineSampleStates,
+        kRPVControllerPCSamplingSourceLineSampleStateUuid,
+        kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid,
+        &PcSampleState::source_line_uuid,
+        kRPVControllerPCSamplingSourceLineSampleStateTotalCount,
+        kRPVControllerPCSamplingSourceLineSampleStateIssueCount,
+        kRPVControllerPCSamplingSourceLineSampleStateStallCount,
+        kRPVControllerPCSamplingSourceLineSampleStateWaveOccupancyPercent,
+        kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent
+    };
+    LoadPcSampleStates(kernel.pc_sampling_data.source_line_sample_states, pc_handle,
+                       PROPERTIES);
+}
+
+inline void
+DataProvider::LoadPcSamplingSourceLineStallReasons(KernelInfo&          kernel,
+                                                   rocprofvis_handle_t* pc_handle)
+{
+    static constexpr PcSampleStallReasonProperties PROPERTIES = {
+        kRPVControllerPCSamplingNumSourceLineStallReasons,
+        kRPVControllerPCSamplingSourceLineStallReasonStateUuid,
+        kRPVControllerPCSamplingSourceLineStallReasonLookupUuid,
+        kRPVControllerPCSamplingSourceLineStallReasonCount
+    };
+    LoadPcSampleStallReasons(kernel.pc_sampling_data.source_line_stall_reasons,
+                             pc_handle, PROPERTIES);
 }
 
 inline void
@@ -6386,6 +6438,43 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     {
                         data.pc_sample_stall_reasons.clear();
                         data.pc_sample_stall_reason_lookups.clear();
+                    }
+                    // The states the database attributes to source lines. NotLoaded
+                    // after a failed read must stay distinct from NotSupported, or the
+                    // source pane would fall back to deriving different numbers.
+                    uint64_t source_line_status =
+                        kRPVControllerPcSamplingSourceLineStatusNotLoaded;
+                    rocprofvis_controller_get_uint64(
+                        pc_handle, kRPVControllerPCSamplingSourceLineStatesStatus, 0,
+                        &source_line_status);
+                    data.source_line_states = PcSamplingSourceLineStates::kNotLoaded;
+                    if(source_line_status ==
+                       kRPVControllerPcSamplingSourceLineStatusLoaded)
+                    {
+                        data.source_line_states = PcSamplingSourceLineStates::kLoaded;
+                    }
+                    else if(source_line_status ==
+                            kRPVControllerPcSamplingSourceLineStatusNotSupported)
+                    {
+                        data.source_line_states =
+                            PcSamplingSourceLineStates::kNotSupported;
+                    }
+                    if(data.source_line_states == PcSamplingSourceLineStates::kLoaded)
+                    {
+                        LoadPcSamplingSourceLineStates(*kernel, pc_handle);
+                    }
+                    else
+                    {
+                        data.source_line_sample_states.clear();
+                    }
+                    if(data.source_line_states == PcSamplingSourceLineStates::kLoaded &&
+                       data.stall_details_loaded)
+                    {
+                        LoadPcSamplingSourceLineStallReasons(*kernel, pc_handle);
+                    }
+                    else
+                    {
+                        data.source_line_stall_reasons.clear();
                     }
                     break;
                 }

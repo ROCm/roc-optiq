@@ -50,7 +50,8 @@ get_sample_metric_presentation(SamplingStateRenderer::Metric metric)
         "weighted by sample count.\n"
         "Bar scale: 0-100%, independent of the hottest source line.",
         "DB: compute_pc_sample_state.wave_occupancy_percent\n"
-        "ISA: group by instruction_uuid. Source: first primary mapping per instruction\n"
+        "ISA: group by instruction_uuid. Source: the stored per-line states when the\n"
+        "database has source_line_uuid; otherwise first primary mapping per instruction\n"
         "in the selected file; duplicate mappings and inline frames do not add weight.\n"
         "SUM(total_count * percent) / SUM(total_count), ignoring zero-sample states.\n"
         "Missing measurements propagate; invalid values or weight overflow are "
@@ -68,7 +69,8 @@ get_sample_metric_presentation(SamplingStateRenderer::Metric metric)
         "weighted by sample count.\n"
         "Separate from issued/stalled sample shares; bar scale: 0-100%.",
         "DB: compute_pc_sample_state.active_thread_percent\n"
-        "ISA: group by instruction_uuid. Source: first primary mapping per instruction\n"
+        "ISA: group by instruction_uuid. Source: the stored per-line states when the\n"
+        "database has source_line_uuid; otherwise first primary mapping per instruction\n"
         "in the selected file; duplicate mappings and inline frames do not add weight.\n"
         "SUM(total_count * percent) / SUM(total_count), ignoring zero-sample states.\n"
         "Missing measurements propagate; invalid values or weight overflow are "
@@ -193,12 +195,17 @@ constexpr HeaderTooltipText SAMPLING_STATE_HEADER_TOOLTIP{
 constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
     nullptr,
     "DB: compute_pc_sample_state + compute_pc_sample_stall_reason and reason lookup.\n"
-    "Map instruction_uuid through compute_instruction_source_line (highest "
+    "With compute_pc_sample_state.source_line_uuid: show the stored per-line states,\n"
+    "summed per source_line_uuid. They count every instruction in the workload whose\n"
+    "inline chain touches the line (any frame, any kernel); no instruction mapping.\n"
+    "Without that column: "
+    "map instruction_uuid through compute_instruction_source_line (highest "
     "frame_index).\n"
     "Equal indices keep the first mapping; include only the selected file's lines.\n"
     "A highest frame with an unknown line number maps to no line.\n"
     "Sum total/issued/stalled counts and normalized reasons across mapped instructions.\n"
     "Normalize issued samples out of OTHER_WAIT per sample state before summing.\n"
+    "Stored per-line states that failed to load leave the lines without values.\n"
     "T/I/S = line total/issued/stalled counts.\n"
     "H = hottest displayed source line excluding invalid counts.\n"
     "R = line normalized reason total. Bar fractions: total T/H, issued I/H.\n"

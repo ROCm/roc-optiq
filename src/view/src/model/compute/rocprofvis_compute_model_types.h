@@ -72,6 +72,10 @@ struct PcSampleState
     // Captured percentages; unset is distinct from a measured zero.
     std::optional<double> wave_occupancy_percent;
     std::optional<double> active_thread_percent;
+    // Set instead of instruction_uuid on a state the database attributes to a
+    // source line (PcSamplingData::source_line_sample_states). Declared last so
+    // positional initialization of the fields above is unaffected.
+    uint64_t source_line_uuid = 0;
 };
 
 struct PcSampleStallReason
@@ -134,6 +138,17 @@ struct SourceFile
     std::vector<SourceLine> source_lines;
 };
 
+// Whether a kernel has sample states that the database attributes to source lines.
+enum class PcSamplingSourceLineStates : uint32_t
+{
+    // Not read yet, or the read failed. Per-line values are unavailable.
+    kNotLoaded,
+    // The database stores none, so per-line values are derived from instructions.
+    kNotSupported,
+    // PcSamplingData::source_line_sample_states holds them. The list can be empty.
+    kLoaded
+};
+
 // How far one layer of a kernel's PC samples has got. A layer can come back
 // empty, so emptiness alone cannot say whether it was ever read.
 enum class PcSamplingLayerState : uint32_t
@@ -158,6 +173,15 @@ struct PcSamplingData
     // Completion is independent of row count: an empty successful query is loaded.
     bool sample_states_loaded = false;
     bool stall_details_loaded = false;
+    // States and stall reasons the database stores per source line, with the line in
+    // PcSampleState::source_line_uuid. They stay out of the instruction lists above,
+    // which consumers add up into kernel totals: a source-line state counts every
+    // instruction in the workload that touches its line. Their reasons load with the
+    // stall details and use the same lookups.
+    std::vector<PcSampleState>       source_line_sample_states;
+    std::vector<PcSampleStallReason> source_line_stall_reasons;
+    PcSamplingSourceLineStates       source_line_states =
+        PcSamplingSourceLineStates::kNotLoaded;
     PcSamplingLayerState isa_state    = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState source_state = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState stalls_state = PcSamplingLayerState::kNotRead;

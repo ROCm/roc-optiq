@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 // Ask Optiq logic that needs no trace, UI, or endpoint: how the link store
-// survives its file, the run diff behind compare_traces, and how a follow-up
-// reply becomes buttons.
+// survives its file, the run diff behind compare_traces, what of an endpoint
+// URL may be saved, and how a follow-up reply becomes buttons.
 
 #include "agenticprofiling/rocprofvis_ai_next_steps.h"
 #include "agenticprofiling/rocprofvis_ai_trace_compare.h"
 #include "agenticprofiling/rocprofvis_ai_trace_links.h"
+#include "rocprofvis_assistant_url.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -487,4 +488,38 @@ TEST_CASE("No more follow-ups come back than were asked for", "[assistant][next_
         ParseAssistantNextSteps("One?\nTwo?\nThree?\nFour?\n", 3);
     REQUIRE(steps.size() == 3);
     CHECK(steps[2] == "Three?");
+}
+
+TEST_CASE("A saved endpoint URL drops userinfo and a fragment", "[assistant][url]")
+{
+    CHECK(AssistantStorableUrl("https://api.openai.com/v1") ==
+          "https://api.openai.com/v1");
+    // Up to the last @, since a pasted key can hold one itself.
+    CHECK(AssistantStorableUrl("https://user:sk-a@b@host.example/v1") ==
+          "https://host.example/v1");
+    CHECK(AssistantStorableUrl("https://host.example/v1#sk-key") ==
+          "https://host.example/v1");
+    // An @ in the path is not userinfo.
+    CHECK(AssistantStorableUrl("https://host.example/models/@latest") ==
+          "https://host.example/models/@latest");
+}
+
+TEST_CASE("A saved endpoint URL keeps only a plausible API version from its query",
+          "[assistant][url]")
+{
+    const std::string base = "https://host.example/openai";
+    CHECK(AssistantStorableUrl(base + "?api-version=2024-09-01-preview&key=sk-123") ==
+          base + "?api-version=2024-09-01-preview");
+    // Either spelling, in any case, wherever it sits in the query.
+    CHECK(AssistantStorableUrl(base + "?key=sk-123&ApiVersion=2024-09-01") ==
+          base + "?ApiVersion=2024-09-01");
+    // A value too long, or with characters no version has, may be a key.
+    CHECK(AssistantStorableUrl(base + "?api-version=sk-0123456789abcdef0123456789") ==
+          base);
+    CHECK(AssistantStorableUrl(base + "?api-version=a%2Fb") == base);
+    const std::string query = "?subscription-key=0123456789abcdef";  // gitleaks:allow
+    CHECK(AssistantStorableUrl(base + query) == base);
+    // Stray whitespace from a paste must not drop api-version.
+    CHECK(AssistantStorableUrl("  " + base + "?api-version=2024-09-01-preview \r\n") ==
+          base + "?api-version=2024-09-01-preview");
 }

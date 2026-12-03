@@ -471,8 +471,11 @@ void
 IsaCodeWidget::UpdateSourceLocations(const PcSamplingData& data)
 {
     IsaDataBuilder::UpdateSourceLocations(m_entries, data);
-    RebuildRowIndex(m_entries.size(),
-                    [this](uint32_t i) { return m_entries[i].source_line_id; });
+    RebuildRowIndex(m_entries.size(), [this](uint32_t i) {
+        const InstructionSourceLine* frame =
+            IsaDataBuilder::HighestSourceFrame(m_entries[i].source_frames);
+        return frame != nullptr ? frame->source_line_uuid : LineSelection::UNSELECTED;
+    });
 }
 
 void
@@ -576,8 +579,12 @@ IsaCodeWidget::RenderHeaders()
 void
 IsaCodeWidget::RenderLine(uint32_t index)
 {
-    const IsaRow& isa_row     = m_entries[index];
-    bool          row_clicked = BeginCodeRow(isa_row.id, isa_row.source_line_id);
+    const IsaRow&                isa_row = m_entries[index];
+    const InstructionSourceLine* frame =
+        IsaDataBuilder::HighestSourceFrame(isa_row.source_frames);
+    bool row_clicked =
+        BeginCodeRow(isa_row.id, frame != nullptr ? frame->source_line_uuid
+                                                  : LineSelection::UNSELECTED);
 
     ImGui::TextColored(m_line_num_color, "%*u", static_cast<int>(m_line_num_digits),
                        index + 1);
@@ -618,11 +625,12 @@ IsaCodeWidget::RenderLine(uint32_t index)
         ImGui::PopID();
     }
 
-    if(row_clicked && isa_row.source_line_id != LineSelection::UNSELECTED)
+    if(row_clicked && frame != nullptr &&
+       frame->source_line_uuid != LineSelection::UNSELECTED)
     {
-        m_line_selection.selected_line      = isa_row.source_line_id;
-        m_line_selection.source_scroll_line = isa_row.source_line_id;
-        m_line_selection.source_scroll_file = isa_row.source_file_id;
+        m_line_selection.selected_line      = frame->source_line_uuid;
+        m_line_selection.source_scroll_line = frame->source_line_uuid;
+        m_line_selection.source_scroll_file = frame->source_file_uuid;
     }
 }
 

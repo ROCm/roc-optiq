@@ -86,12 +86,16 @@ private:
 
     void OnLaunchClicked();
     void OnCancelClicked();
+    // The form error from the last Launch click, else the run's error outcome
+    // message; empty when there is neither.
+    std::string LastRunError() const;
     // Hides the window without tearing down an in-flight or finished run, so
     // "View Last Run" still works on reopen. The session is replaced only by a
     // new Launch, or destroyed with the dialog.
     void Hide();
     // Reacts to run-state edges reported by the orchestrator: appends the
-    // completion/failure/cancel epilogue lines and sets m_error_message.
+    // completion/failure/cancel epilogue lines and, while the window is
+    // hidden, the settle notification.
     void HandleStateTransition(rocprofvis_profiler_state_t new_state);
     void RebuildComposedOutput();
     void RefreshExecutionCache();
@@ -109,9 +113,6 @@ private:
         return false;
 #endif
     }
-    // Id of the run destination's launch environment: LOCAL_LAUNCH_ENVIRONMENT_ID,
-    // or the selected SSH connection's id (empty when none is selected).
-    std::string ActiveLaunchEnvironmentId() const;
     // Loads the active run destination's tools folder and Python environment
     // into m_config. Call whenever the destination changes; closes the
     // Environment window so unsaved edits cannot land on another destination.
@@ -171,6 +172,9 @@ private:
     void SaveToSettings();
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     void ApplySelectedConnection();  // TEMPORARY (remote/SSH)
+    // Reloads the connection store and selects the first connection when the
+    // selected one has been deleted (from any dialog's store).
+    void ValidateSelectedConnection();
     // True when the bound connection has the host and user needed to connect.
     bool HasRemoteConnection() const;
     // Lazily constructs m_remote_file_browser (bound to the shared RemoteUri).
@@ -268,6 +272,8 @@ private:
     std::string m_run_summary;
     std::string m_process_output_raw;
     std::string m_process_output_stripped;
+    // Why the last Launch click was rejected before a run started. Run
+    // failures are the orchestrator's outcome instead.
     std::string m_error_message;
 
     std::vector<WarningMessage> m_messages;

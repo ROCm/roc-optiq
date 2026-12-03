@@ -1239,10 +1239,12 @@ version-gated at `2.2.0`. It reads twelve tables:
 
 Every kernel-scoped query is restricted by `compute_kernel_symbol.kernel_uuid`,
 either directly or through joins. `GetComputeKernelSourceFiles` returns only
-files reached by an instruction/source correlation. Source-line and
-correlation queries omit rows
-whose source line number is NULL or zero. Correlation rows also return the
-owning source-file UUID so the UI can navigate mappings across files.
+files reached by an instruction/source correlation. The source-line query omits
+rows whose line number is NULL or zero. The correlation query returns every
+inline frame of an instruction, ordered by `frame_index`, so a chain has no
+gaps; a frame whose line number is NULL or zero reports source-line UUID 0.
+Correlation rows also return the owning source-file UUID, including for those
+unknown-line frames, so the UI can navigate mappings across files.
 `GetComputeSourceFileSourceLines` is the only query keyed by
 `kRPVComputeParamSourceFileUuid`; the others use
 `kRPVComputeParamKernelId`.

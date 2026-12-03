@@ -764,6 +764,14 @@ AssistantPanel::SendCurrentInput(bool explain_view)
             "Assistant URL is not set", NotificationLevel::Warning);
         return;
     }
+    if(provider->model.find_first_not_of(" \t\r\n") == std::string::npos)
+    {
+        AppendLine(Speaker::kStatus,
+                   "Set the model in Edit > Preferences > Assistant.");
+        NotificationManager::GetInstance().Show("Assistant model is not set",
+                                                NotificationLevel::Warning);
+        return;
+    }
 
     std::string question = conversation.input;
     if(!explain_view && question.empty())

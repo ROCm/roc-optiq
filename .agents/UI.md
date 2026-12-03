@@ -3025,8 +3025,9 @@ Rules that are easy to get wrong here:
   `Checked:` line, which gives tool attribution in one line instead of
   narration throughout.
 - **The settings page is URL, model, and API key.** There is no
-  shipped endpoint URL. The default model is `ASSISTANT_DEFAULT_MODEL`
-  (`gpt-5.6-luna`). Nothing about the endpoint shape is persisted:
+  shipped endpoint URL and no shipped model. An empty Model field is
+  left empty, and a turn will not start until one is set. Nothing about
+  the endpoint shape is persisted:
   `AssistantProvider` holds only name, URL, and model, and the client
   works the rest out from the URL.
 - **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI

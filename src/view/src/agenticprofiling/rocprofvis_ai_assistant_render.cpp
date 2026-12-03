@@ -707,11 +707,14 @@ AssistantPanel::RenderHeaderCard()
 
     const AssistantProvider* provider = settings.GetActiveAssistantProvider();
     const bool configured = provider != nullptr && !provider->endpoint_url.empty();
-    // An empty Model field sends the default, so name what is actually sent.
-    const std::string model = !configured ? std::string()
-                              : provider->model.empty()
-                                  ? std::string(ASSISTANT_DEFAULT_MODEL)
-                                  : provider->model;
+    // Nothing is sent for an empty Model field, so the pill says so.
+    std::string model;
+    if(configured)
+    {
+        model = provider->model.find_first_not_of(" \t\r\n") == std::string::npos
+                    ? std::string("No model")
+                    : provider->model;
+    }
 
     // With the key the chat request would use, so the list is what it can reach.
     if(configured && !m_models_requested)

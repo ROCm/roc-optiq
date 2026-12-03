@@ -397,8 +397,7 @@ SettingsPanel::RenderAssistantSettings()
     ImGui::TextUnformatted("Model");
     ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(listed ? -(arrow_w + style.ItemInnerSpacing.x) : -1.0f);
-    if(InputTextStringWithHint("##assistant_model", ASSISTANT_DEFAULT_MODEL,
-                               provider.model))
+    if(InputTextStringWithHint("##assistant_model", "Model name", provider.model))
     {
         m_settings_changed = true;
     }
@@ -408,8 +407,7 @@ SettingsPanel::RenderAssistantSettings()
             "Model name sent with an OpenAI-style request. When the URL path "
             "is /openai or ends in /azure, /azure/engines, or /openai/deployments, "
             "this is the deployment id, and it is unused when that path "
-            "already names one. Default is %s.",
-            ASSISTANT_DEFAULT_MODEL);
+            "already names one.");
     }
     if(listed)
     {

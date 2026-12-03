@@ -74,27 +74,24 @@ typedef struct LogViewerSettings
 // key and model are presented is worked out from the URL by the client, so
 // nothing about the endpoint shape is stored here.
 constexpr const char* ASSISTANT_DEFAULT_PROVIDER_NAME = "Default";
-constexpr const char* ASSISTANT_DEFAULT_MODEL         = "gpt-5.6-luna";
 
 // One saved endpoint. Name is the credential-store key, not a display label.
+// The model starts empty: there is no model this build may name on its own.
 typedef struct AssistantProvider
 {
     std::string name = ASSISTANT_DEFAULT_PROVIDER_NAME;
     std::string endpoint_url;
-    std::string model = ASSISTANT_DEFAULT_MODEL;
+    std::string model;
 } AssistantProvider;
 
-// Fills in an empty name or model, so a half-written settings file still runs.
+// Fills in an empty name, so a half-written settings file still has a
+// credential-store key. The model is left empty.
 inline void
 ApplyAssistantEndpointDefaults(AssistantProvider& provider)
 {
     if(provider.name.empty())
     {
         provider.name = ASSISTANT_DEFAULT_PROVIDER_NAME;
-    }
-    if(provider.model.empty())
-    {
-        provider.model = ASSISTANT_DEFAULT_MODEL;
     }
 }
 

@@ -23,9 +23,6 @@ static const category_name_t CATEGORY_NAMES[] = {
     { "id", kRocProfVisEventEssentialDataId },
     { "category", kRocProfVisEventEssentialDataCategory },
     { "event_category", kRocProfVisEventEssentialDataCategory },
-    { "name", kRocProfVisEventEssentialDataName },
-    { "display_name", kRocProfVisEventEssentialDataName },
-    { "region_name", kRocProfVisEventEssentialDataName },
     { "start_timestamp", kRocProfVisEventEssentialDataStart },
     { "end_timestamp", kRocProfVisEventEssentialDataEnd },
     { "duration", kRocProfVisEventEssentialDataDuration },
@@ -45,13 +42,30 @@ static const category_name_t CATEGORY_NAMES[] = {
     { "stack_id", kRocProfVisEventEssentialDataInternal },
     { "parent_stack_id", kRocProfVisEventEssentialDataInternal },
     { "correlation_id", kRocProfVisEventEssentialDataInternal },
-    { "level", kRocProfVisEventEssentialDataLevel },
 };
 
+static bool
+event_name_member(const char* category, const char* name)
+{
+    if(category == nullptr) return false;
+    if(std::strcmp(category, "memory_alloc_") == 0)
+    {
+        return std::strcmp(name, "type") == 0;
+    }
+    if(std::strcmp(category, "region_") == 0 ||
+       std::strcmp(category, "kernel_dispatch_") == 0 ||
+       std::strcmp(category, "memory_copy_") == 0)
+    {
+        return std::strcmp(name, "name") == 0;
+    }
+    return false;
+}
+
 static rocprofvis_event_data_category_enum_t
-category_enum_for_member(const char* name)
+category_enum_for_member(const char* category, const char* name)
 {
     if(name == nullptr) return kRocProfVisEventEssentialDataUncategorized;
+    if(event_name_member(category, name)) return kRocProfVisEventEssentialDataName;
     const size_t count = sizeof(CATEGORY_NAMES) / sizeof(CATEGORY_NAMES[0]);
     for(size_t index = 0; index < count; ++index)
     {
@@ -104,7 +118,7 @@ ProfilerHubExtData::AddInt(const char* category, const char* name, uint64_t valu
     record.data                         = text.c_str();
     record.type                         = kRPVDataTypeInt;
     record.db_instance                  = m_db_instance;
-    record.category_enum                = category_enum_for_member(name);
+    record.category_enum                = category_enum_for_member(category, name);
     (void) m_operation;
     return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
            kRocProfVisDmResultSuccess;
@@ -120,7 +134,7 @@ ProfilerHubExtData::AddText(const char* category, const char* name, const char* 
     record.data                         = value != nullptr ? value : "";
     record.type                         = kRPVDataTypeString;
     record.db_instance                  = m_db_instance;
-    record.category_enum                = category_enum_for_member(name);
+    record.category_enum                = category_enum_for_member(category, name);
     (void) m_operation;
     return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
            kRocProfVisDmResultSuccess;
@@ -139,7 +153,7 @@ ProfilerHubExtData::AddOptional(const char* category, const char* name,
         record.data                         = "";
         record.type                         = kRPVDataTypeNull;
         record.db_instance                  = m_db_instance;
-        record.category_enum                = category_enum_for_member(name);
+        record.category_enum                = category_enum_for_member(category, name);
         (void) m_operation;
         return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
                kRocProfVisDmResultSuccess;

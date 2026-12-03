@@ -1589,6 +1589,20 @@ Each frame `Render()`:
    e.g. `3.x` Memory Chart, `17.x` L2 Cache) for the selected kernel;
    unresolved refs render as `N/A`.
 
+Two optional annotations:
+- **Scope** (`MemChartLayout::scopes`): labelled brackets drawn as
+  `|---- label ----|` in a band of their own just above the main row
+  (below rows stacked above it, such as xGMI), each across a column range.
+  Version 1 layouts write `"scope": { "labels": [...], "split": "<block id>" }`
+  (each split block starts the next label's columns); later versions write
+  `"scope": [ { "label": ..., "columns": [first, last] } ]`. The parser turns
+  both into column ranges and reads `version` as a major number (`"1.0.0"`
+  is 1). A scope it can't resolve is dropped rather than failing the layout.
+- **Arrow group** (`MemChartArrow::group`): adjacent-column arrows between
+  the same two columns with the same group name are drawn inside one titled
+  box (`BuildArrowGroupBoxes`, after `ResolveLabelOverlaps`). The port fan
+  keeps a group's arrows together and leaves room for each box's title.
+
 To change the chart: edit the per-arch JSON under `resources/memory_chart/`
 (or the DB blob). C++ only needs to change for new routing behavior, not
 new blocks.

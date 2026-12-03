@@ -73,6 +73,20 @@ private:
         float             label_dir_y   = 0.0f;
         bool              label_bidir   = false;
         MemChartMetricRef metric;
+        // Arrow group, set on adjacent-column routes only. Routes with the same
+        // group and left column share one box.
+        std::string       group;
+        int32_t           group_column  = 0;
+    };
+
+    // A scope bracket, in local canvas space: a line from x0 to x1 at height y
+    // with end ticks and the label centred on it.
+    struct ScopeBar
+    {
+        std::string label;
+        float       x0 = 0.0f;
+        float       x1 = 0.0f;
+        float       y  = 0.0f;
     };
 
     // How BuildArrowRoutes draws an arrow. ComputeLayout and RebuildColumnGaps
@@ -132,6 +146,7 @@ private:
                            bool bidir = false);
     void DrawGroupBox(ImDrawList* draw_list, ImVec2 top_left, float w, float h,
                       const char* title);
+    void DrawScopeBar(ImDrawList* draw_list, ImVec2 origin, const ScopeBar& bar);
     void DrawLegend(ImDrawList* draw_list, ImVec2 origin, float y);
 
     // Precompute which inter-column gaps an arrow crosses, and whether any of
@@ -167,6 +182,11 @@ private:
     static int PackSkipLanes(std::vector<SkipSpan>& spans);
     void BuildArrowRoutes(std::vector<ArrowRoute>& routes) const;
     void ResolveLabelOverlaps(std::vector<ArrowRoute>& routes) const;
+    // One box per (left column, group) around its routes' labels and lines.
+    // Runs after ResolveLabelOverlaps so the boxes match the final labels.
+    void BuildArrowGroupBoxes(const std::vector<ArrowRoute>& routes);
+    // Height of the scope band reserved above `row` (0 for other rows).
+    float ScopeBandAbove(int32_t row) const;
     void DrawArrowRoutes(ImDrawList* draw_list, ImVec2 origin,
                          const std::vector<ArrowRoute>& routes);
 
@@ -220,6 +240,13 @@ private:
 
     // Group boxes (title + rect) computed during layout, drawn behind blocks.
     std::vector<MemChartGroupBox> m_group_boxes;
+    // Arrow group boxes, drawn behind the arrows they surround.
+    std::vector<MemChartGroupBox> m_arrow_group_boxes;
+
+    // Scope brackets and the band reserved for them above m_scope_row.
+    std::vector<ScopeBar> m_scope_bars;
+    int32_t               m_scope_row    = 0;
+    float                 m_scope_band_h = 0.0f;
 
     // Resolved after each fetch; keyed by the metric's full dotted id
     // ("category.table.entry", e.g. "3.1.0").

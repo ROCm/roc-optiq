@@ -400,6 +400,18 @@ TEST_CASE("A family neither run has says so", "[assistant][compare]")
           "memory_ops: none in either run\n");
 }
 
+TEST_CASE("A different saved URL is a new endpoint", "[assistant][url]")
+{
+    CHECK_FALSE(
+        AssistantUrlChanged("https://host.example/v1", "https://host.example/v1"));
+    // What saving would drop does not make it a new endpoint.
+    CHECK_FALSE(AssistantUrlChanged("https://host.example/v1",
+                                    "  https://user:sk-key@host.example/v1#note "));
+    CHECK(AssistantUrlChanged("https://host.example/v1", "https://host.example/openai"));
+    CHECK(AssistantUrlChanged("https://host.example/v1", "https://other.example/v1"));
+    CHECK(AssistantUrlChanged("https://host.example/v1", ""));
+}
+
 TEST_CASE("A saved endpoint URL drops userinfo and a fragment", "[assistant][url]")
 {
     CHECK(AssistantStorableUrl("https://api.openai.com/v1") ==

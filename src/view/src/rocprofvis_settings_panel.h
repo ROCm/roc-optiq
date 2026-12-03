@@ -61,8 +61,8 @@ private:
     void DiscardAssistantTokenEdits();
     // Name of the saved endpoint, used to key its stored API key.
     std::string ActiveAssistantProviderName() const;
-    // True when OK will treat the edited URL as another host and remove the key.
-    bool AssistantOriginChanged() const;
+    // True when OK will save a different URL and remove the stored key.
+    bool AssistantEndpointChanged() const;
     // Looks up the models of the endpoint as this page has it, with the key OK
     // would save. `saved_settings` is true only before editing or after
     // OK/Cancel, when the stored key is known to belong to this URL.

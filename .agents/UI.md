@@ -1800,6 +1800,17 @@ selected file. So the warning is absent while sampling loads or after it fails,
 for databases without per-line states, and for a kernel that has no instruction
 in the file without a line number. `IsaDataBuilder::FormatUnattributedSamples`
 owns the label text.
+
+When a kernel has ISA but no source file, the source pane shows a warning in
+place of its `No file loaded` empty state: `Source file mapping is not available
+for this kernel.` in `Colors::kTextWarning` with the `ICON_INFORMATION` glyph,
+followed by the advice to compile the kernel with debug symbols (`-g`) and
+profile again. `SourceCodeWidget::RenderSourceMappingMissing()` owns the text.
+`ComputeIsaView::UpdateSourceMappingNotice()` sets the flag every frame through
+`SourceCodeWidget::SetSourceMappingMissing`: true only when both the ISA and
+source fetches are loaded and `IsaDataBuilder::SourceMappingMissing` holds
+(both layers read, at least one instruction, no source file). While a layer is
+loading or failed the pane keeps its loading and retry states.
 `RenderDevelopmentNotice(button_width)` owns the notice text, icon, tooltip,
 and layout. It groups the `ICON_INFORMATION` glyph (`PanelIcon`, dim text
 color) with the label and places that group immediately after the source-file
@@ -2061,7 +2072,9 @@ shows the stored per-line samples from `PcSamplingData` when the database has
 them. It also fails if a completed sampling read leaves `source_line_states` at
 `kNotLoaded`, or if the count in the warning for samples without a line number
 differs from the stored count of the selected file (zero, so no warning, when the
-database stores none). It skips when no kernel has ISA lines.
+database stores none), or if the missing-source-mapping warning is shown for a
+kernel that has source files or hidden for one that has none. It skips when no
+kernel has ISA lines.
 
 `BuildSourceLocations` groups all
 recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,

@@ -248,6 +248,10 @@ public:
     // this kernel.
     [[nodiscard]] static uint64_t UnattributedSampleCount(const PcSamplingData& data,
                                                           uint64_t source_file_uuid);
+    // True when the kernel's instructions and source files were both read and
+    // the kernel has instructions but no source file, i.e. it was built without
+    // debug information.
+    [[nodiscard]] static bool SourceMappingMissing(const PcSamplingData& data);
     // Label of the warning shown for a source file with such samples.
     [[nodiscard]] static std::string FormatUnattributedSamples(uint64_t count);
     [[nodiscard]] static std::string     FormatSamplePercentage(

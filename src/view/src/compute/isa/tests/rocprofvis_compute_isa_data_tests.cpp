@@ -1406,6 +1406,29 @@ TEST_CASE("Per-line states share instruction validation and issued-sample normal
     CHECK(hottest == 100);
 }
 
+TEST_CASE("A kernel with instructions and no source file lacks source mapping", "[isa]")
+{
+    PcSamplingData data = make_isa_data();
+
+    // Nothing can be said before both layers were read.
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+    data.isa_state = PcSamplingLayerState::kRead;
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+    data.source_state = PcSamplingLayerState::kFailed;
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+
+    data.source_state = PcSamplingLayerState::kRead;
+    CHECK(IsaDataBuilder::SourceMappingMissing(data));
+
+    data.source_files.emplace_back();
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+
+    // A kernel without instructions has nothing to map.
+    data.source_files.clear();
+    data.code_objects.clear();
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+}
+
 TEST_CASE("Samples without a line number are reported per source file", "[isa]")
 {
     PcSamplingData data               = make_isa_data();

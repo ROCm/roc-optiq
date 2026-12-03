@@ -1559,7 +1559,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
     // The ISA View's source pane shows the per-source-line PC sampling values a
     // database stores, and derives them only when it stores none. Walks every kernel
     // of the selected workload and checks the pane's rows against the data model,
-    // and the warning for samples without a line number against the stored count.
+    // the warning for samples without a line number against the stored count, and
+    // the missing-source-mapping advice against the kernel's source file list.
     t = IM_REGISTER_TEST(e, "app", "compute_isa_source_pane_matches_model");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -1613,6 +1614,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         size_t rows_mismatched   = 0;
         size_t warnings_shown      = 0;
         size_t warnings_mismatched = 0;
+        size_t advice_shown        = 0;
+        size_t advice_mismatched   = 0;
         const std::vector<const KernelInfo*> kernels =
             cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload);
         for (const KernelInfo* kernel : kernels)
@@ -1660,6 +1663,18 @@ void RegisterAppTests(ImGuiTestEngine* e)
             if (shown_unattributed > 0) ++warnings_shown;
             if (shown_unattributed != expected_unattributed) ++warnings_mismatched;
 
+            // A kernel whose source read brought back no file gets the advice to
+            // build with debug symbols instead of an empty pane.
+            if (const SourceCodeWidget* pane = ComputeIsaViewTestPeer{*isa}.SourceWidgetPtr())
+            {
+                const bool expected_advice = data.isa_state == PcSamplingLayerState::kRead &&
+                                             data.source_state == PcSamplingLayerState::kRead &&
+                                             data.source_files.empty();
+                const bool shown_advice = SourceCodeWidgetTestPeer{*pane}.SourceMappingMissing();
+                if (shown_advice) ++advice_shown;
+                if (shown_advice != expected_advice) ++advice_mismatched;
+            }
+
             if (data.source_line_states != PcSamplingSourceLineStates::kLoaded) continue;
 
             std::unordered_map<uint64_t, uint64_t> stored_samples_by_line;
@@ -1686,13 +1701,16 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
 
         ctx->LogInfo("ISA source pane: %d kernels read, %d rows checked, %d with stored samples, "
-                     "%d warnings for samples without a line number",
+                     "%d warnings for samples without a line number, %d kernels without "
+                     "source mapping",
                      static_cast<int>(kernels_read), static_cast<int>(rows_checked),
-                     static_cast<int>(rows_sampled), static_cast<int>(warnings_shown));
+                     static_cast<int>(rows_sampled), static_cast<int>(warnings_shown),
+                     static_cast<int>(advice_shown));
         IM_CHECK(kernels_unsettled == 0);
         IM_CHECK(states_not_loaded == 0);
         IM_CHECK(rows_mismatched == 0);
         IM_CHECK(warnings_mismatched == 0);
+        IM_CHECK(advice_mismatched == 0);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_event_search_finds_results");

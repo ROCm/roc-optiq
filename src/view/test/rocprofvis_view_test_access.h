@@ -279,6 +279,8 @@ struct SourceCodeWidgetTestPeer
 {
     const SourceCodeWidget& v;
     uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
+    // True while the pane shows the advice to build with debug symbols.
+    bool SourceMappingMissing() const { return v.m_source_mapping_missing; }
     const std::vector<IsaDataBuilder::SourceRow>& Rows() const { return v.m_lines; }
 };
 

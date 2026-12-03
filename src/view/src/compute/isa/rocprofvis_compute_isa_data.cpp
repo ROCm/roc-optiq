@@ -431,6 +431,27 @@ IsaDataBuilder::UnattributedSampleCount(const PcSamplingData& data,
     return it != data.unattributed_samples_by_file.end() ? it->second : 0;
 }
 
+bool
+IsaDataBuilder::SourceMappingMissing(const PcSamplingData& data)
+{
+    if(data.isa_state != PcSamplingLayerState::kRead ||
+       data.source_state != PcSamplingLayerState::kRead || !data.source_files.empty())
+    {
+        return false;
+    }
+    for(const CodeObjectStore& code_object : data.code_objects)
+    {
+        for(const auto& kernel_symbol : code_object.kernel_symbols)
+        {
+            if(!kernel_symbol.instruction_lines.empty())
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::string
 IsaDataBuilder::FormatUnattributedSamples(uint64_t count)
 {

@@ -100,6 +100,7 @@ private:
     void RefreshSourceWidget();
     void UpdateWidgetLoadStates();
     void UpdateUnattributedSampleCount();
+    void UpdateSourceMappingNotice();
     void RetryFailedLayers();
     void NotifyLoadFailure(PcSamplingLayer layer);
     void OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,

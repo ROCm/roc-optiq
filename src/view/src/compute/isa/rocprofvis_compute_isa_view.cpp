@@ -608,6 +608,23 @@ ComputeIsaView::Update()
     FetchPendingPcSampling();
     UpdateWidgetLoadStates();
     UpdateUnattributedSampleCount();
+    UpdateSourceMappingNotice();
+}
+
+void
+ComputeIsaView::UpdateSourceMappingNotice()
+{
+    bool missing = false;
+    // Only a finished read of both layers can say the kernel has no source.
+    if(m_isa.fetch.status == CodeLoadState::kLoaded &&
+       m_source.fetch.status == CodeLoadState::kLoaded)
+    {
+        const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+            m_current_workload_id, m_current_kernel_id);
+        missing = kernel_info &&
+                  IsaDataBuilder::SourceMappingMissing(kernel_info->pc_sampling_data);
+    }
+    m_source.widget->SetSourceMappingMissing(missing);
 }
 
 void

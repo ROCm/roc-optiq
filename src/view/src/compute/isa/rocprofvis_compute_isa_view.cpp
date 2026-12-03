@@ -788,6 +788,12 @@ ComputeIsaPane::IsAvailable() const
     return m_isa_view != nullptr;
 }
 
+const char*
+ComputeIsaPane::UnavailableMessage() const
+{
+    return "This database has no ISA for its kernels.";
+}
+
 void
 ComputeIsaPane::RenderBody()
 {

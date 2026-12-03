@@ -59,12 +59,6 @@ public:
     // the space it is given. Off: draw at actual size and scroll.
     void SetFitToView(bool fit) { m_fit_to_view = fit; }
     bool GetFitToView() const { return m_fit_to_view; }
-    // Auto-compact: when the space given would show too little of the chart at
-    // actual size, fit it (however small) as an overview instead. Overrides
-    // SetFitToView and never stretches.
-    void SetAutoCompact(bool enabled) { m_auto_compact = enabled; }
-    // Whether the last frame was drawn compact.
-    bool IsCompact() const { return m_is_compact; }
 
     // Chart this kernel (e.g. a compare target) instead of the selected one;
     // the caller loads its workload's layout and fetches.
@@ -250,8 +244,6 @@ private:
     const ComputeMemoryChartView* m_delta_target = nullptr;
 
     bool  m_fit_to_view   = false;
-    bool  m_auto_compact  = false;
-    bool  m_is_compact    = false;
     float m_view_scale    = 1.0f;
     float m_view_origin_x = 0.0f;
     float m_view_origin_y = 0.0f;
@@ -315,7 +307,6 @@ private:
     float                   m_cached_font_size    = -1.0f;
     float                   m_canvas_w            = 0.0f;
     float                   m_canvas_h            = 0.0f;
-    float                   m_natural_canvas_w    = 0.0f;
     float                   m_natural_canvas_h    = 0.0f;
     float                   m_layout_extra_height = 0.0f;
     bool                    m_layout_dirty        = true;
@@ -332,6 +323,7 @@ public:
 
     const char* Title() const override;
     bool        IsAvailable() const override;
+    const char* UnavailableMessage() const override;
     int32_t     HeaderButtons(HeaderButton* buttons) const override;
     void        OnHeaderButton(int32_t id) override;
     void        RenderBody() override;

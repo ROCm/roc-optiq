@@ -237,6 +237,7 @@ public:
 
     const char* Title() const override;
     bool        IsAvailable() const override;
+    const char* UnavailableMessage() const override;
     void        RenderBody() override;
     ImVec2      MinSize() const override;
     void        Update() override;

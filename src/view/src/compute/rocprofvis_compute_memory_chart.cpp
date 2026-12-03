@@ -49,16 +49,9 @@ static constexpr const char* OVERRIDE_FILE_NAME = "memory_chart.json";
 
 static constexpr const char* JSON_KEY_LAYOUT_FIT_MEMORY_CHART = "fit_memory_chart";
 
-// Smallest scale fit-to-view shrinks to; below it text stops being legible, so
-// the chart scrolls instead.
-static constexpr float MIN_FIT_SCALE = 0.4f;
-// Compact (overview) mode fits however small the pane is; this only keeps the
-// scale positive.
-static constexpr float COMPACT_MIN_SCALE = 0.05f;
-// Auto-compact kicks in when actual size would show less than these shares of
-// the chart's width or height.
-static constexpr float AUTO_COMPACT_MIN_WIDTH_SHARE  = 0.6f;
-static constexpr float AUTO_COMPACT_MIN_HEIGHT_SHARE = 0.5f;
+// Fit-to-view fits however small the space is; this only keeps the scale
+// positive.
+static constexpr float MIN_FIT_SCALE = 0.05f;
 // Kept free around a chart sized to its space (stretched or fitted), so float
 // rounding can never tip it or its parent into showing a scrollbar.
 static constexpr float FILL_SLACK = 1.0f;
@@ -2000,18 +1993,13 @@ ComputeMemoryChartView::Render()
        SizeChanged(font_size, m_cached_font_size))
     {
         LayoutCanvas(avail.x, 0.0f);
-        m_natural_canvas_w    = m_canvas_w;
         m_natural_canvas_h    = m_canvas_h;
         m_cached_layout_width = avail.x;
         m_cached_font_size    = font_size;
         m_layout_dirty        = false;
     }
 
-    m_is_compact = m_auto_compact && m_natural_canvas_w > 0.0f &&
-                   m_natural_canvas_h > 0.0f &&
-                   (avail.x < m_natural_canvas_w * AUTO_COMPACT_MIN_WIDTH_SHARE ||
-                    avail.y < m_natural_canvas_h * AUTO_COMPACT_MIN_HEIGHT_SHARE);
-    const bool  fit    = m_fit_to_view || m_is_compact;
+    const bool  fit    = m_fit_to_view;
     const float fill_w = avail.x - FILL_SLACK;
     const float fill_h = avail.y - FILL_SLACK;
 
@@ -2033,7 +2021,7 @@ ComputeMemoryChartView::Render()
     if(fit && canvas_w > 0.0f && canvas_h > 0.0f && fill_w > 0.0f && fill_h > 0.0f)
     {
         scale = std::min(1.0f, std::min(fill_w / canvas_w, fill_h / canvas_h));
-        scale = std::max(scale, m_is_compact ? COMPACT_MIN_SCALE : MIN_FIT_SCALE);
+        scale = std::max(scale, MIN_FIT_SCALE);
     }
     const float view_w   = canvas_w * scale;
     const float view_h   = canvas_h * scale;
@@ -3000,6 +2988,12 @@ ComputeMemoryChartPane::IsAvailable() const
     return m_has_available_metrics;
 }
 
+const char*
+ComputeMemoryChartPane::UnavailableMessage() const
+{
+    return "This database file has no available metrics.";
+}
+
 int32_t
 ComputeMemoryChartPane::HeaderButtons(HeaderButton* buttons) const
 {
@@ -3010,15 +3004,11 @@ ComputeMemoryChartPane::HeaderButtons(HeaderButton* buttons) const
                         { nullptr, "\xCE\x94", "Show B - A (how B differs from A)",
                           m_side == CompareSide::kDelta, SHOW_DELTA_BUTTON });
     }
-    // A compact (overview) chart is always fitted, so Fit only applies at size.
-    if(!DisplayedChart().IsCompact())
-    {
-        AddHeaderButton(buttons, count,
-                        { nullptr, "Fit",
-                          "Shrink the whole chart to fit the box "
-                          "(off: actual size, scroll)",
-                          m_chart.GetFitToView(), FIT_BUTTON });
-    }
+    AddHeaderButton(buttons, count,
+                    { nullptr, "Fit",
+                      "Shrink the whole chart to fit the box "
+                      "(off: actual size, scroll)",
+                      m_chart.GetFitToView(), FIT_BUTTON });
     return count;
 }
 
@@ -3042,10 +3032,7 @@ ComputeMemoryChartPane::OnHeaderButton(int32_t id)
 void
 ComputeMemoryChartPane::RenderBody()
 {
-    // A box too small to read it shows a fitted overview.
-    ComputeMemoryChartView& chart = DisplayedChart();
-    chart.SetAutoCompact(true);
-    chart.Render();
+    DisplayedChart().Render();
 }
 
 void

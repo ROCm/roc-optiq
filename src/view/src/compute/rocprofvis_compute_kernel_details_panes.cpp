@@ -28,6 +28,12 @@ ComputeKernelDetailsPane::IsAvailable() const
     return true;
 }
 
+const char*
+ComputeKernelDetailsPane::UnavailableMessage() const
+{
+    return "This database has no data for this panel.";
+}
+
 int32_t
 ComputeKernelDetailsPane::HeaderButtons(HeaderButton*) const
 {

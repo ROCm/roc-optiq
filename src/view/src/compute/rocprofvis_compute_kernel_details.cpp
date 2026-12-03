@@ -152,7 +152,7 @@ static const ComputeLayoutTemplate LAYOUT_MENU_ORDER[] = {
 
 constexpr int32_t PANE_COUNT = static_cast<int32_t>(ComputePane::kCount);
 static_assert(COMPUTE_LAYOUT_MAX_SLOTS <= PANE_COUNT,
-              "ResetLayout gives each box a distinct panel");
+              "FillEmptySlots gives each box a distinct panel");
 
 static const LayoutTemplateInfo&
 TemplateInfo(ComputeLayoutTemplate layout)
@@ -620,21 +620,13 @@ ComputeKernelDetailsView::IsPaneAvailable(ComputePane pane) const
     return pane != ComputePane::kCount && Pane(pane).IsAvailable();
 }
 
-ComputePane
-ComputeKernelDetailsView::AvailablePane(int32_t value) const
-{
-    const ComputePane pane = value >= 0 && value < PANE_COUNT ? PaneAt(value)
-                                                              : ComputePane::kCount;
-    return IsPaneAvailable(pane) ? pane : ComputePane::kCount;
-}
-
 ComputeLayoutTemplate
 ComputeKernelDetailsView::CurrentTemplate() const
 {
     const int32_t value = m_layout.layout_template;
     return value >= 0 && value < static_cast<int32_t>(ComputeLayoutTemplate::kCount)
                ? static_cast<ComputeLayoutTemplate>(value)
-               : ComputeLayoutTemplate::kMainBelow;
+               : ComputeLayoutTemplate::kStacked;
 }
 
 int32_t
@@ -643,22 +635,15 @@ ComputeKernelDetailsView::ActiveSlotCount() const
     return TemplateInfo(CurrentTemplate()).slots;
 }
 
-int32_t
-ComputeKernelDetailsView::AvailablePaneCount() const
-{
-    int32_t count = 0;
-    for(int32_t i = 0; i < PANE_COUNT; ++i)
-    {
-        count += IsPaneAvailable(PaneAt(i)) ? 1 : 0;
-    }
-    return count;
-}
-
 ComputePane
 ComputeKernelDetailsView::SlotPane(int32_t slot) const
 {
-    return IsSlotIndex(slot) ? AvailablePane(m_layout.slots[slot])
-                             : ComputePane::kCount;
+    if(!IsSlotIndex(slot))
+    {
+        return ComputePane::kCount;
+    }
+    const int32_t value = m_layout.slots[slot];
+    return value >= 0 && value < PANE_COUNT ? PaneAt(value) : ComputePane::kCount;
 }
 
 int32_t
@@ -708,24 +693,35 @@ ComputeKernelDetailsView::SwapSlots(int32_t a, int32_t b)
 void
 ComputeKernelDetailsView::FillEmptySlots()
 {
-    // A box keeps its panel; one without (or with a panel this database lacks)
-    // takes the first panel not shown yet.
-    const int32_t count = ActiveSlotCount();
-    for(int32_t slot = 0; slot < count; ++slot)
+    // A box keeps its panel, with data or not. Boxes beyond the template's
+    // count are filled too, so a template with more boxes never repeats a panel.
+    int32_t* const slots     = m_layout.slots;
+    int32_t* const slots_end = slots + COMPUTE_LAYOUT_MAX_SLOTS;
+    auto unplaced = [slots, slots_end](int32_t value) {
+        return std::find(slots, slots_end, value) == slots_end;
+    };
+    for(int32_t slot = 0; slot < COMPUTE_LAYOUT_MAX_SLOTS; ++slot)
     {
         if(SlotPane(slot) != ComputePane::kCount)
         {
             continue;
         }
-        for(int32_t i = 0; i < PANE_COUNT; ++i)
+        int32_t fill = -1;
+        for(int32_t i = 0; i < PANE_COUNT && fill < 0; ++i)
         {
-            const ComputePane pane = PaneAt(i);
-            if(IsPaneAvailable(pane) && ActiveSlotOf(pane) < 0)
+            if(IsPaneAvailable(PaneAt(i)) && unplaced(i))
             {
-                AssignSlot(slot, pane);
-                break;
+                fill = i;
             }
         }
+        for(int32_t i = 0; i < PANE_COUNT && fill < 0; ++i)
+        {
+            if(unplaced(i))
+            {
+                fill = i;
+            }
+        }
+        slots[slot] = fill;
     }
 }
 
@@ -925,8 +921,8 @@ ImVec2
 ComputeKernelDetailsView::SlotMinSize(int32_t slot) const
 {
     const ComputePane pane = SlotPane(slot);
-    ImVec2 size = pane == ComputePane::kCount ? ComputeKernelDetailsPane::DefaultMinSize()
-                                              : Pane(pane).MinSize();
+    ImVec2 size = IsPaneAvailable(pane) ? Pane(pane).MinSize()
+                                        : ComputeKernelDetailsPane::DefaultMinSize();
     if(IsSlotIndex(slot))
     {
         size.x = std::max(size.x, m_slot_header_widths[static_cast<size_t>(slot)]);
@@ -990,11 +986,11 @@ ComputeKernelDetailsView::RenderLayoutControls()
     // need the app's default.
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                         SettingsManager::GetInstance().GetDefaultStyle().ItemSpacing);
-    RenderLayoutMenu();
+    RenderKernelRailControls();
     ImGui::SameLine();
     VerticalSeparator();
     ImGui::SameLine();
-    RenderKernelRailControls();
+    RenderLayoutMenu();
     ImGui::PopStyleVar();
 }
 
@@ -1059,28 +1055,18 @@ ComputeKernelDetailsView::RenderLayoutMenu()
     PushComboStyles();
     if(ImGui::BeginCombo("##compute_layout", "", ImGuiComboFlags_HeightLargest))
     {
-        const float   row_h     = ImGui::GetFrameHeight() * LAYOUT_ROW_HEIGHT_FRAMES;
-        const float   thumb_h   = row_h - THUMBNAIL_INSET * 2.0f;
-        const float   thumb_w   = thumb_h * THUMBNAIL_ASPECT;
-        const int32_t available = AvailablePaneCount();
+        const float row_h   = ImGui::GetFrameHeight() * LAYOUT_ROW_HEIGHT_FRAMES;
+        const float thumb_h = row_h - THUMBNAIL_INSET * 2.0f;
+        const float thumb_w = thumb_h * THUMBNAIL_ASPECT;
         for(ComputeLayoutTemplate layout : LAYOUT_MENU_ORDER)
         {
             ImGui::PushID(static_cast<int>(layout));
             const bool   selected = layout == current;
-            // Every box shows a panel, so a template needs as many panels.
-            const bool   fits     = TemplateInfo(layout).slots <= available;
             const ImVec2 row_min  = ImGui::GetCursorScreenPos();
-            if(ImGui::Selectable("##layout", selected,
-                                 fits ? ImGuiSelectableFlags_None
-                                      : ImGuiSelectableFlags_Disabled,
+            if(ImGui::Selectable("##layout", selected, ImGuiSelectableFlags_None,
                                  ImVec2(0.0f, row_h)))
             {
                 SetTemplate(layout);
-            }
-            if(!fits && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            {
-                SetTooltipStyled("Needs %d panels; this database has data for %d.",
-                                 TemplateInfo(layout).slots, available);
             }
             ImDrawList*  draw_list = ImGui::GetWindowDrawList();
             const ImVec2 thumb_min(row_min.x + THUMBNAIL_INSET, row_min.y + THUMBNAIL_INSET);
@@ -1090,7 +1076,7 @@ ComputeKernelDetailsView::RenderLayoutMenu()
             draw_list->AddText(
                 ImVec2(thumb_min.x + thumb_w + THUMBNAIL_LABEL_GAP,
                        row_min.y + (row_h - ImGui::GetTextLineHeight()) * 0.5f),
-                settings.GetColor(fits ? Colors::kTextMain : Colors::kTextDim), name);
+                settings.GetColor(Colors::kTextMain), name);
             ImGui::PopID();
         }
         ImGui::Separator();
@@ -1246,14 +1232,25 @@ ComputeKernelDetailsView::RenderPanelPicker(int32_t slot)
     for(int32_t i = 0; i < PANE_COUNT; ++i)
     {
         const ComputePane pane = PaneAt(i);
-        if(!IsPaneAvailable(pane))
-        {
-            continue;
-        }
         // A panel shown elsewhere trades places with this box's panel.
-        const int32_t where = ActiveSlotOf(pane);
-        const char*   hint  = where >= 0 && where != slot ? "swap" : nullptr;
-        if(ImGui::MenuItem(Pane(pane).Title(), hint, pane == current))
+        const int32_t where     = ActiveSlotOf(pane);
+        const char*   hint      = where >= 0 && where != slot ? "swap" : nullptr;
+        const bool    available = IsPaneAvailable(pane);
+        if(!available)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        }
+        const bool picked = ImGui::MenuItem(Pane(pane).Title(), hint, pane == current);
+        if(!available)
+        {
+            ImGui::PopStyleColor();
+            if(ImGui::IsItemHovered())
+            {
+                SetTooltipStyled("%s", Pane(pane).UnavailableMessage());
+            }
+        }
+        if(picked)
         {
             AssignSlot(slot, pane);
         }
@@ -1265,11 +1262,7 @@ void
 ComputeKernelDetailsView::RenderSlot(int32_t slot)
 {
     const ComputePane pane = SlotPane(slot);
-    if(pane == ComputePane::kCount)
-    {
-        RenderEmptySlot(slot);
-    }
-    else
+    if(pane != ComputePane::kCount)
     {
         RenderPane(pane, slot);
     }
@@ -1324,10 +1317,12 @@ ComputeKernelDetailsView::HandleSlotDrop(int32_t slot)
 void
 ComputeKernelDetailsView::RenderPane(ComputePane pane, int32_t slot)
 {
-    ComputeKernelDetailsPane& panel = Pane(pane);
+    ComputeKernelDetailsPane& panel     = Pane(pane);
+    const bool                available = panel.IsAvailable();
 
+    // A panel without data has nothing for its own buttons to act on.
     ComputeKernelDetailsPane::HeaderButton buttons[ComputeKernelDetailsPane::MAX_HEADER_BUTTONS];
-    const int32_t count = panel.HeaderButtons(buttons);
+    const int32_t count = available ? panel.HeaderButtons(buttons) : 0;
     IM_ASSERT(count <= ComputeKernelDetailsPane::MAX_HEADER_BUTTONS);
 
     BeginPaneCard("pane_card");
@@ -1335,7 +1330,17 @@ ComputeKernelDetailsView::RenderPane(ComputePane pane, int32_t slot)
     const int32_t clicked  = RenderPaneHeader(panel.Title(), slot, buttons, count, header_w);
     m_slot_header_widths[static_cast<size_t>(slot)] = PaneCardWidth(header_w);
     ImGui::BeginChild("pane_body", ImVec2(0, 0));
-    panel.RenderBody();
+    if(available)
+    {
+        panel.RenderBody();
+    }
+    else
+    {
+        ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", panel.UnavailableMessage());
+        ImGui::PopStyleColor();
+    }
     ImGui::EndChild();
     EndPaneCard();
     HandleSlotDrop(slot);
@@ -1344,20 +1349,6 @@ ComputeKernelDetailsView::RenderPane(ComputePane pane, int32_t slot)
     {
         panel.OnHeaderButton(buttons[clicked].id);
     }
-}
-
-void
-ComputeKernelDetailsView::RenderEmptySlot(int32_t slot)
-{
-    BeginPaneCard("empty_card");
-    constexpr const char* HINT = "No other panel to show. Pick a layout with fewer boxes.";
-    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", HINT);
-    ImGui::PopStyleColor();
-    EndPaneCard();
-    m_slot_header_widths[static_cast<size_t>(slot)] = 0.0f;
-    HandleSlotDrop(slot);
 }
 
 void
@@ -2246,7 +2237,7 @@ ComputeKernelDetailsView::Preset::FromJson(jt::Json& json)
     read_bool(JSON_KEY_LAYOUT_KERNEL_TABLE_TOP, top);
     m_widget.SetKernelRailMode(table, top);
     read_bool(JSON_KEY_COMPARE_FOLLOW_BY_NAME, m_widget.m_compare.follow_by_name);
-    // A preset from another database may name panels this one lacks.
+    // A preset from an older or newer build may hold values that name no panel.
     m_widget.FillEmptySlots();
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_widget.m_panes)
     {

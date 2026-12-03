@@ -1500,8 +1500,10 @@ header (title drag handle and panel picker) and asks it
 for everything panel-specific:
 - `Title()`, `IsAvailable()` - false when the database lacks the panel's
   data (ISA without ISA lines, Roofline without ceilings or kernel points,
-  Memory Chart, Metric Tables and Pinned Metrics without metrics); the picker
-  and layouts leave it out.
+  Memory Chart, Metric Tables and Pinned Metrics without metrics). Such a
+  panel is still listed (dimmed, with `UnavailableMessage()` as its tooltip)
+  and can be put in a box, which then shows `UnavailableMessage()` instead of
+  `RenderBody()`, has no header buttons and the default minimum size.
 - `HeaderButtons()` - its own buttons (`HeaderButton`: icon or label,
   tooltip, active, `id`), right-aligned on the header row;
   `OnHeaderButton(id)` handles a click. At most `MAX_HEADER_BUTTONS`.
@@ -1531,9 +1533,8 @@ Concrete panels (each owns its widget, chromeless):
   `DeltaAvailable()`; `OnCompareStarted` opens on it) and Fit (A and B share
   it, saved as `fit_memory_chart`). It draws at actual size, stretched to its
   box's height and scrolled, unless `SetFitToView` (Fit, default off) shrinks
-  it to fit. In a box too small to read it (`SetAutoCompact`: under 60% of its
-  width or 50% of its height) it becomes a fitted, centred overview without
-  Fit. Delta sets
+  it to fit, centred. Only the Fit button fits it, so the button is always
+  there, whatever the box's size. Delta sets
   `m_chart.SetDeltaTarget(&m_chart_b)`; B's metrics arriving refresh A's
   delta values.
 - `ComputeRooflinePane` - `Roofline` (`SetMode` switches `SingleKernel` /
@@ -1559,7 +1560,7 @@ Layout: `HSplit(kernel rail | workspace)` (`m_root_split`), or, for the
 kernel table placed on top, `VSplit(kernel rail / workspace)` (`m_root_vsplit`;
 `RebuildLayout()` gives the workspace to one of the two); all gutters
 `PANE_GUTTER` and draggable. The workspace is a box layout, `ComputeLayoutTemplate` (Single,
-Side by Side, Stacked, Main + Two Below (default), Main + Two Right, Three
+Side by Side, Stacked (default), Main + Two Below, Main + Two Right, Three
 Columns, Main + Three Below, 2 x 2 Grid; append only - stored as ints), built
 by `BuildTemplate()` from nested splits over up to `COMPUTE_LAYOUT_MAX_SLOTS`
 box panes, recorded as a tree (`m_layout_nodes`: a box or a split of two
@@ -1573,10 +1574,11 @@ box count and unit rectangles (the Layout menu thumbnails). Each box shows one `
 (`kMemoryChart`, `kRoofline`, `kMetricTables`, `kIsa`, `kWorkloadDetails`,
 `kPinnedMetrics`; append only); a panel lives in one box at most, so `AssignSlot` swaps when the
 panel is shown elsewhere. Boxes are never left empty: `FillEmptySlots()` (on
-`SetTemplate`, `ResetLayout` and every `Render`) gives a box without an available
-panel the first one not shown, and the Layout menu disables templates with more
-boxes than the database has panels (`AvailablePaneCount`). Only a preset from a
-richer database can still leave a box over; `RenderEmptySlot` then says so. The
+construction, `SetTemplate`, `ResetLayout` and preset load) gives every box
+whose value names no panel (all of them after a reset) the first panel in no
+box, panels with data first, so the default layout opens on data. A box keeps
+its panel whether or not the database has data for it. There are more panels
+than boxes, so every template in the Layout menu can be picked. The
 kernel rail is the only place kernels are chosen (the compute toolbar has no
 workload / kernel combos). Both of its modes show the kernel table's model:
 Table mode draws `m_kernel_metric_table`, which lists every workload's kernels,
@@ -1613,12 +1615,12 @@ measured and drawn at the font's scaled size (`ImGui::GetFontSize()` after
 target: right after `EndChild` it is the last item, so `HandleSlotDrop` uses the
 public `BeginDragDropTarget()` (as `TimelineView` does for track reordering),
 highlights the box and swaps on drop. Kernel Details uses no `imgui_internal.h`
-API. `RenderLayoutControls()` draws the Layout combo (thumbnails, Reset layout;
-the closed combo's thumbnail and name are drawn with the draw list over its
-frame, clipped before the arrow) and the kernel rail's controls
+API. `RenderLayoutControls()` draws the kernel rail's controls
 (`RenderKernelRailControls`: Kernels List / Table, Left / Top while the table
 shows, and an eye button that shows or hides the rail; View > Show Kernel List,
-through `ComputeView::KernelListVisible()`, toggles the same flag). The rail
+through `ComputeView::KernelListVisible()`, toggles the same flag), then the
+Layout combo (thumbnails, Reset layout; the closed combo's thumbnail and name
+are drawn with the draw list over its frame, clipped before the arrow). The rail
 has no header row of its own. `ComputeView::RenderToolbar()` puts them at the
 left of the app toolbar, on the same row as Presets (right-aligned), so the
 workspace has no toolbar row of its own. Sending a metric to the kernel table
@@ -1755,8 +1757,8 @@ Each frame `Render()`:
 4. Fit-to-view (`SetFitToView`, default off): the chart is still laid out and
    drawn at actual size, under a clip rect spanning the whole canvas so no
    text is culled, then its vertices are scaled about the origin by
-   `min(1, avail / canvas)` (floored at `MIN_FIT_SCALE`, below which it
-   scrolls) and the window clip rect is restored. Hover tests map canvas rects
+   `min(1, avail / canvas)` (floored at `MIN_FIT_SCALE`, which only keeps the
+   scale positive) and the window clip rect is restored. Hover tests map canvas rects
    through the same transform (`IsHoveringChartRect`); add new hit tests the
    same way, not with raw `IsMouseHoveringRect`.
 5. Comparing: `SetSource(workload, kernel)` makes a chart show that kernel

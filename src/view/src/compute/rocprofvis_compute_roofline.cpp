@@ -2183,6 +2183,12 @@ ComputeRooflinePane::IsAvailable() const
 }
 
 const char*
+ComputeRooflinePane::UnavailableMessage() const
+{
+    return "This database has no roofline ceilings or kernel points.";
+}
+
+const char*
 ComputeRooflinePane::Title() const
 {
     return "Roofline";

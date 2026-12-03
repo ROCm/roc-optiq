@@ -146,6 +146,7 @@ public:
 
     const char* Title() const override;
     bool        IsAvailable() const override;
+    const char* UnavailableMessage() const override;
     void        RenderBody() override;
     void        Update() override;
     void        OnWorkloadSelected(uint32_t workload_id) override;

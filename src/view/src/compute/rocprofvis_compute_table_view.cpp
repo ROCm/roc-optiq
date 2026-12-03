@@ -982,6 +982,12 @@ ComputeMetricTablesPane::IsAvailable() const
     return m_table_view->HasAvailableMetrics();
 }
 
+const char*
+ComputeMetricTablesPane::UnavailableMessage() const
+{
+    return ComputeTableView::NO_METRICS_MESSAGE;
+}
+
 void
 ComputeMetricTablesPane::RenderBody()
 {
@@ -1057,6 +1063,12 @@ bool
 ComputePinnedMetricsPane::IsAvailable() const
 {
     return m_table_view->HasAvailableMetrics();
+}
+
+const char*
+ComputePinnedMetricsPane::UnavailableMessage() const
+{
+    return ComputeTableView::NO_METRICS_MESSAGE;
 }
 
 void

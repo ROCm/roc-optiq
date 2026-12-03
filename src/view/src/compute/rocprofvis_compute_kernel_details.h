@@ -82,7 +82,7 @@ public:
     void Render() override;
     void Update() override;
 
-    // The Layout combo and the kernel rail's controls, for ComputeView's toolbar.
+    // The kernel rail's controls and the Layout combo, for ComputeView's toolbar.
     void RenderLayoutControls();
     // Whether the kernel rail is shown, for the View menu.
     bool& KernelListVisible() { return m_layout.show_kernel_list; }
@@ -95,9 +95,9 @@ private:
     // checked when read.
     struct LayoutSettings
     {
-        int32_t layout_template = static_cast<int32_t>(ComputeLayoutTemplate::kMainBelow);
+        int32_t layout_template = static_cast<int32_t>(ComputeLayoutTemplate::kStacked);
         // Pane per box; -1 = none yet (FillEmptySlots gives it one).
-        int32_t slots[COMPUTE_LAYOUT_MAX_SLOTS] = { 0, 1, 2, 3 };
+        int32_t slots[COMPUTE_LAYOUT_MAX_SLOTS] = { -1, -1, -1, -1 };
         bool    show_kernel_list  = true;
         bool    kernel_list_table = false;  // The rail shows the full metric table.
         bool    kernel_table_top  = false;  // The table sits above the workspace.
@@ -174,16 +174,14 @@ private:
     // Panels and boxes.
     ComputeKernelDetailsPane& Pane(ComputePane pane) const;
     bool           IsPaneAvailable(ComputePane pane) const;
-    // The available panel a stored pane value names, or kCount.
-    ComputePane    AvailablePane(int32_t value) const;
     ComputeLayoutTemplate CurrentTemplate() const;
     int32_t        ActiveSlotCount() const;
-    int32_t        AvailablePaneCount() const;
+    // The panel box `slot` holds, or kCount for a value no panel has.
     ComputePane    SlotPane(int32_t slot) const;
     int32_t        ActiveSlotOf(ComputePane pane) const;
     void           AssignSlot(int32_t slot, ComputePane pane);
     void           SwapSlots(int32_t a, int32_t b);
-    // Gives every box of the template without a panel one not shown yet.
+    // Gives every box without a panel one in no box yet, panels with data first.
     void           FillEmptySlots();
     void           SetTemplate(ComputeLayoutTemplate layout);
     void           ResetLayout();
@@ -222,9 +220,6 @@ private:
     void RenderPanelPicker(int32_t slot);
     void RenderSlot(int32_t slot);
     void RenderPane(ComputePane pane, int32_t slot);
-    // A box left without a panel: the database has fewer panels than the
-    // template has boxes (a preset from another database).
-    void RenderEmptySlot(int32_t slot);
     // Makes the last item, box `slot`'s card, the drop target for box titles.
     void HandleSlotDrop(int32_t slot);
     void RenderKernelRail();

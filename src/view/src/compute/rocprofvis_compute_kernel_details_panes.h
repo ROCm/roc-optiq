@@ -64,8 +64,10 @@ public:
     virtual ~ComputeKernelDetailsPane();
 
     virtual const char* Title() const = 0;
-    // False when the database lacks the panel's data.
+    // False when the database lacks the panel's data. The panel can still be
+    // placed in a box, which then shows UnavailableMessage() instead of its body.
     virtual bool        IsAvailable() const;
+    virtual const char* UnavailableMessage() const;
     // Fills `buttons` (room for MAX_HEADER_BUTTONS) with the panel's header
     // buttons, drawn right of its title; returns how many.
     virtual int32_t     HeaderButtons(HeaderButton* buttons) const;

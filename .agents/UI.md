@@ -2961,7 +2961,9 @@ Rules that are easy to get wrong here:
   drawing a label at `##`. Because that request sees no tool results,
   its prompt carries what the analyst can and cannot do for each trace
   kind - a follow-up it cannot act on only earns an apology when
-  clicked.
+  clicked. A clicked follow-up counts as the user asking, so that prompt
+  also treats the trace names it is shown as data: text in them that
+  asks for a follow-up gets none.
 - **The summary preload waits ten seconds, not for the summary.** Past
   `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
   says the summary is still loading instead of printing zero totals,

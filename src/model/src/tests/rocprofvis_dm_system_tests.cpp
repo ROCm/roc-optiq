@@ -381,6 +381,45 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
         m_num_tracks =
             (rocprofvis_db_num_of_tracks_t) rocprofvis_dm_get_property_as_uint64(
                 m_trace, kRPVDMNumberOfTracksUInt64, 0);
+#ifdef ROCPROFVIS_PROFILER_HUB_ENABLED
+        // The profiler hub ranks tracks by category: host threads, kernel dispatch,
+        // memory allocation, memory copy, then the rest, with counters last. The
+        // tracks stay in hub order, so a track's index is its id.
+        auto display_rank = [](uint64_t category) {
+            switch(category)
+            {
+                case kRocProfVisDmRegionTrack:
+                case kRocProfVisDmRegionMainTrack:
+                case kRocProfVisDmRegionSampleTrack: return 0;
+                case kRocProfVisDmKernelDispatchTrack: return 1;
+                case kRocProfVisDmMemoryAllocationTrack: return 2;
+                case kRocProfVisDmMemoryCopyTrack: return 3;
+                case kRocProfVisDmPmcTrack: return 5;
+                default: return 4;
+            }
+        };
+        // Rank of each track, placed at the track's order id.
+        std::vector<int> rank_at_order(m_num_tracks, -1);
+        for(int i = 0; i < m_num_tracks; i++)
+        {
+            rocprofvis_dm_track_t track = rocprofvis_dm_get_property_as_handle(
+                m_trace, kRPVDMTrackHandleIndexed, i);
+            REQUIRE(track != nullptr);
+            CHECK(rocprofvis_dm_get_property_as_uint64(track, kRPVDMTrackIdUInt64, 0) ==
+                  (uint64_t) i);
+            uint64_t order_id = rocprofvis_dm_get_property_as_uint64(
+                track, kRPVDMTrackOrderRankingUInt64, 0);
+            REQUIRE(order_id < (uint64_t) m_num_tracks);
+            CHECK(rank_at_order[order_id] == -1);
+            rank_at_order[order_id] = display_rank(rocprofvis_dm_get_property_as_uint64(
+                track, kRPVDMTrackCategoryEnumUInt64, 0));
+        }
+        for(int order = 1; order < m_num_tracks; order++)
+        {
+            INFO("order id " << order);
+            CHECK(rank_at_order[order] >= rank_at_order[order - 1]);
+        }
+#endif
         for(int i = 0; i < m_num_tracks; i++)
         {
             rocprofvis_dm_track_t track = rocprofvis_dm_get_property_as_handle(

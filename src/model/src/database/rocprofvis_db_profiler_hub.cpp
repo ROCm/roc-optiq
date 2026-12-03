@@ -581,8 +581,30 @@ catalog_agent_name(const InformationCatalog& catalog, uint64_t agent_id)
            catalog_text(catalog, "Agent", agent_id, "type_index") + ")";
 }
 
+// Position of a track category in the timeline: host thread tracks first, then the
+// GPU queues by kind, then streams, and counters last. Tracks of the same rank keep
+// the order the hub listed them in.
+static int
+track_display_rank(ph_track_category_t category)
+{
+    switch(category)
+    {
+        case PH_TRACK_CATEGORY_THREAD:
+        case PH_TRACK_CATEGORY_THREAD_SAMPLE: return 0;
+        case PH_TRACK_CATEGORY_KERNEL_DISPATCH_AGENT_QUEUE: return 1;
+        case PH_TRACK_CATEGORY_MEMORY_ALLOCATE_AGENT_QUEUE: return 2;
+        case PH_TRACK_CATEGORY_MEMORY_COPY_AGENT_QUEUE: return 3;
+        case PH_TRACK_CATEGORY_HIP_EVENT_AGENT_QUEUE: return 4;
+        case PH_TRACK_CATEGORY_STREAM: return 5;
+        case PH_TRACK_CATEGORY_PMC_AGENT:
+        case PH_TRACK_CATEGORY_PMC_KERNEL:
+        case PH_TRACK_CATEGORY_PMC_MEMORY: return 6;
+    }
+    return 7;
+}
+
 rocprofvis_dm_result_t
-ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
+ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id)
 {
     rocprofvis_dm_track_params_t track_params;
     const InformationCatalog&    catalog = CachedTables(instance->GuidIndex())->Catalog();
@@ -743,7 +765,7 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
         track_params.max_value = track.nesting_depth-1;
     }
 
-    track_params.order_id = track.id;
+    track_params.order_id = order_id;
     if(DbInstances().empty()) return kRocProfVisDmResultInvalidParameter;
 
     rocprofvis_dm_result_t result = ProcessTrack(track_params);
@@ -1257,11 +1279,26 @@ ProfilerHub::ReadTraceMetadata(Future* future)
         bool tracks_added = true;
         if(track_list.tracks != nullptr)
         {
+            // The order id ranks tracks by category. The tracks are still added in hub
+            // order, because the controller and the data model expect a track's index
+            // to equal its id.
+            std::vector<uint32_t> display_order(track_list.list_size);
+            for(uint32_t i = 0; i < track_list.list_size; i++)
+                display_order[i] = i;
+            std::stable_sort(
+                display_order.begin(), display_order.end(),
+                [&](uint32_t left, uint32_t right) {
+                    return track_display_rank(track_list.tracks[left].category) <
+                           track_display_rank(track_list.tracks[right].category);
+                });
+            std::vector<uint32_t> order_ids(track_list.list_size);
+            for(uint32_t position = 0; position < track_list.list_size; position++)
+                order_ids[display_order[position]] = position;
             for(uint32_t i = 0; i < track_list.list_size; i++)
             {
                 ph_track_t& track = track_list.tracks[i];
                 if(track.source_index >= DbInstances().size() ||
-                   AddTrack(track, DbInstancePtrAt(track.source_index)) !=
+                   AddTrack(track, DbInstancePtrAt(track.source_index), order_ids[i]) !=
                        kRocProfVisDmResultSuccess)
                 {
                     tracks_added = false;

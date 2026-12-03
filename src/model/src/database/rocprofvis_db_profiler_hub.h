@@ -145,7 +145,9 @@ protected:
 
     StringTable& DbFiles() { return m_db_files; }
 
-    rocprofvis_dm_result_t AddTrack(ph_track_t& track, DbInstance* db_instance);
+    // @param order_id - position of the track on the timeline
+    rocprofvis_dm_result_t AddTrack(ph_track_t& track, DbInstance* db_instance,
+                                    uint32_t order_id);
     rocprofvis_dm_result_t ProcessTrack(rocprofvis_dm_track_params_t& track_params);
 
     //--------------------------------------Table

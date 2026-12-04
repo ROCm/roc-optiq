@@ -2218,11 +2218,15 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
     // centred in a block's body; a stack taller than the body is compressed.
     const float fan_pitch = ArrowFanPitch();
     auto fan_at = [](const MemChartBlock& b, float offset, float total) -> float {
-        // A label-only block has no header/body split (its title is centred in the
-        // whole box), so span the full box; otherwise ports sit in the body below
-        // the header.
-        float lo = b.y + (IsLabelOnly(b) ? BLOCK_TEXT_PAD : HeaderHeight() + BLOCK_BODY_TOP);
+        // Ports sit in the body below the header, so a run of equal-height
+        // blocks puts its arrows level. A label-only block has no header but
+        // uses the same body when the fan fits; a compact one spans its box.
+        float lo = b.y + HeaderHeight() + BLOCK_BODY_TOP;
         float hi = b.Bottom() - BLOCK_TEXT_PAD;
+        if(IsLabelOnly(b) && hi - lo < total)
+        {
+            lo = b.y + BLOCK_TEXT_PAD;
+        }
         if(hi <= lo) return b.MidY();
         float avail = hi - lo;
         float scale = total > avail ? avail / total : 1.0f;

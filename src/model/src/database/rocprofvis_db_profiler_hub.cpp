@@ -581,8 +581,30 @@ catalog_agent_name(const InformationCatalog& catalog, uint64_t agent_id)
            catalog_text(catalog, "Agent", agent_id, "type_index") + ")";
 }
 
+// Position of a track category in the timeline: host thread tracks first, then the
+// GPU queues by kind, then streams, and counters last. Tracks of the same rank keep
+// the order the hub listed them in.
+static int
+track_display_rank(ph_track_category_t category)
+{
+    switch(category)
+    {
+        case PH_TRACK_CATEGORY_THREAD:
+        case PH_TRACK_CATEGORY_THREAD_SAMPLE: return 0;
+        case PH_TRACK_CATEGORY_KERNEL_DISPATCH_AGENT_QUEUE: return 1;
+        case PH_TRACK_CATEGORY_MEMORY_ALLOCATE_AGENT_QUEUE: return 2;
+        case PH_TRACK_CATEGORY_MEMORY_COPY_AGENT_QUEUE: return 3;
+        case PH_TRACK_CATEGORY_HIP_EVENT_AGENT_QUEUE: return 4;
+        case PH_TRACK_CATEGORY_STREAM: return 5;
+        case PH_TRACK_CATEGORY_PMC_AGENT:
+        case PH_TRACK_CATEGORY_PMC_KERNEL:
+        case PH_TRACK_CATEGORY_PMC_MEMORY: return 6;
+    }
+    return 7;
+}
+
 rocprofvis_dm_result_t
-ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
+ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id)
 {
     rocprofvis_dm_track_params_t track_params;
     const InformationCatalog&    catalog = CachedTables(instance->GuidIndex())->Catalog();
@@ -743,7 +765,7 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
         track_params.max_value = track.nesting_depth-1;
     }
 
-    track_params.order_id = track.id;
+    track_params.order_id = order_id;
     if(DbInstances().empty()) return kRocProfVisDmResultInvalidParameter;
 
     rocprofvis_dm_result_t result = ProcessTrack(track_params);
@@ -1257,11 +1279,26 @@ ProfilerHub::ReadTraceMetadata(Future* future)
         bool tracks_added = true;
         if(track_list.tracks != nullptr)
         {
+            // The order id ranks tracks by category. The tracks are still added in hub
+            // order, because the controller and the data model expect a track's index
+            // to equal its id.
+            std::vector<uint32_t> display_order(track_list.list_size);
+            for(uint32_t i = 0; i < track_list.list_size; i++)
+                display_order[i] = i;
+            std::stable_sort(
+                display_order.begin(), display_order.end(),
+                [&](uint32_t left, uint32_t right) {
+                    return track_display_rank(track_list.tracks[left].category) <
+                           track_display_rank(track_list.tracks[right].category);
+                });
+            std::vector<uint32_t> order_ids(track_list.list_size);
+            for(uint32_t position = 0; position < track_list.list_size; position++)
+                order_ids[display_order[position]] = position;
             for(uint32_t i = 0; i < track_list.list_size; i++)
             {
                 ph_track_t& track = track_list.tracks[i];
                 if(track.source_index >= DbInstances().size() ||
-                   AddTrack(track, DbInstancePtrAt(track.source_index)) !=
+                   AddTrack(track, DbInstancePtrAt(track.source_index), order_ids[i]) !=
                        kRocProfVisDmResultSuccess)
                 {
                     tracks_added = false;
@@ -1662,16 +1699,10 @@ ProfilerHub::CatalogTextAnywhere(const char* table, uint64_t row_id, const char*
 void
 ProfilerHub::RemapFilterIds(DbInstance* instance, source_filter_ids& filter)
 {
-    // Remap incoming filter identifiers so they are valid for the selected source
-    // instance. Filters may originate from another database where numeric ids differ.
-    // When a unique semantic match cannot be found in this instance, disable that
-    // specific filter to avoid applying an incorrect id.
     if(instance == nullptr) return;
     const uint32_t       guid    = instance->GuidIndex();
     const InformationCatalog& catalog = CachedTables(guid)->Catalog();
 
-    // Agent remap: if the exact id is not present on this source, match by stable
-    // attributes ("type" and "type_index"), optionally constrained by node.
     if(filter.has_agent && filter.agent != 0 &&
        !IdentifierOnSource(instance, trace_identifier_t::agent, filter.agent))
     {
@@ -1699,8 +1730,6 @@ ProfilerHub::RemapFilterIds(DbInstance* instance, source_filter_ids& filter)
                 if(id != UINT64_MAX) add_unique_id(matches, id);
             }
         }
-        // Accept only an unambiguous remap. Zero or multiple matches means the
-        // original id cannot be safely translated for this source.
         if(matches.size() == 1)
         {
             filter.agent = matches[0];
@@ -1810,6 +1839,79 @@ ProfilerHub::TrackOnSource(uint32_t source_index)
         return props->track_indentifiers.track_id;
     }
     return 0;
+}
+
+// The hub reports an event's depth only as part of a track's event list, and the
+// detail calls do not say which tracks an event is drawn on. So the event is looked
+// up in the tracks it can be on, with a window that holds only the instant it starts.
+// The depth in a windowed list is still the depth on the whole track.
+std::vector<ProfilerHubExtData::placement_t>
+ProfilerHub::EventPlacements(const ph_event_t& event, uint64_t start_ts,
+                             uint32_t db_instance, Future* future)
+{
+    std::vector<ProfilerHubExtData::placement_t> placements;
+
+    // A region is on one host thread track. The other events are on a queue track
+    // of their own type and may also be on a stream track.
+    rocprofvis_dm_track_category_t own_category = kRocProfVisDmRegionMainTrack;
+    switch(event.type)
+    {
+        case PH_EVENT_TYPE_REGION: break;
+        case PH_EVENT_TYPE_KERNEL_DISPATCH:
+            own_category = kRocProfVisDmKernelDispatchTrack;
+            break;
+        case PH_EVENT_TYPE_MEMORY_COPY:
+            own_category = kRocProfVisDmMemoryCopyTrack;
+            break;
+        case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+            own_category = kRocProfVisDmMemoryAllocationTrack;
+            break;
+        case PH_EVENT_TYPE_HIP_EVENT: own_category = kRocProfVisDmHipEventTrack; break;
+        default: return placements;
+    }
+    const bool is_region = event.type == PH_EVENT_TYPE_REGION;
+
+    for(int index = 0; index < NumTracks(); ++index)
+    {
+        if(future->Interrupted()) break;
+        rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+        if(props == nullptr) continue;
+        auto* instance = static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+        if(instance == nullptr || instance->GuidIndex() != db_instance) continue;
+
+        const rocprofvis_dm_track_category_t category =
+            props->track_indentifiers.category;
+        const bool stream = category == kRocProfVisDmStreamTrack;
+        if(category != own_category && (is_region || !stream)) continue;
+
+        struct ph_event_list_hold_t
+        {
+            ph_ctx_t        ctx;
+            ph_event_list_t list{};
+            ~ph_event_list_hold_t()
+            {
+                if(ctx != nullptr) ph_release_track_events(ctx, &list);
+            }
+        } window{ m_ph_trace };
+        const uint32_t track_id = props->track_indentifiers.track_id;
+        if(ph_get_track_events(m_ph_trace, track_id, start_ts, start_ts + 1, &window.list,
+                               nullptr) != PH_RESULT_SUCCESS)
+        {
+            continue;
+        }
+        for(uint32_t slot = 0; slot < window.list.list_size; ++slot)
+        {
+            const ph_event_t& listed = window.list.events[slot];
+            if(listed.id != event.id || listed.type != event.type) continue;
+            placements.push_back(ProfilerHubExtData::placement_t{
+                track_id, listed.nesting_depth > 0 ? listed.nesting_depth - 1 : 0,
+                stream });
+            break;
+        }
+        // A region is drawn on one track only.
+        if(is_region && !placements.empty()) break;
+    }
+    return placements;
 }
 
 bool
@@ -2058,7 +2160,34 @@ ProfilerHub::ReadExtEventInfo(rocprofvis_dm_event_id_t event_id, Future* future)
         ProfilerHubExtData writer(
             this, container, (rocprofvis_dm_event_operation_t) event_id.bitfield.event_op,
             db_instance, TraceProperties()->db_inst_start_time[db_instance]);
-        bool stored = writer.AddTrack(event.track_id, region.event);
+        // Details carry the start time, hub time. An event without details cannot be
+        // looked up and keeps the level the view read from the timeline.
+        uint64_t start_ts = 0;
+        bool     timed    = true;
+        switch(event.type)
+        {
+            case PH_EVENT_TYPE_REGION:
+                start_ts = region.start_timestamp;
+                timed    = region.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_KERNEL_DISPATCH:
+                start_ts = kernel.start_timestamp;
+                timed    = kernel.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_MEMORY_COPY:
+                start_ts = copy.start_timestamp;
+                timed    = copy.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+                start_ts = alloc.start_timestamp;
+                timed    = alloc.is_valid != 0;
+                break;
+            default: timed = false; break;
+        }
+        bool stored =
+            writer.AddTrack(timed ? EventPlacements(event, start_ts, db_instance, future)
+                                  : std::vector<ProfilerHubExtData::placement_t>{},
+                            event.track_id, region.event);
         if(stored && event.type == PH_EVENT_TYPE_REGION && region.is_valid != 0)
         {
             stored = writer.AddRegion(region);

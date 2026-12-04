@@ -760,7 +760,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     REQUIRE(Fetch() == kRocProfVisResultSuccess);
     CHECK(Get(kRPVControllerPCSamplingSampleStatesLoaded) == 1);
     CHECK(Get(kRPVControllerPCSamplingSourceLineStatesStatus) ==
-          kRPVControllerPcSamplingSourceLineStatusNotLoaded);
+          kRPVControllerPcSamplingSourceLineStatusFailed);
     CHECK(Get(kRPVControllerPCSamplingStallDetailsLoaded) == 1);
     CHECK(Get(kRPVControllerPCSamplingNumPcSampleStallReasons) == 1);
     CHECK(Get(kRPVControllerPCSamplingNumPcSampleStallReasonLookups) == 1);
@@ -833,7 +833,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     REQUIRE(Fetch() == kRocProfVisResultSuccess);
     CHECK(Get(kRPVControllerPCSamplingStallDetailsLoaded) == 1);
     CHECK(Get(kRPVControllerPCSamplingSourceLineStatesStatus) ==
-          kRPVControllerPcSamplingSourceLineStatusNotLoaded);
+          kRPVControllerPcSamplingSourceLineStatusFailed);
     CHECK(Get(kRPVControllerPCSamplingNumSourceLineSampleStates) == 0);
     CHECK(Get(kRPVControllerPCSamplingNumUnattributedSourceSamples) == 0);
 }

@@ -1644,8 +1644,9 @@ void RegisterAppTests(ImGuiTestEngine* e)
             if (data.stalls_state != PcSamplingLayerState::kRead) continue;
             ++kernels_read;
             // A completed sampling read always says whether the database stores
-            // per-line states; kNotLoaded here would silently blank the pane.
-            if (data.source_line_states == PcSamplingSourceLineStates::kNotLoaded)
+            // per-line states; kNotLoaded or kFailed would silently blank the pane.
+            if (data.source_line_states == PcSamplingSourceLineStates::kNotLoaded ||
+                data.source_line_states == PcSamplingSourceLineStates::kFailed)
             {
                 ++states_not_loaded;
             }

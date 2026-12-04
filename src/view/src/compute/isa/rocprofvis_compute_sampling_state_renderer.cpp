@@ -198,7 +198,7 @@ constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
     "With compute_pc_sample_state.source_line_uuid: show the stored per-line states,\n"
     "summed per source_line_uuid. They count every instruction in the workload whose\n"
     "inline chain touches the line (any frame, any kernel); no instruction mapping.\n"
-    "Without that column: "
+    "Without that column, or when the stored query returns no per-line rows: "
     "map instruction_uuid through compute_instruction_source_line (highest "
     "frame_index).\n"
     "Equal indices keep the first mapping; include only the selected file's lines.\n"

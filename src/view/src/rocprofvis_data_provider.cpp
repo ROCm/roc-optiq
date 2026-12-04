@@ -6463,9 +6463,10 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                         data.pc_sample_stall_reasons.clear();
                         data.pc_sample_stall_reason_lookups.clear();
                     }
-                    // The states the database attributes to source lines. NotLoaded
-                    // after a failed read must stay distinct from NotSupported, or the
-                    // source pane would fall back to deriving different numbers.
+                    // The states the database attributes to source lines. Failed and
+                    // NotLoaded are kept distinct from NotSupported: the source pane
+                    // must not fall back to instruction-derived values on a failure
+                    // (they would differ from the stored values when retried).
                     uint64_t source_line_status =
                         kRPVControllerPcSamplingSourceLineStatusNotLoaded;
                     rocprofvis_controller_get_uint64(
@@ -6476,6 +6477,11 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                        kRPVControllerPcSamplingSourceLineStatusLoaded)
                     {
                         data.source_line_states = PcSamplingSourceLineStates::kLoaded;
+                    }
+                    else if(source_line_status ==
+                            kRPVControllerPcSamplingSourceLineStatusFailed)
+                    {
+                        data.source_line_states = PcSamplingSourceLineStates::kFailed;
                     }
                     else if(source_line_status ==
                             kRPVControllerPcSamplingSourceLineStatusNotSupported)

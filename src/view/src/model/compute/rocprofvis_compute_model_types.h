@@ -141,8 +141,11 @@ struct SourceFile
 // Whether a kernel has sample states that the database attributes to source lines.
 enum class PcSamplingSourceLineStates : uint32_t
 {
-    // Not read yet, or the read failed. Per-line values are unavailable.
+    // Not read yet. Per-line values are unavailable.
     kNotLoaded,
+    // The read ran but failed. Distinct from NotLoaded so the view can offer retry
+    // and avoid falling back to instruction-derived values (which would differ).
+    kFailed,
     // The database stores none, so per-line values are derived from instructions.
     kNotSupported,
     // PcSamplingData::source_line_sample_states holds them. The list can be empty.

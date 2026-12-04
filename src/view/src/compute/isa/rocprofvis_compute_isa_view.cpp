@@ -386,6 +386,18 @@ ComputeIsaView::OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
     {
         NotifyLoadFailure(layer);
     }
+    // Source-line queries run inside the stalls fetch and can fail while the
+    // stalls layer itself succeeds. Notify separately so the user knows to retry.
+    if(layer == PcSamplingLayer::kStalls &&
+       state.status == CodeLoadState::kLoaded &&
+       kernel_info->pc_sampling_data.source_line_states ==
+           PcSamplingSourceLineStates::kFailed)
+    {
+        constexpr double NOTIFICATION_DURATION_SECONDS = 5.0;
+        NotificationManager::GetInstance().Show(
+            "Source-line data could not be loaded. Use Retry in the source pane.",
+            NotificationLevel::Warning, NOTIFICATION_DURATION_SECONDS);
+    }
 }
 
 void
@@ -576,7 +588,23 @@ ComputeIsaView::UpdateWidgetLoadStates()
         sampling_state = SamplingLoadState::kFailed;
     }
     m_isa.widget->SetSamplingLoadState(sampling_state);
-    m_source.widget->SetSamplingLoadState(sampling_state);
+
+    // The source pane has an additional failure mode: source-line queries ran
+    // as part of the stalls fetch but failed independently. Keep the ISA widget
+    // at kReady; set the source widget to kFailed so the retry button appears.
+    SamplingLoadState source_sampling_state = sampling_state;
+    if(sampling_state == SamplingLoadState::kReady)
+    {
+        const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+            m_current_workload_id, m_current_kernel_id);
+        if(kernel_info &&
+           kernel_info->pc_sampling_data.source_line_states ==
+               PcSamplingSourceLineStates::kFailed)
+        {
+            source_sampling_state = SamplingLoadState::kFailed;
+        }
+    }
+    m_source.widget->SetSamplingLoadState(source_sampling_state);
 }
 
 void
@@ -597,6 +625,21 @@ ComputeIsaView::RetryFailedLayers()
     if((isa_retry || source_retry) && m_stalls.status == CodeLoadState::kFailed)
     {
         QueuePcSamplingFetch(PcSamplingLayer::kStalls);
+    }
+    else if(source_retry && m_stalls.status == CodeLoadState::kLoaded)
+    {
+        // Source-line queries ran inside the stalls fetch but failed. Re-queue
+        // the stalls layer: the controller will skip the already-loaded stall data
+        // and retry only the source-line sub-queries (status == kFailed satisfies
+        // the fetch condition).
+        const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+            m_current_workload_id, m_current_kernel_id);
+        if(kernel_info &&
+           kernel_info->pc_sampling_data.source_line_states ==
+               PcSamplingSourceLineStates::kFailed)
+        {
+            QueuePcSamplingFetch(PcSamplingLayer::kStalls);
+        }
     }
 }
 

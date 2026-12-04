@@ -843,8 +843,13 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     {
         lines = &prepared.source_lines;
     }
-    else if(prepared.source_line_states != PcSamplingSourceLineStates::kNotLoaded)
+    else if(prepared.source_line_states == PcSamplingSourceLineStates::kNotSupported ||
+            prepared.source_line_states == PcSamplingSourceLineStates::kLoaded)
     {
+        // Derive from instructions when the column is absent (kNotSupported) or
+        // when a successful query returned no per-line rows (kLoaded but empty).
+        // kNotLoaded and kFailed both leave lines without values so that the caller
+        // can distinguish "not yet read" and "read failed" from "no stored rows".
         derived = GroupSamplingByHighestFrame(data, source_file_uuid, prepared);
     }
 

@@ -1359,9 +1359,20 @@ TEST_CASE("Source lines are derived when no per-line states are stored",
         CHECK(rows[0].sample_counts.total_count == 150);
         CHECK(rows[1].sample_counts.total_count == 75);
     }
-    SECTION("Unread or failed states leave the lines without values")
+    SECTION("Not-yet-read states leave the lines without values")
     {
         data.source_line_states = PcSamplingSourceLineStates::kNotLoaded;
+        CHECK(IsaDataBuilder::UpdateSourceSampling(
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 0);
+        CHECK(rows[0].sample_counts.total_count == 0);
+        CHECK(rows[0].sampling.availability == Availability::kMissing);
+        CHECK(rows[0].stall_reasons.empty());
+    }
+    SECTION("Failed read states leave the lines without values (no instruction fallback)")
+    {
+        // kFailed is distinct from kNotSupported: it must not fall back to
+        // instruction-derived values, which would differ from the stored ones on retry.
+        data.source_line_states = PcSamplingSourceLineStates::kFailed;
         CHECK(IsaDataBuilder::UpdateSourceSampling(
                   rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 0);
         CHECK(rows[0].sample_counts.total_count == 0);
@@ -1439,6 +1450,8 @@ TEST_CASE("Samples without a line number are reported per source file", "[isa]")
     data.source_line_states = PcSamplingSourceLineStates::kNotSupported;
     CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
     data.source_line_states = PcSamplingSourceLineStates::kNotLoaded;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
+    data.source_line_states = PcSamplingSourceLineStates::kFailed;
     CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
 
     data.source_line_states = PcSamplingSourceLineStates::kLoaded;

@@ -563,9 +563,12 @@ ComputeTrace::FetchPcSamplingStallData(rocprofvis_dm_database_t db, Future* futu
     }
 
     // Source-line queries are optional and leave the instruction result intact.
+    // Re-run when NotLoaded (never attempted) or Failed (previous attempt failed).
     if(output.m_pc_sample_states_loaded &&
-       output.m_source_line_states_status ==
-           kRPVControllerPcSamplingSourceLineStatusNotLoaded)
+       (output.m_source_line_states_status ==
+            kRPVControllerPcSamplingSourceLineStatusNotLoaded ||
+        output.m_source_line_states_status ==
+            kRPVControllerPcSamplingSourceLineStatusFailed))
     {
         rocprofvis_dm_result_t source_result =
             FetchSourceLineSampleStates(db, future, kernel_id, output);
@@ -587,6 +590,13 @@ ComputeTrace::FetchPcSamplingStallData(rocprofvis_dm_database_t db, Future* futu
             {
                 output.m_source_line_states_status =
                     kRPVControllerPcSamplingSourceLineStatusNotSupported;
+            }
+            else if(!(future && future->IsCancelled()))
+            {
+                // A real query error: mark as failed so the caller can distinguish
+                // "never attempted" from "attempted and failed" and offer retry.
+                output.m_source_line_states_status =
+                    kRPVControllerPcSamplingSourceLineStatusFailed;
             }
         }
     }

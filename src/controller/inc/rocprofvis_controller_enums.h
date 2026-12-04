@@ -1101,8 +1101,11 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
  */
 typedef enum rocprofvis_controller_pc_sampling_source_line_status_t : uint32_t
 {
-    // Not fetched yet, or the fetch failed.
+    // Not fetched yet.
     kRPVControllerPcSamplingSourceLineStatusNotLoaded,
+    // The fetch ran but failed; the data is unavailable. Distinct from NotLoaded
+    // so the view can offer retry and avoid falling back to instruction-derived values.
+    kRPVControllerPcSamplingSourceLineStatusFailed,
     // The database stores no source-line sample states, so a caller has to derive
     // per-line values from the instruction states.
     kRPVControllerPcSamplingSourceLineStatusNotSupported,

@@ -1603,6 +1603,12 @@ Two optional annotations:
   box (`BuildArrowGroupBoxes`, after `ResolveLabelOverlaps`). The port fan
   keeps a group's arrows together and leaves room for each box's title.
 
+Arrow labels and group titles use the systems table's `ElideWithEllipsis`
+helper. Layout measures the shortened captions so long names do not widen
+the chart indefinitely. Arrow labels reserve room for the metric value;
+hovering a shortened caption shows the full text, alongside existing
+metric details for arrows. Grouping still uses the original names.
+
 To change the chart: edit the per-arch JSON under `resources/memory_chart/`
 (or the DB blob). C++ only needs to change for new routing behavior, not
 new blocks.

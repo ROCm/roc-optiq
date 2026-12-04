@@ -141,11 +141,15 @@ private:
                           float block_y, float block_w);
     // Draws a floating label. When (dir_x, dir_y) is non-zero, a small flow
     // marker is drawn to the left of the text (double-headed when `bidir`).
+    // A masked label sits on the chart background, hiding any line behind it.
     void DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, const char* text,
                            uint32_t accent_color, float dir_x = 0.0f, float dir_y = 0.0f,
-                           bool bidir = false);
+                           bool bidir = false, bool masked = true);
     void DrawGroupBox(ImDrawList* draw_list, ImVec2 top_left, float w, float h,
                       const char* title);
+    // An arrow group's faint outline and title, with no fill.
+    void DrawArrowGroupBox(ImDrawList* draw_list, ImVec2 top_left, float w, float h,
+                           const char* title);
     void DrawScopeBar(ImDrawList* draw_list, ImVec2 origin, const ScopeBar& bar);
     void DrawLegend(ImDrawList* draw_list, ImVec2 origin, float y);
 

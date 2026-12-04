@@ -111,6 +111,9 @@ static constexpr float GROUP_HEADER      = 26.0f;  // Title band of a group box.
 static constexpr float GROUP_PAD         = 9.0f;   // Inset of blocks inside a group box.
 static constexpr float GROUP_INNER_GAP   = 12.0f;  // Gap between blocks inside a group.
 static constexpr float ARROW_GROUP_PAD   = 6.0f;   // Inset of an arrow group's box around its labels and lines.
+static constexpr float ARROW_GROUP_BOTTOM_PAD = 12.0f;  // Space in the box below the group's last line.
+static constexpr float ARROW_GROUP_OUTLINE_ALPHA = 0.35f;  // Alpha of the box's faint outline.
+static constexpr float ARROW_GROUP_OUTLINE_THICKNESS = 1.0f;  // Thickness of the box's outline.
 static constexpr float ARROW_GROUP_GAP   = 6.0f;   // Clearance between neighbouring arrow group boxes.
 static constexpr float SCOPE_BAND_PAD    = 8.0f;   // Space above and below a scope bar's label.
 
@@ -124,10 +127,6 @@ static constexpr float LEGEND_HEIGHT    = 28.0f;
 // Block frame drawing (DrawBlockRect).
 static constexpr float BLOCK_SHADOW_OFFSET_X    = 3.0f;   // Drop-shadow horizontal offset.
 static constexpr float BLOCK_SHADOW_OFFSET_Y    = 4.0f;   // Drop-shadow vertical offset.
-static constexpr float BLOCK_HIGHLIGHT_INSET    = 1.0f;   // Inset of the top highlight band from the block edge.
-static constexpr float BLOCK_HIGHLIGHT_BOTTOM   = 3.0f;   // Bottom offset of the top highlight band.
-static constexpr float BLOCK_HIGHLIGHT_ROUNDING = 2.0f;   // Corner rounding of the highlight band.
-static constexpr float BLOCK_HIGHLIGHT_ALPHA    = 0.55f;  // Alpha applied to the hot-border highlight.
 static constexpr float BLOCK_BORDER_THICKNESS   = 1.0f;   // Outline thickness of the block frame.
 
 // Block header drawing (DrawBlockHeader / HeaderHeight).
@@ -169,8 +168,6 @@ static constexpr float PORT_EDGE_PAD       = 14.0f;  // Keep bottom ports this f
 static constexpr float LABEL_PAD_X            = 6.0f;   // Horizontal padding inside a floating label.
 static constexpr float LABEL_PAD_Y            = 4.0f;   // Vertical padding inside a floating label.
 static constexpr float LABEL_ROUNDING         = 4.0f;   // Corner rounding of a floating label.
-static constexpr float LABEL_BORDER_ALPHA     = 0.7f;   // Alpha of a floating label's border.
-static constexpr float LABEL_BORDER_THICKNESS = 1.0f;   // Border thickness of a floating label.
 static constexpr float LABEL_OVERLAP_NUDGE    = 7.0f;   // Vertical breathing room between stacked labels.
 static constexpr float LABEL_MARKER_SIZE      = 8.0f;   // Size of the flow-direction marker drawn in a label.
 static constexpr float LABEL_MARKER_GAP       = 5.0f;   // Gap between the direction marker and the label text.
@@ -356,9 +353,6 @@ ComputeMemoryChartView::DrawBlockRect(ImDrawList* draw_list, ImVec2 top_left, Im
                              {bottom_right.x + BLOCK_SHADOW_OFFSET_X, bottom_right.y + BLOCK_SHADOW_OFFSET_Y},
                              m_colors.shadow, BLOCK_ROUNDING);
     draw_list->AddRectFilled(top_left, bottom_right, m_colors.panel, BLOCK_ROUNDING);
-    draw_list->AddRectFilled({top_left.x + BLOCK_HIGHLIGHT_INSET, top_left.y + BLOCK_HIGHLIGHT_INSET},
-                             {bottom_right.x - BLOCK_HIGHLIGHT_INSET, top_left.y + BLOCK_HIGHLIGHT_BOTTOM},
-                             ApplyAlpha(m_colors.border_hot, BLOCK_HIGHLIGHT_ALPHA), BLOCK_HIGHLIGHT_ROUNDING);
     draw_list->AddRect(top_left, bottom_right, m_colors.border, BLOCK_ROUNDING, 0, BLOCK_BORDER_THICKNESS);
 }
 
@@ -447,7 +441,7 @@ DrawArrowHead(ImDrawList* draw_list, ImVec2 tip, ImVec2 dir, ImU32 color)
 void
 ComputeMemoryChartView::DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, const char* text,
                                           uint32_t accent_color, float dir_x, float dir_y,
-                                          bool bidir)
+                                          bool bidir, bool masked)
 {
     ImVec2 text_size = ImGui::CalcTextSize(text);
     ImVec2 pad(LABEL_PAD_X, LABEL_PAD_Y);
@@ -456,11 +450,12 @@ ComputeMemoryChartView::DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, con
     float  marker_w   = has_marker ? (LABEL_MARKER_SIZE + LABEL_MARKER_GAP) : 0.0f;
     ImVec2 text_pos(pos.x + marker_w, pos.y);
 
-    ImVec2 min(pos.x - pad.x, pos.y - pad.y);
-    ImVec2 max(text_pos.x + text_size.x + pad.x, pos.y + text_size.y + pad.y);
-    draw_list->AddRectFilled(min, max, m_colors.bg, LABEL_ROUNDING);
-    draw_list->AddRect(min, max, ApplyAlpha(accent_color, LABEL_BORDER_ALPHA), LABEL_ROUNDING, 0,
-                       LABEL_BORDER_THICKNESS);
+    if(masked)
+    {
+        ImVec2 min(pos.x - pad.x, pos.y - pad.y);
+        ImVec2 max(text_pos.x + text_size.x + pad.x, pos.y + text_size.y + pad.y);
+        draw_list->AddRectFilled(min, max, m_colors.bg, LABEL_ROUNDING);
+    }
 
     if(has_marker)
     {
@@ -498,6 +493,20 @@ ComputeMemoryChartView::DrawGroupBox(ImDrawList* draw_list, ImVec2 top_left, flo
                              BLOCK_ROUNDING);
     draw_list->AddRect(top_left, bottom_right, ApplyAlpha(m_colors.border, GROUP_BORDER_ALPHA),
                        BLOCK_ROUNDING, 0, GROUP_BORDER_THICKNESS);
+    if(title && title[0] != '\0')
+    {
+        draw_list->AddText({top_left.x + BLOCK_TEXT_PAD, top_left.y + GROUP_TITLE_TOP},
+                           m_colors.text_dim, title);
+    }
+}
+
+void
+ComputeMemoryChartView::DrawArrowGroupBox(ImDrawList* draw_list, ImVec2 top_left, float w,
+                                          float h, const char* title)
+{
+    draw_list->AddRect(top_left, {top_left.x + w, top_left.y + h},
+                       ApplyAlpha(m_colors.border, ARROW_GROUP_OUTLINE_ALPHA), BLOCK_ROUNDING, 0,
+                       ARROW_GROUP_OUTLINE_THICKNESS);
     if(title && title[0] != '\0')
     {
         draw_list->AddText({top_left.x + BLOCK_TEXT_PAD, top_left.y + GROUP_TITLE_TOP},
@@ -1306,7 +1315,7 @@ ArrowGroupHeaderHeight()
 static float
 ArrowGroupTail()
 {
-    return ARROW_GROUP_PAD + ARROW_GROUP_GAP;
+    return ARROW_GROUP_BOTTOM_PAD + ARROW_GROUP_GAP;
 }
 
 // Offsets of fanned ports from the top of their stack, `pitch` apart. Each run
@@ -2040,8 +2049,8 @@ ComputeMemoryChartView::Render()
     // container boxes, then blocks on top.
     for(const MemChartGroupBox& box : m_arrow_group_boxes)
     {
-        DrawGroupBox(draw_list, {window_position.x + box.x, window_position.y + box.y},
-                     box.w, box.h, box.title.c_str());
+        DrawArrowGroupBox(draw_list, {window_position.x + box.x, window_position.y + box.y},
+                          box.w, box.h, box.title.c_str());
     }
     DrawArrowRoutes(draw_list, window_position, m_routes);
     for(const ScopeBar& bar : m_scope_bars)
@@ -2773,8 +2782,9 @@ ComputeMemoryChartView::BuildArrowGroupBoxes(const std::vector<ArrowRoute>& rout
     {
         float center_x  = 0.0f;
         float content_w = 0.0f;
-        float top       = 0.0f;
-        float bottom    = 0.0f;
+        float   top       = 0.0f;
+        float   bottom    = 0.0f;
+        int32_t column    = 0;  // Left column of the gap the group is in.
     };
     std::map<std::pair<int32_t, std::string>, size_t> index_of;
     std::vector<Extent>                                extents;
@@ -2794,7 +2804,7 @@ ComputeMemoryChartView::BuildArrowGroupBoxes(const std::vector<ArrowRoute>& rout
             index_of.emplace(std::make_pair(route.group_column, route.group), extents.size());
         if(inserted.second)
         {
-            extents.push_back({center_x, content_w, top, bottom});
+            extents.push_back({center_x, content_w, top, bottom, route.group_column});
             MemChartGroupBox box;
             box.title = route.group;
             m_arrow_group_boxes.push_back(box);
@@ -2806,15 +2816,25 @@ ComputeMemoryChartView::BuildArrowGroupBoxes(const std::vector<ArrowRoute>& rout
         extent.bottom    = std::max(extent.bottom, bottom);
     }
 
+    // Every box in one gap takes the widest one's width, so they line up.
+    std::map<int32_t, float> gap_width;
     for(size_t i = 0; i < extents.size(); ++i)
     {
-        const Extent&     extent  = extents[i];
-        MemChartGroupBox& box     = m_arrow_group_boxes[i];
-        float             title_w = ImGui::CalcTextSize(box.title.c_str()).x + BLOCK_TEXT_PAD * 2.0f;
-        box.w = std::max(extent.content_w + ARROW_GROUP_PAD * 2.0f, title_w);
+        const Extent& extent  = extents[i];
+        float         title_w =
+            ImGui::CalcTextSize(m_arrow_group_boxes[i].title.c_str()).x + BLOCK_TEXT_PAD * 2.0f;
+        float w                   = std::max(extent.content_w + ARROW_GROUP_PAD * 2.0f, title_w);
+        gap_width[extent.column] = std::max(gap_width[extent.column], w);
+    }
+
+    for(size_t i = 0; i < extents.size(); ++i)
+    {
+        const Extent&     extent = extents[i];
+        MemChartGroupBox& box    = m_arrow_group_boxes[i];
+        box.w = gap_width[extent.column];
         box.x = extent.center_x - box.w * 0.5f;
         box.y = extent.top - ArrowGroupHeaderHeight();
-        box.h = extent.bottom + ARROW_GROUP_PAD - box.y;
+        box.h = extent.bottom + ARROW_GROUP_BOTTOM_PAD - box.y;
     }
 }
 
@@ -2886,9 +2906,11 @@ ComputeMemoryChartView::DrawArrowRoutes(ImDrawList* draw_list, ImVec2 origin,
     for(const ArrowRoute& route : routes)
     {
         if(route.points.size() < 2 || route.label.empty()) continue;
+        // Labels in a group sit bare inside its outline; no line crosses them there.
         ImVec2 label_pos(origin.x + route.label_x, origin.y + route.label_y);
         DrawFloatingLabel(draw_list, label_pos, route.label.c_str(), route.color,
-                          route.label_dir_x, route.label_dir_y, route.label_bidir);
+                          route.label_dir_x, route.label_dir_y, route.label_bidir,
+                          route.group.empty());
         ImVec2 label_size(route.label_w, route.label_h);
         ShowMetricTooltip(label_pos, {label_pos.x + label_size.x, label_pos.y + label_size.y},
                           route.metric, true, true);

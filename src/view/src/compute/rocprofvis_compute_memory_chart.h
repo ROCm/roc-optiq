@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -53,6 +54,31 @@ public:
     uint64_t GetClientId() const { return m_client_id; }
 
 private:
+    struct ChartCaption
+    {
+        std::string text;
+        std::string full_text;  // Tooltip text, only when the display text differs.
+        float       width = 0.0f;
+    };
+
+    struct ArrowGroupBox
+    {
+        ChartCaption title;
+        float        x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    };
+
+    // Measured once per geometry rebuild. Group keys borrow the original layout
+    // names so groups remain distinct even if their visible captions match.
+    struct ChartCaptions
+    {
+        std::vector<ChartCaption>                arrows;
+        std::map<std::string_view, ChartCaption> groups;
+    };
+
+    static ChartCaption MakeCaption(const std::string& name,
+                                    const std::string& suffix = {});
+    ChartCaptions       BuildCaptions() const;
+
     // A fully computed arrow, ready to draw. Produced by BuildArrowRoutes so
     // labels can be de-overlapped before anything is drawn. Coordinates are in
     // local canvas space.
@@ -62,7 +88,7 @@ private:
         bool              head_at_first = false;
         bool              head_at_last  = false;
         uint32_t          color         = 0;
-        std::string       label;
+        ChartCaption                         label;
         float             label_x       = 0.0f;
         float             label_y       = 0.0f;
         float             label_w       = 0.0f;
@@ -73,6 +99,20 @@ private:
         float             label_dir_y   = 0.0f;
         bool              label_bidir   = false;
         MemChartMetricRef metric;
+        // Arrow group, set on adjacent-column routes only. Routes with the same
+        // group and left column share one box.
+        std::string       group;
+        int32_t           group_column  = 0;
+    };
+
+    // A scope bracket, in local canvas space: a line from x0 to x1 at height y
+    // with end ticks and the label centred on it.
+    struct ScopeBar
+    {
+        std::string label;
+        float       x0 = 0.0f;
+        float       x1 = 0.0f;
+        float       y  = 0.0f;
     };
 
     // How BuildArrowRoutes draws an arrow. ComputeLayout and RebuildColumnGaps
@@ -127,11 +167,14 @@ private:
                           float block_y, float block_w);
     // Draws a floating label. When (dir_x, dir_y) is non-zero, a small flow
     // marker is drawn to the left of the text (double-headed when `bidir`).
-    void DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, const char* text,
-                           uint32_t accent_color, float dir_x = 0.0f, float dir_y = 0.0f,
-                           bool bidir = false);
+    // A masked label sits on the chart background, hiding any line behind it.
+    void DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, const ArrowRoute& route);
     void DrawGroupBox(ImDrawList* draw_list, ImVec2 top_left, float w, float h,
                       const char* title);
+    // An arrow group's faint outline and title, with no fill.
+    void DrawArrowGroupBox(ImDrawList* draw_list, ImVec2 origin,
+                           const ArrowGroupBox& box);
+    void DrawScopeBar(ImDrawList* draw_list, ImVec2 origin, const ScopeBar& bar);
     void DrawLegend(ImDrawList* draw_list, ImVec2 origin, float y);
 
     // Precompute which inter-column gaps an arrow crosses, and whether any of
@@ -147,7 +190,7 @@ private:
     // blocks. Judged from row and stack order, so it holds before positions exist.
     bool StackedBetween(const MemChartBlock& a, const MemChartBlock& b) const;
 
-    void ComputeLayout(float available_width);
+    void ComputeLayout(float available_width, const ChartCaptions& captions);
     void MeasureBlock(MemChartBlock& block) const;
     // Recursively assign geometry: `conn_left`/`conn_right` are the top-level
     // ancestor's box edges (passed unchanged into children) so arrows terminate
@@ -165,8 +208,15 @@ private:
                           std::map<int32_t, std::vector<SkipSpan>>& spans_by_row) const;
     // First-fit lane packing (shortest spans innermost); returns the lane count.
     static int PackSkipLanes(std::vector<SkipSpan>& spans);
-    void BuildArrowRoutes(std::vector<ArrowRoute>& routes) const;
+    void       BuildArrowRoutes(std::vector<ArrowRoute>&   routes,
+                                std::vector<ChartCaption>& captions) const;
     void ResolveLabelOverlaps(std::vector<ArrowRoute>& routes) const;
+    // One box per (left column, group) around its routes' labels and lines.
+    // Runs after ResolveLabelOverlaps so the boxes match the final labels.
+    void BuildArrowGroupBoxes(const std::vector<ArrowRoute>& routes,
+                              const ChartCaptions&           captions);
+    // Height of the scope band reserved above `row` (0 for other rows).
+    float ScopeBandAbove(int32_t row) const;
     void DrawArrowRoutes(ImDrawList* draw_list, ImVec2 origin,
                          const std::vector<ArrowRoute>& routes);
 
@@ -184,7 +234,7 @@ private:
 
     void ShowMetricTooltip(ImVec2 hover_min, ImVec2 hover_max,
                            const MemChartMetricRef& ref, bool show_description,
-                           bool show_raw_value);
+                           bool show_raw_value, const std::string& full_label = {});
     void DrawTextWithTooltip(ImDrawList* draw_list, ImVec2 pos, uint32_t color,
                              const char* text, const MemChartMetricRef& ref,
                              bool show_description, bool show_raw_value);
@@ -220,6 +270,13 @@ private:
 
     // Group boxes (title + rect) computed during layout, drawn behind blocks.
     std::vector<MemChartGroupBox> m_group_boxes;
+    // Arrow group boxes, drawn behind the arrows they surround.
+    std::vector<ArrowGroupBox> m_arrow_group_boxes;
+
+    // Scope brackets and the band reserved for them above m_scope_row.
+    std::vector<ScopeBar> m_scope_bars;
+    int32_t               m_scope_row    = 0;
+    float                 m_scope_band_h = 0.0f;
 
     // Resolved after each fetch; keyed by the metric's full dotted id
     // ("category.table.entry", e.g. "3.1.0").

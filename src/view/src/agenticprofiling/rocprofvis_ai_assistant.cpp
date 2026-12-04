@@ -21,6 +21,7 @@
 #include "widgets/rocprofvis_markdown.h"
 
 #include "rocprofvis_ai_actions.h"
+#include "rocprofvis_ai_next_steps.h"
 #include "rocprofvis_ai_prompts.h"
 #include "rocprofvis_ai_tool_schema.h"
 #include "rocprofvis_ai_tools_internal.h"
@@ -105,6 +106,10 @@ constexpr uint32_t ASSISTANT_WARMUP_TIMEOUT_SECONDS = 10;
 // How often a read asks again after the UI dropped what it waited for, so one
 // that keeps being dropped answers well before the deadline.
 constexpr uint32_t ASSISTANT_MAX_DROPPED_RERUNS = 4;
+// How many of the user's earlier questions the follow-up request sees, so it
+// does not offer ground they have already covered. The most recent ones, since
+// a long chat has moved on from where it started.
+constexpr size_t ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS = 8;
 
 }  // namespace
 
@@ -129,6 +134,7 @@ AssistantPanel::DestroyInstance()
 
 AssistantPanel::AssistantPanel()
 : m_visible(false)
+, m_transcript_at_bottom(true)
 , m_dock_width(ASSISTANT_DEFAULT_WIDTH)
 , m_phase(Phase::kIdle)
 , m_composer_height(0.0f)
@@ -136,8 +142,6 @@ AssistantPanel::AssistantPanel()
 , m_tool_round(0)
 , m_force_final(false)
 , m_stop_tool_queue(false)
-, m_batch_offered_steps(false)
-, m_batch_settled(false)
 , m_fetch_retries(0)
 , m_turn_is_compute(false)
 , m_tab_closed_token(EventManager::InvalidSubscriptionToken)
@@ -176,6 +180,9 @@ AssistantPanel::AssistantPanel()
 // Aborts anything in flight, so quitting mid-answer does not wait on the network.
 AssistantPanel::~AssistantPanel()
 {
+    // The follow-up request goes with the abandoned ones, which
+    // CancelPendingRequest waits out.
+    AbandonNextStepsRequest();
     CancelPendingRequest();
     AssistantWipeSecret(m_turn_api_token);
     EventManager::GetInstance()->Unsubscribe(static_cast<int>(RocEvents::kTabClosed),
@@ -268,6 +275,10 @@ AssistantPanel::HandleTabClosed(const std::string& project_id)
     if(Busy() && project_id == m_turn_project_id)
     {
         ResetTurn();
+    }
+    if(project_id == m_steps_project_id)
+    {
+        AbandonNextStepsRequest();
     }
     m_conversations.erase(project_id);
     // A chart another conversation drew of this trace, through a link, kept a
@@ -412,13 +423,14 @@ AssistantPanel::BuildUserPrompt(const std::string& question, bool include_briefi
         out << "Explain this view. Call compute_overview, then kernel_roofline with "
                "the kernel_id of the kernel that owns the most time, so the "
                "explanation uses real kernel names and numbers. Stay on the tools "
-               "that need no query, and offer the deeper dives as next steps.\n";
+               "that need no query, and leave the deeper dives for the user to "
+               "choose.\n";
     }
     else
     {
         out << "Explain this view. Call trace_overview and get_summary so the "
                "explanation uses real kernel names and numbers, keep it to the "
-               "overview pass, and offer the deeper dives as next steps.\n";
+               "overview pass, and leave the deeper dives for the user to choose.\n";
     }
     return out.str();
 }
@@ -550,21 +562,36 @@ AssistantPanel::ResetTurn()
 // wait for the worker, so tab close and Clear hand it to Update() to reap.
 // Cancel() itself waits out a connect in progress, so it gets a thread too.
 void
-AssistantPanel::AbandonPendingRequest()
+AssistantPanel::AbandonRequest(std::shared_ptr<AssistantChatCall>& call,
+                               std::future<AssistantChatResult>&   pending)
 {
-    if(m_pending.valid())
+    if(pending.valid())
     {
         AbandonedRequest abandoned;
-        abandoned.call   = std::move(m_call);
-        abandoned.result = std::move(m_pending);
+        abandoned.call   = std::move(call);
+        abandoned.result = std::move(pending);
         if(abandoned.call != nullptr)
         {
-            abandoned.cancel = std::async(std::launch::async,
-                                          [call = abandoned.call]() { call->Cancel(); });
+            abandoned.cancel =
+                std::async(std::launch::async,
+                           [cancelled = abandoned.call]() { cancelled->Cancel(); });
         }
         m_abandoned.push_back(std::move(abandoned));
     }
-    m_call.reset();
+    call.reset();
+}
+
+void
+AssistantPanel::AbandonPendingRequest()
+{
+    AbandonRequest(m_call, m_pending);
+}
+
+void
+AssistantPanel::AbandonNextStepsRequest()
+{
+    AbandonRequest(m_steps_call, m_steps_pending);
+    m_steps_project_id.clear();
 }
 
 void
@@ -624,6 +651,137 @@ AssistantPanel::CancelPendingRequest()
     }
     m_abandoned.clear();
     m_call.reset();
+}
+
+void
+AssistantPanel::StartNextStepsRequest(const std::string& answer)
+{
+    if(m_turn_endpoint_url.empty())
+    {
+        return;
+    }
+    AssistantChatRequest request;
+    request.endpoint_url = m_turn_endpoint_url;
+    request.model        = m_turn_model;
+    request.api_token    = m_turn_api_token;
+    request.enable_tools = false;
+
+    // The last of these is the question just answered.
+    std::vector<std::string> questions;
+    for(const ChatLine& line : TurnConversation().lines)
+    {
+        if(line.speaker == Speaker::kUser)
+        {
+            questions.push_back(line.text);
+        }
+    }
+
+    std::ostringstream content;
+    // The turn's own trace, whichever tab is in front by now.
+    const AssistantToolContext context = MakeToolContext();
+    if(context.data_provider != nullptr)
+    {
+        content << "Briefing for the current Optiq view:\n"
+                << BuildAssistantBriefing(context) << "\n";
+    }
+    const size_t earlier = questions.empty() ? 0 : questions.size() - 1;
+    const size_t first   = earlier > ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS
+                               ? earlier - ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS
+                               : 0;
+    if(first < earlier)
+    {
+        content << "Earlier questions in this chat, oldest first:\n";
+        for(size_t i = first; i < earlier; ++i)
+        {
+            content << "- " << questions[i] << "\n";
+        }
+        content << "\n";
+    }
+    content << "Question:\n"
+            << (questions.empty() ? std::string() : questions.back()) << "\n\n"
+            << "Answer:\n"
+            << answer;
+
+    AssistantMessage system_message;
+    system_message.role    = "system";
+    system_message.content = AssistantNextStepsPrompt(m_turn_is_compute);
+    request.messages.push_back(system_message);
+
+    AssistantMessage user_message;
+    user_message.role    = "user";
+    user_message.content = content.str();
+    // The briefing quotes the trace, which can have recorded the key.
+    AssistantRedactKey(m_turn_api_token, user_message.content);
+    request.messages.push_back(user_message);
+
+    // One follow-up request at a time. An answer on another trace takes the
+    // slot, which costs the earlier answer only its buttons.
+    AbandonNextStepsRequest();
+    m_steps_project_id = m_turn_project_id;
+
+    spdlog::info("Assistant follow-up request");
+    m_steps_started = std::chrono::steady_clock::now();
+    // The worker owns the request's copy of the key and wipes it after the reply.
+    m_steps_call    = std::make_shared<AssistantChatCall>();
+    m_steps_pending =
+        std::async(std::launch::async,
+                   [call = m_steps_call, request = std::move(request)]() mutable {
+                       AssistantChatResult result = call->Send(request);
+                       AssistantWipeSecret(request.api_token);
+                       return result;
+                   });
+}
+
+void
+AssistantPanel::PollNextStepsRequest()
+{
+    if(!m_steps_pending.valid())
+    {
+        return;
+    }
+    RenderScheduler::GetInstance().RequestRender();
+    if(m_steps_pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    {
+        return;
+    }
+    const AssistantChatResult result     = m_steps_pending.get();
+    const std::string         project_id = m_steps_project_id;
+    m_steps_call.reset();
+    m_steps_project_id.clear();
+
+    // Looked up rather than created: a conversation that went with its trace
+    // must not come back holding only these buttons.
+    const std::unordered_map<std::string, std::unique_ptr<Conversation>>::iterator
+        owner = m_conversations.find(project_id);
+    if(owner == m_conversations.end())
+    {
+        return;
+    }
+    Conversation& conversation = *owner->second;
+    // Billed like any other request, failed or not, so it counts toward the
+    // conversation's totals. The last reply stays the answer the user read.
+    if(result.has_usage)
+    {
+        conversation.usage_reported             = true;
+        conversation.session_prompt_tokens     += result.prompt_tokens;
+        conversation.session_completion_tokens += result.completion_tokens;
+        ++conversation.session_rounds;
+    }
+
+    // The buttons are a convenience, so a failed request costs only them - never
+    // a line in the transcript or a notification.
+    if(!result.ok)
+    {
+        spdlog::warn("Assistant follow-up request failed: {}", result.error);
+        return;
+    }
+    spdlog::debug("Assistant follow-ups:\n{}", result.reply);
+    conversation.next_steps = ParseAssistantNextSteps(result.reply, MAX_NEXT_STEPS);
+    if(!conversation.next_steps.empty() && m_transcript_at_bottom &&
+       project_id == m_view_project_id)
+    {
+        conversation.scroll_to_bottom = true;
+    }
 }
 
 void
@@ -784,6 +942,12 @@ AssistantPanel::SendCurrentInput(bool explain_view)
     // there go into an export or onto the clipboard.
     AssistantRedactKey(m_turn_api_token, question);
 
+    // Follow-ups still being written for this conversation's last answer are
+    // out of date now. Another trace's are left to land.
+    if(m_steps_project_id == m_turn_project_id)
+    {
+        AbandonNextStepsRequest();
+    }
     conversation.next_steps.clear();
 
     const std::string display =
@@ -1121,6 +1285,9 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
     // calls into an error, and no tool call survives to this point.
     const std::string& reply = result.reply;
 
+    // Sent before ResetTurn wipes the endpoint, model, and key the turn pinned,
+    // so the follow-ups come from the endpoint that wrote the answer.
+    StartNextStepsRequest(reply);
     ResetTurn();
     AppendLine(Speaker::kAssistant, reply);
     // Say so, or a write-up that stops short reads as the whole thing.
@@ -1156,12 +1323,10 @@ AssistantPanel::BeginToolQueue(const std::vector<AssistantToolCall>& calls,
     assistant_message.tool_calls = calls;
     TurnConversation().messages.push_back(assistant_message);
 
-    m_pending_calls       = calls;
-    m_next_call_index     = 0;
-    m_fetch_retries       = 0;
-    m_stop_tool_queue     = false;
-    m_batch_offered_steps = false;
-    m_batch_settled       = true;
+    m_pending_calls   = calls;
+    m_next_call_index = 0;
+    m_fetch_retries   = 0;
+    m_stop_tool_queue = false;
     RunNextTool();
 }
 
@@ -1215,17 +1380,6 @@ AssistantPanel::RunNextTool()
         AppendChart(started.fetch.project_id.empty() ? m_turn_project_id
                                                      : started.fetch.project_id,
                     started.chart_track_id);
-    }
-    if(started.set_next_steps)
-    {
-        TurnConversation().next_steps = started.next_steps;
-        m_batch_offered_steps         = true;
-    }
-    else if(!started.settled)
-    {
-        // Rows to read, a refusal, or an action that missed: the model may
-        // want another call once it has seen this reply.
-        m_batch_settled = false;
     }
     if(started.stop_tool_queue)
     {
@@ -1295,8 +1449,6 @@ AssistantPanel::FinishCurrentTool(const std::string& content)
             AppendToolReply(m_pending_calls[m_next_call_index],
                             ASSISTANT_SKIPPED_TOOL_REPLY);
             ++m_next_call_index;
-            // A call that never ran was not carried out as asked.
-            m_batch_settled = false;
         }
         m_stop_tool_queue = false;
     }
@@ -1334,15 +1486,6 @@ AssistantPanel::ContinueAfterTools()
     m_next_call_index = 0;
     m_fetch_retries   = 0;
     m_fetch_wait      = FetchWait();
-    // An offer of next steps beside actions carried out as asked leaves nothing
-    // to react to, so skip the draft round HandleHttpResult would discard.
-    const bool last_batch = m_batch_offered_steps && m_batch_settled;
-    m_batch_offered_steps = false;
-    if(last_batch)
-    {
-        BeginFinalAnswer();
-        return;
-    }
     StartHttpRequest();
 }
 
@@ -1614,11 +1757,13 @@ AssistantPanel::PollToolFetch()
 
 // Advances the turn once a frame: the HTTP reply first, then any fetch a tool
 // is waiting on. Tools run only from here, never Render(), so they cannot
-// reorder panels halfway through the frame that draws them.
+// reorder panels halfway through the frame that draws them. The follow-ups for
+// the last answer are polled alongside, since they never block a turn.
 void
 AssistantPanel::Update()
 {
     ReapAbandonedRequests();
+    PollNextStepsRequest();
     // The app draws only on demand, so keep frames coming until the list lands.
     if(m_model_catalog.Poll())
     {

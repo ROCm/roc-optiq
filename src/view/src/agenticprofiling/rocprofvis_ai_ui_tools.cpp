@@ -34,15 +34,13 @@ namespace View
 namespace
 {
 
-constexpr size_t ASSISTANT_MAX_HIGHLIGHTS      = 12;
-constexpr size_t ASSISTANT_MAX_NEXT_STEPS      = 3;
-constexpr size_t ASSISTANT_MAX_NEXT_STEP_CHARS = 80;
+constexpr size_t ASSISTANT_MAX_HIGHLIGHTS = 12;
 // Notes are saved with the project, so what one turn can leave is bounded.
-constexpr size_t ASSISTANT_MAX_NOTE_TITLE_CHARS = 120;
-constexpr size_t ASSISTANT_MAX_NOTE_TEXT_CHARS  = 2000;
-constexpr size_t ASSISTANT_MAX_NOTES_PER_TURN   = 5;
-constexpr uint64_t ASSISTANT_TAB_REF_OFFSET      = 14695981039346656037ULL;
-constexpr uint64_t ASSISTANT_TAB_REF_PRIME       = 1099511628211ULL;
+constexpr size_t   ASSISTANT_MAX_NOTE_TITLE_CHARS = 120;
+constexpr size_t   ASSISTANT_MAX_NOTE_TEXT_CHARS  = 2000;
+constexpr size_t   ASSISTANT_MAX_NOTES_PER_TURN   = 5;
+constexpr uint64_t ASSISTANT_TAB_REF_OFFSET       = 14695981039346656037ULL;
+constexpr uint64_t ASSISTANT_TAB_REF_PRIME        = 1099511628211ULL;
 
 // Stable for one project id without sending its full path to the model. The
 // mapping is recomputed from the open tabs, so closing another tab cannot
@@ -69,18 +67,8 @@ Actions(const AssistantToolContext& context)
                         context.trace_view);
 }
 
-// The result of an action carried out exactly as asked (see settled). A
-// refusal, a listing, or an action that missed stays a plain DoneResult.
-AssistantToolStartResult
-SettledResult(const std::string& content, const std::string& status)
-{
-    AssistantToolStartResult result = DoneResult(content, status);
-    result.settled                  = true;
-    return result;
-}
-
-// Cuts a note or a next step to max_chars and marks the cut. A note is saved
-// into the project file, and a next step is sent as a message.
+// Cuts a note to max_chars and marks the cut, since a note is saved into the
+// project file.
 std::string
 TrimNoteText(std::string text, size_t max_chars)
 {
@@ -99,80 +87,6 @@ ClampToTrace(const TimelineModel& timeline, double& start_ns, double& end_ns)
         end_ns   = std::min(end_ns, trace_end);
     }
     return end_ns > start_ns;
-}
-
-// A next step as its button shows it, which a click sends as the user's own
-// words. ImGui hides what follows "##", so that and control characters go.
-std::string
-PrintableStep(const std::string& text)
-{
-    std::string step;
-    step.reserve(text.size());
-    for(const char c : text)
-    {
-        if(c == '#' && !step.empty() && step.back() == '#')
-        {
-            continue;
-        }
-        const bool control = static_cast<unsigned char>(c) < 0x20 || c == 0x7F;
-        step += control ? ' ' : c;
-    }
-    return TrimNoteText(Core::String::trim_copy(step), ASSISTANT_MAX_NEXT_STEP_CHARS);
-}
-
-// Reads the stacked follow-up buttons out of offer_next_steps arguments.
-AssistantToolStartResult
-OfferNextStepsResult(const jt::Json& args)
-{
-    jt::Json& mutable_args = const_cast<jt::Json&>(args);
-    if(!mutable_args.contains("steps") || !mutable_args["steps"].isArray())
-    {
-        return DoneResult("offer_next_steps needs a steps array of 1 to 3 strings.",
-                          "Missing steps");
-    }
-
-    std::vector<jt::Json>& entries = mutable_args["steps"].getArray();
-    std::string            length_error;
-    if(!CheckArrayLength(entries, "steps", length_error))
-    {
-        return DoneResult(length_error, "Too many steps");
-    }
-
-    AssistantToolStartResult result =
-        DoneResult("Offered next steps under the chat.", "Offered next steps");
-    result.set_next_steps = true;
-    for(jt::Json& entry : entries)
-    {
-        if(!entry.isString())
-        {
-            continue;
-        }
-        const std::string step = PrintableStep(entry.getString());
-        if(step.empty())
-        {
-            continue;
-        }
-        result.next_steps.push_back(step);
-        if(result.next_steps.size() >= ASSISTANT_MAX_NEXT_STEPS)
-        {
-            break;
-        }
-    }
-    if(result.next_steps.empty())
-    {
-        return DoneResult("offer_next_steps needs at least one non-empty step.",
-                          "Missing steps");
-    }
-    return result;
-}
-
-// The only tool that runs without a trace, since it just puts buttons under
-// the chat.
-AssistantToolStartResult
-ToolOfferNextSteps(const AssistantToolContext&, const jt::Json& args,
-                   const std::string&)
-{
-    return OfferNextStepsResult(args);
 }
 
 AssistantToolStartResult
@@ -195,9 +109,9 @@ ToolShowPanel(const AssistantToolContext& context, const jt::Json& args,
                               OptiqActions::PanelName(panel) + " panel here.",
                           "Panel unavailable");
     }
-    return SettledResult(std::string(visible ? "Opened the " : "Closed the ") +
-                             OptiqActions::PanelName(panel) + " panel.",
-                         visible ? "Opened a panel" : "Closed a panel");
+    return DoneResult(std::string(visible ? "Opened the " : "Closed the ") +
+                          OptiqActions::PanelName(panel) + " panel.",
+                      visible ? "Opened a panel" : "Closed a panel");
 }
 
 AssistantToolStartResult
@@ -208,7 +122,7 @@ ToolResetView(const AssistantToolContext& context, const jt::Json&, const std::s
         return DoneResult("Reset view is only available on a system trace.",
                           "Not available");
     }
-    return SettledResult("Zoomed back out to the whole trace.", "Reset the view");
+    return DoneResult("Zoomed back out to the whole trace.", "Reset the view");
 }
 
 AssistantToolStartResult
@@ -219,7 +133,7 @@ ToolMeasure(const AssistantToolContext& context, const jt::Json& args,
     if(JsonUtils::GetBool(args, "clear", false))
     {
         actions.ClearMeasurement();
-        return SettledResult("Cleared the measurement.", "Cleared measurement");
+        return DoneResult("Cleared the measurement.", "Cleared measurement");
     }
 
     const double start_ns = JsonUtils::GetDouble(args, "start_ns", -1.0);
@@ -236,7 +150,7 @@ ToolMeasure(const AssistantToolContext& context, const jt::Json& args,
 
     SettingsManager& settings    = SettingsManager::GetInstance();
     const TimeFormat time_format = settings.GetUserSettings().unit_settings.time_format;
-    return SettledResult(
+    return DoneResult(
         "Measured " +
             nanosecond_to_formatted_str(end_ns - start_ns, time_format, true) +
             " on the timeline.",
@@ -280,9 +194,9 @@ ToolBookmark(const AssistantToolContext& context, const jt::Json& args,
         {
             return DoneResult("Could not save that bookmark.", "Bookmark failed");
         }
-        return SettledResult("Saved the current view to bookmark " +
-                                 std::to_string(slot) + ".",
-                             "Saved a bookmark");
+        return DoneResult("Saved the current view to bookmark " +
+                              std::to_string(slot) + ".",
+                          "Saved a bookmark");
     }
     if(action == "goto")
     {
@@ -292,8 +206,8 @@ ToolBookmark(const AssistantToolContext& context, const jt::Json& args,
                                   " is empty.\n" + saved.str(),
                               "No such bookmark");
         }
-        return SettledResult("Jumped to bookmark " + std::to_string(slot) + ".",
-                             "Used a bookmark");
+        return DoneResult("Jumped to bookmark " + std::to_string(slot) + ".",
+                          "Used a bookmark");
     }
     if(action == "remove")
     {
@@ -302,8 +216,8 @@ ToolBookmark(const AssistantToolContext& context, const jt::Json& args,
             return DoneResult("Bookmark " + std::to_string(slot) + " is empty.",
                               "No such bookmark");
         }
-        return SettledResult("Removed bookmark " + std::to_string(slot) + ".",
-                             "Removed a bookmark");
+        return DoneResult("Removed bookmark " + std::to_string(slot) + ".",
+                          "Removed a bookmark");
     }
     return DoneResult("Unknown action. Use save, goto, remove, or list.",
                       "Bad action");
@@ -387,10 +301,7 @@ ToolAnnotate(const AssistantToolContext& context, const jt::Json& args,
             << "), so say where the note went rather than calling it the "
                "selected interval, or call goto first and annotate again.";
     }
-    AssistantToolStartResult result = DoneResult(out.str(), "Left a note");
-    // A note that missed the selection may be redone after a goto.
-    result.settled = !outside;
-    return result;
+    return DoneResult(out.str(), "Left a note");
 }
 
 AssistantToolStartResult
@@ -431,8 +342,8 @@ ToolSwitchTab(const AssistantToolContext& context, const jt::Json& args,
     std::string selected;
     if(actions.SelectAnalysisTab(name, selected))
     {
-        return SettledResult("Opened the " + selected + " tab in the details panel.",
-                             "Switched tabs");
+        return DoneResult("Opened the " + selected + " tab in the details panel.",
+                          "Switched tabs");
     }
     // A ref is unambiguous even when two paths have the same basename. The
     // labels remain accepted when they name exactly one tab.
@@ -465,17 +376,17 @@ ToolSwitchTab(const AssistantToolContext& context, const jt::Json& args,
     {
         if(selected_id == context.project_id)
         {
-            return SettledResult("Trace " + selected + " is already in front.",
-                                 "Switched tabs");
+            return DoneResult("Trace " + selected + " is already in front.",
+                              "Switched tabs");
         }
         // The turn stays with its own trace, so say where the user went rather
         // than let the model think it can now read the other one.
         AssistantToolStartResult result =
-            SettledResult("Switched the user to trace " + selected +
-                              ". This conversation stays with " + context.trace_name +
-                              ", so read and change nothing more here; questions about " +
-                              selected + " continue in its own conversation.",
-                          "Switched tabs");
+            DoneResult("Switched the user to trace " + selected +
+                           ". This conversation stays with " + context.trace_name +
+                           ", so read and change nothing more here; questions about " +
+                           selected + " continue in its own conversation.",
+                       "Switched tabs");
         result.stop_tool_queue = true;
         return result;
     }
@@ -507,8 +418,8 @@ ToolFlowArrows(const AssistantToolContext& context, const jt::Json& args,
     {
         message += " Style set to " + style + ".";
     }
-    // With nothing selected there is nothing for them to draw from yet, which
-    // the model can still put right, so that reply is not a settled one.
+    // They draw from the selected event, so the hint is only worth sending while
+    // there is none.
     if(visible && (context.timeline_selection == nullptr ||
                    !context.timeline_selection->HasSelectedEvents()))
     {
@@ -516,7 +427,7 @@ ToolFlowArrows(const AssistantToolContext& context, const jt::Json& args,
                                     "goto with an event_uuid and track_id to see them.",
                           "Flow arrows on");
     }
-    return SettledResult(message, visible ? "Flow arrows on" : "Flow arrows off");
+    return DoneResult(message, visible ? "Flow arrows on" : "Flow arrows off");
 }
 
 AssistantToolStartResult
@@ -803,16 +714,10 @@ ToolGoto(const AssistantToolContext& context, const jt::Json& args,
                "__trackId came from a table read on this trace";
     }
     out << ".";
-    AssistantToolStartResult result = DoneResult(out.str(), "Moved the view");
-    // Settled only when the view went where it was sent, every event named was
-    // marked, and a row read or loaded details vouch for the focal one.
-    result.settled = has_range && !range_dropped && marked == targets.size() &&
-                     (!have_focus || FindAssistantEvent(context, focus.second).seen);
-    return result;
+    return DoneResult(out.str(), "Moved the view");
 }
 
 const AssistantToolEntry k_ui_tool_handlers[] = {
-    { "offer_next_steps", ToolOfferNextSteps },
     { "show_panel", ToolShowPanel },
     { "reset_view", ToolResetView },
     { "measure", ToolMeasure },
@@ -824,12 +729,11 @@ const AssistantToolEntry k_ui_tool_handlers[] = {
 };
 
 /*
- * The two above that mean the same thing whatever kind of trace is in front.
+ * The one above that means the same thing whatever kind of trace is in front.
  *
- * offer_next_steps only writes buttons under the chat. switch_tab reads
- * AppWindow's tab container, and the details-panel half of it already
- * null-guards the TraceView, so on a compute trace it lists the open traces and
- * switches between them without mentioning tabs that are not there.
+ * switch_tab reads AppWindow's tab container, and the details-panel half of it
+ * already null-guards the TraceView, so on a compute trace it lists the open
+ * traces and switches between them without mentioning tabs that are not there.
  *
  * show_panel is deliberately absent. Six of its eight panels are persisted in
  * AppWindowSettings and apply to system traces, so on a compute tab it would
@@ -837,7 +741,6 @@ const AssistantToolEntry k_ui_tool_handlers[] = {
  * to the model than an unknown tool, because it answers as though it worked.
  */
 const AssistantToolEntry k_shared_ui_tool_handlers[] = {
-    { "offer_next_steps", ToolOfferNextSteps },
     { "switch_tab", ToolSwitchTab },
 };
 

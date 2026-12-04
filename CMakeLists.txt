@@ -238,6 +238,8 @@ set(VIEW_FILES
     src/view/src/widgets/rocprofvis_infinite_scroll_table.cpp
     src/view/src/widgets/rocprofvis_dialog.cpp
     src/view/src/widgets/rocprofvis_notification_manager.cpp
+    src/view/src/animations/rocprofvis_loading_slots.cpp
+    src/view/src/animations/rocprofvis_loading_slots.h
     src/view/src/compute/rocprofvis_compute_view.cpp
     src/view/src/compute/rocprofvis_compute_table_view.cpp
     src/view/src/compute/rocprofvis_compute_kernel_details.cpp
@@ -346,6 +348,8 @@ list(APPEND VIEW_FILES
     src/view/src/agenticprofiling/rocprofvis_ai_client.h
     src/view/src/agenticprofiling/rocprofvis_ai_compute_tools.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_data_tools.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_next_steps.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_next_steps.h
     src/view/src/agenticprofiling/rocprofvis_ai_prompts.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_prompts.h
     src/view/src/agenticprofiling/rocprofvis_ai_script_tools.cpp
@@ -570,12 +574,14 @@ if(BUILD_TESTING)
     target_link_libraries(${MARKDOWN_TEST_NAME} PRIVATE imgui Catch2::Catch2WithMain)
     add_test(NAME ${MARKDOWN_TEST_NAME} COMMAND ${MARKDOWN_TEST_NAME})
 
-    # The trace link store, the run diff behind compare_traces, and what of an
-    # endpoint URL may be saved need no GPU, trace, UI, endpoint, or feature
-    # define, so every test build covers them.
+    # The trace link store, the run diff behind compare_traces, what of an
+    # endpoint URL may be saved, and the parser behind the follow-up buttons need
+    # no GPU, trace, UI, endpoint, or feature define, so every test build covers
+    # them.
     set(ASSISTANT_TEST_NAME ${TARGET_NAME}-assistant-tests)
     add_executable(${ASSISTANT_TEST_NAME}
         src/view/test/rocprofvis_ai_assistant_tests.cpp
+        src/view/src/agenticprofiling/rocprofvis_ai_next_steps.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_compare.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_links.cpp
         src/view/src/rocprofvis_assistant_url.cpp

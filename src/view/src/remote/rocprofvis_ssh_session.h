@@ -77,6 +77,29 @@ namespace View
         // is reported before its job lets go of the connection, so wait for this
         // before starting another phase after one.
         bool IsIdle() const;
+        /*
+         * False when the last phase, or the last run recorded through
+         * CheckRunResult(), failed unrecoverably, so the session cannot be
+         * reused. Any other failure was the operation's alone.
+         */
+        bool IsReusable() const { return m_last_status != kRPVControllerSshFailedUnrecoverable; }
+        /*
+         * Records the final status of a job that ran on GetConnectionHandle()
+         * outside this session's phases, such as a remote profiler run. Call
+         * once that job has finished with the connection.
+         */
+        void CheckRunResult();
+        /*
+         * The connection this session was created for. Connect and authenticate
+         * use it rather than the RemoteUri, whose connection can change later.
+         */
+        const SshConnectionConfig& GetConnectionConfig() const { return m_connection_config; }
+        /*
+         * True when connection names the same host, port and user this session
+         * was created for. Credentials are not compared.
+         * @param connection: the connection a new owner of this session runs against.
+         */
+        bool UsesConnection(const SshConnectionConfig& connection) const;
         SshOperation GetActiveOperation() const { return m_active_operation; }
         uint64_t GetActiveOperationId() const { return m_active_operation_id; }
 
@@ -146,6 +169,7 @@ namespace View
                 uint64_t index, std::string& out_string);
 
         std::shared_ptr<RemoteUri> m_uri;
+        SshConnectionConfig m_connection_config;
         rocprofvis_handle_t* m_connection;
         PromptRequest m_prompt_request;
         HostKeyRequest m_host_key_request;
@@ -156,6 +180,8 @@ namespace View
         SshOperation        m_active_operation;
         uint64_t            m_active_operation_id;
         rocprofvis_result_t m_last_result;
+        // Final status of the last phase or recorded run.
+        rocprofvis_controller_remote_status_t m_last_status;
         // Tracks whether an auth prompt/host-key request has already been built
         // for the current AuthRequest. The remote status is now level-triggered
         // (it persists while a request is pending), so this guards against

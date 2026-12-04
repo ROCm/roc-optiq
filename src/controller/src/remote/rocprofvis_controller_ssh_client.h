@@ -6,6 +6,7 @@
 #include "rocprofvis_controller_handle.h"
 #include "rocprofvis_controller_ssh_bridge.h"
 #include "rocprofvis_controller_future.h"
+#include <functional>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -151,12 +152,30 @@ namespace Controller
         static Result BrowseRemoteDirectory(SshConnection * connection, const std::string& path, Future* future);
 
         static bool IsAlive(SshConnection * connection);
+        // True for libssh2 errors that mean the connection itself is unusable,
+        // as opposed to a protocol-level refusal such as a missing file.
+        static bool IsConnectionError(int rc);
+        // Publishes an operation's outcome as the bridge's terminal status and
+        // returns the matching result code for the operation's future. A failure
+        // whose connection failed with it, as recorded by SaveUnrecoverableError,
+        // is published as kRPVControllerSshFailedUnrecoverable.
+        static rocprofvis_result_t ReportResult(SshConnection * connection, Result result);
+        // Saves err for an operation whose libssh2 call failed with rc, as an
+        // unrecoverable error when IsConnectionError(rc).
+        static void SaveFailure(SshConnection * connection, const std::string& err, int rc);
+        // Close or free a channel on a non-blocking session. libssh2 only
+        // finishes either once the remote's close has arrived, so with wait set
+        // they keep reading, each wait bounded by WaitSocket; without it they
+        // try once, as for a dead connection.
+        static void CloseChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait);
+        static void FreeChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait);
         static bool IsCancelRequested(SshConnection * connection, Future* future);
         static void SetKeepAlive(SshConnection * connection, int interval_seconds);
 
         // Waits (bounded) for the session socket to be ready in the direction
         // libssh2 is blocked on. False on timeout or socket error.
         static bool WaitSocket(SshConnection* connection);
+        static int RetryWhileBlocked(SshConnection * connection, const std::function<int()>& call, bool wait);
 
         // As WaitSocket, but waits up to `timeout_ms` and tells a timeout apart
         // from a socket error, for callers where silence is not a failure.

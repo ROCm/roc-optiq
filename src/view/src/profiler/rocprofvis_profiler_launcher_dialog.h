@@ -49,6 +49,27 @@ public:
     void Update();
 
 private:
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+    /*
+     * Hands over the parked session. Returns null when none is parked.
+     */
+    std::unique_ptr<SshSession> TakeParkedSession();
+
+    /*
+     * Keeps an authenticated session so the next remote launch reuses it
+     * instead of connecting again; Open Trace and Browse reuse it too when it
+     * is for their connection. Replaces any previously parked session. Keeps
+     * nothing when session is null, busy, has not authenticated or is not
+     * reusable.
+     * @param session: an idle, authenticated session.
+     */
+    void ParkSession(std::unique_ptr<SshSession> session);
+    // Parks the sessions the last run, its download and the closed browser are
+    // done with, before something is about to connect. Once a session for
+    // connection is parked, it is kept and the others stay with their owners.
+    void ParkSessions(const SshConnectionConfig& connection);
+#endif
+
     struct ExecutionCache
     {
         std::vector<std::pair<std::string, std::string>> curated_env_vars;
@@ -215,6 +236,8 @@ private:
     // Whether the downloader's current failure has been shown, so each failed
     // download is reported once.
     bool                                   m_download_failure_reported;
+    // Authenticated session waiting for the next remote launch.
+    std::unique_ptr<SshSession>            m_parked_session;
     bool                                   m_remote_show_progress_popup;
     FileStat::Snapshot                     m_remote_last_progress;
 #endif

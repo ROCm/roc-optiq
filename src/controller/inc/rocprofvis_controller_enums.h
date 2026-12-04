@@ -732,8 +732,9 @@ typedef enum rocprofvis_controller_remote_status_t : uint32_t
     kRPVControllerSshDownloadProgress,
     kRPVControllerSshBrowsingProgress,
     kRPVControllerSshCancelled,
-    kRPVControllerSshFailed,
-    kRPVControllerSshCompleted
+    kRPVControllerSshFailedRecoverable,
+    kRPVControllerSshFailedUnrecoverable,
+    kRPVControllerSshCompleted,
 } rocprofvis_controller_remote_status_t;
 
 typedef enum rocprofvis_controller_remote_properties_t : uint32_t

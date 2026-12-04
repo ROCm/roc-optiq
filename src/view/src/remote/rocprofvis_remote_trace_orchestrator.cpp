@@ -142,7 +142,9 @@ bool
 RemoteTraceOrchestrator::SetSession(std::unique_ptr<SshSession> session)
 {
     bool adopted = false;
-    if(!m_running && session && session->IsAuthenticated())
+    if(!m_running && session && session->IsAuthenticated() && session->IsIdle() &&
+       session->IsReusable() && m_uri &&
+       session->UsesConnection(m_uri->GetConnection()))
     {
         m_authenticated = true;
         m_session       = std::move(session);
@@ -150,6 +152,25 @@ RemoteTraceOrchestrator::SetSession(std::unique_ptr<SshSession> session)
         adopted         = true;
     }
     return adopted;
+}
+
+std::unique_ptr<SshSession>
+RemoteTraceOrchestrator::TakeSession()
+{
+    std::unique_ptr<SshSession> session;
+    // A cancelled phase never reported its final status, which may be an
+    // unrecoverable failure.
+    if(!m_running && m_session && m_session->IsIdle())
+    {
+        m_session->CheckRunResult();
+    }
+    if(!m_running && CanReuseSession())
+    {
+        session         = std::move(m_session);
+        m_authenticated = false;
+        m_phase         = Phase::Idle;
+    }
+    return session;
 }
 
 bool
@@ -187,14 +208,24 @@ bool
 RemoteTraceOrchestrator::CanReuseSession()
 {
     // A session whose last job still holds the connection is replaced rather
-    // than shared, so two jobs never use the connection at once.
-    return m_session && m_authenticated && m_session->IsConnected() && m_session->IsIdle();
+    // than shared, so two jobs never use the connection at once. A session for
+    // another connection than m_uri's, or that is not reusable, is replaced
+    // too.
+    return m_session && m_authenticated && m_session->IsConnected() && m_session->IsIdle() &&
+           m_session->IsReusable() && m_uri &&
+           m_session->UsesConnection(m_uri->GetConnection());
 }
 
 void
 RemoteTraceOrchestrator::OnRemoteStatus(uint64_t status, rocprofvis_result_t result)
 {
-    if(status == kRPVControllerSshFailed)
+    if(status == kRPVControllerSshFailedUnrecoverable)
+    {
+        Fail("Connection to the remote host was lost.");
+        return;
+    }
+
+    if(status == kRPVControllerSshFailedRecoverable)
     {
         switch(m_phase)
         {
@@ -355,12 +386,11 @@ void
 RemoteTraceOrchestrator::Fail(const std::string& message)
 {
     spdlog::warn("[remote-trace] {}", message);
-    // A failed listing is usually a missing or unreadable folder, which leaves
-    // the connection usable, so the next BrowsePath() reuses it instead of
-    // reconnecting and asking for credentials again. After any other failure
-    // the live connection can no longer be trusted; force the next BrowsePath()
-    // to build a fresh session rather than reusing a dead one.
-    if(m_phase != Phase::Browsing)
+    // An operation that failed on its own, such as a missing file or folder,
+    // leaves the connection usable, so the next phase reuses it instead of
+    // reconnecting and asking for credentials again. Only an unrecoverable
+    // failure forces the next phase to build a fresh session.
+    if(m_session && !m_session->IsReusable())
     {
         m_authenticated = false;
     }

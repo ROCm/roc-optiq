@@ -5,6 +5,8 @@
 #include "rocprofvis_profiles_document.h"
 #include "rocprofvis_secret_store.h"
 #include "rocprofvis_settings_manager.h"
+#include "spdlog/spdlog.h"
+#include "widgets/rocprofvis_notification_manager.h"
 
 namespace RocProfVis
 {
@@ -32,6 +34,11 @@ bool store_secrets(const SshConnectionConfig& config)
 {
     if(!SecretStore::IsAvailable())
     {
+        spdlog::warn("store_secrets: SecretStore unavailable");
+        NotificationManager::GetInstance().Show(
+            "No system credential store is set up, so SSH passwords and passphrases "
+            "can't be saved.",
+            NotificationLevel::Warning);
         return false;
     }
 

@@ -86,7 +86,7 @@ namespace
                 }
                 else
                 {
-                   connection.GetSshBridge()->SetStatus(kRPVControllerSshFailed);
+                   connection.GetSshBridge()->SetStatus(kRPVControllerSshFailedRecoverable);
                    return kRocProfVisResultFailedSshCommunication;
                 }
             
@@ -138,7 +138,7 @@ namespace
             }
             else
             {
-                connection.GetSshBridge()->SetStatus(kRPVControllerSshFailed);
+                connection.GetSshBridge()->SetStatus(kRPVControllerSshFailedRecoverable);
                 return kRocProfVisResultFailedSshCommunication;
             }
 
@@ -225,16 +225,7 @@ namespace
         if (get_string_argument(args, kRPVControllerRemoteTypeCommand, 0, command) == kRocProfVisResultSuccess)
         {
             future.Set(JobSystem::Get().IssueJob([&connection, command = std::move(command)](Future* future) -> rocprofvis_result_t {
-                if (SshClient::Result::Success == s_ssh_client.ExecuteCommand(&connection, command.c_str(), future))
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshCompleted);
-                    return kRocProfVisResultSuccess;
-                }
-                else
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshFailed);
-                    return kRocProfVisResultFailedSshCommunication;
-                }
+                return SshClient::ReportResult(&connection, s_ssh_client.ExecuteCommand(&connection, command.c_str(), future));
 
                 }, &future));
 
@@ -265,22 +256,7 @@ namespace
                                                   direction](Future* future) -> rocprofvis_result_t {
             if (direction == 0)
             {
-                SshClient::Result download_result = s_ssh_client.DownloadFile(&connection, src_path.c_str(), dst_path.c_str(), future);
-                if (SshClient::Result::Success == download_result)
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshCompleted);
-                    return kRocProfVisResultSuccess;
-                }
-                else if (SshClient::Result::Cancelled == download_result)
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshCancelled);
-                    return kRocProfVisResultCancelled;
-                }
-                else
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshFailed);
-                    return kRocProfVisResultFailedSshCommunication;
-                }
+                return SshClient::ReportResult(&connection, s_ssh_client.DownloadFile(&connection, src_path.c_str(), dst_path.c_str(), future));
             }
             else
             {
@@ -309,16 +285,7 @@ namespace
         {
 
             future.Set(JobSystem::Get().IssueJob([&connection, path = std::move(path)](Future* future) -> rocprofvis_result_t {
-                if (SshClient::Result::Success == s_ssh_client.BrowseRemoteDirectory(&connection, path.c_str(), future))
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshCompleted);
-                    return kRocProfVisResultSuccess;
-                }
-                else
-                {
-                    connection.GetSshBridge()->SetStatus(kRPVControllerSshFailed);
-                    return kRocProfVisResultFailedSshCommunication;
-                }
+                return SshClient::ReportResult(&connection, s_ssh_client.BrowseRemoteDirectory(&connection, path.c_str(), future));
 
                 }, &future));
         }

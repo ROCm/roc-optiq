@@ -61,6 +61,7 @@ struct PcSamplingFailureFixture
         Execute(R"sql(
             UPDATE compute_metadata SET schema_version = '2.2.0';
             ALTER TABLE compute_kernel_roofline_data ADD COLUMN lds_cache_data REAL;
+            ALTER TABLE compute_kernel_roofline_data ADD COLUMN l0_cache_data REAL;
             CREATE TABLE compute_kernel_symbol(kernel_symbol_uuid INTEGER,
                                                 kernel_uuid INTEGER, code_object_uuid INTEGER);
             CREATE TABLE compute_instruction_line(instruction_uuid INTEGER,

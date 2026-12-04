@@ -59,6 +59,7 @@ namespace DataModel
 		{"l2_cache_data", kRPVComputeColumnRooflineL2CacheData},
 		{"hbm_cache_data", kRPVComputeColumnRooflineHBMCacheData},
 		{"lds_cache_data", kRPVComputeColumnRooflineLDSCacheData},
+		{"l0_cache_data", kRPVComputeColumnRooflineL0CacheData},
 		{"table_id", kRPVComputeColumnTableId},
 		{"sub_table_id", kRPVComputeColumnSubTableId},
 		{"entry_id", kRPVComputeColumnEntryId},
@@ -131,6 +132,7 @@ namespace DataModel
 		{"L2Bw", kRPVComputeColumnWorkloadRooflineBenchL2Bw},
 		{"L1Bw", kRPVComputeColumnWorkloadRooflineBenchL1Bw},
 		{"LDSBw", kRPVComputeColumnWorkloadRooflineBenchLDSBw},
+		{"L0Bw", kRPVComputeColumnWorkloadRooflineBenchL0Bw},
 		{"MFMAF4Flops", kRPVComputeColumnWorkloadRooflineBenchMFMAF4Flops},
 		{"MFMAF6Flops", kRPVComputeColumnWorkloadRooflineBenchMFMAF6Flops},
 		{"MFMAF8Flops", kRPVComputeColumnWorkloadRooflineBenchMFMAF8Flops},
@@ -336,6 +338,10 @@ namespace DataModel
 				if (IsVersionGreaterOrEqual("1.4.0"))
 				{ 
 					query_out += ", lds_cache_data ";
+				}
+				if (IsVersionGreaterOrEqual("2.0.0"))
+				{
+					query_out += ", l0_cache_data ";
 				}
 				if (IsVersionGreaterOrEqual("1.3.0"))
 				{

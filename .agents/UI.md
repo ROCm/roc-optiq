@@ -2047,8 +2047,10 @@ numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
   instructions were sampled. The profiler's per-source-line CSV
   (`<file>_pc_sampling.csv`) reads the same rows, so known lines match it. Its
   `?` row for the selected file is reported by the control-panel warning.
-  The control panel labels the stored source-line counts as workload-wide, including
-  when the selected kernel shares a line and has no ISA samples of its own.
+  The Source pane marks the Sampling State, Wave occupancy %, and Active threads %
+  headers with the yellow information icon when they use stored per-line states.
+  Their tooltips identify the samples as workload-wide, including when the selected
+  kernel shares a line and has no ISA samples of its own.
 - `kNotSupported` or `kLoaded` with no rows - `GroupSamplingByHighestFrame` sums all
   sampled instructions with the same primary source line in the selected file,
   using the highest `frame_index` mapping per instruction, consistently with ISA

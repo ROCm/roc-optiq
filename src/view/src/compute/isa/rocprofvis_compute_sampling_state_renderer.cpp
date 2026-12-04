@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cstdio>
 #include <iterator>
 #include <utility>
 
 #include "imgui_internal.h"
 
+#include "icons/rocprovfis_icon_defines.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 
 namespace RocProfVis
@@ -389,7 +391,8 @@ SamplingStateRenderer::RenderHeaderWithTooltip(int column, const char* label,
 
 void
 SamplingStateRenderer::RenderHeaderTooltip(const HeaderTooltipText& tooltip,
-                                           void (*render_user_content)())
+                                           void (*render_user_content)(),
+                                           bool workload_wide)
 {
     if(!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
@@ -397,6 +400,13 @@ SamplingStateRenderer::RenderHeaderTooltip(const HeaderTooltipText& tooltip,
     }
 
     BeginTooltipStyled();
+    if(workload_wide)
+    {
+        const ImU32 warning_color =
+            SettingsManager::GetInstance().GetColor(Colors::kTextWarning);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warning_color),
+                           "Source-line samples for the whole workload");
+    }
     if(tooltip.user_description)
     {
         ImGui::TextUnformatted(tooltip.user_description);
@@ -941,16 +951,28 @@ SamplingStateRenderer::RenderTooltipTable(const TooltipRows&        rows,
     }
 }
 
+float
+SamplingStateRenderer::WorkloadIconOffset() const
+{
+    ImFont* icon_font = m_settings.GetFontManager().GetFont(FontType::kIcon);
+    const float icon_width =
+        icon_font->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, ICON_INFORMATION).x;
+    return icon_width + ImGui::GetStyle().ItemInnerSpacing.x;
+}
+
 void
-SamplingStateRenderer::SetupColumns()
+SamplingStateRenderer::SetupColumns(CodePane pane)
 {
     // Reuse ImGui's column menu and append the layer retry action after the headers.
     ImGui::GetCurrentTable()->DisableDefaultContextMenu = true;
+    // Source columns can receive the icon after their table is first laid out.
+    const float icon_offset = pane == CodePane::kSource ? WorkloadIconOffset() : 0.0f;
     for(const Metric metric : SAMPLING_COLUMN_METRICS)
     {
         const char* label = get_sampling_column_label(metric);
         const float width =
-            std::max(ImGui::CalcTextSize(label).x, ImGui::CalcTextSize("100.0%").x);
+            std::max(ImGui::CalcTextSize(label).x + icon_offset,
+                     ImGui::CalcTextSize("100.0%").x);
         const ImGuiTableColumnFlags flags =
             ImGuiTableColumnFlags_WidthFixed |
             (metric == Metric::kSamplingState ? ImGuiTableColumnFlags_None
@@ -990,6 +1012,11 @@ SamplingStateRenderer::RenderHeaders(int first_column, CodePane pane)
 void
 SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
 {
+    if(!ImGui::TableSetColumnIndex(column))
+    {
+        return;
+    }
+
     HeaderTooltipText tooltip = pane == CodePane::kSource
                                     ? SOURCE_SAMPLING_STATE_HEADER_TOOLTIP
                                     : SAMPLING_STATE_HEADER_TOOLTIP;
@@ -1008,10 +1035,25 @@ SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
                                        : SAMPLING_STATE_FAILED_TOOLTIP;
         ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextDim));
     }
-    RenderHeaderWithTooltip(column, get_sampling_column_label(metric), tooltip,
-                            metric == Metric::kSamplingState && !IsDisabled()
-                                ? render_sampling_state_color_legend
-                                : nullptr);
+    const ImVec2 icon_pos = ImGui::GetCursorScreenPos();
+    if(m_workload_wide)
+    {
+        // Offset only the label. The native header still owns the whole cell.
+        ImGui::SetCursorScreenPos(ImVec2(icon_pos.x + WorkloadIconOffset(), icon_pos.y));
+    }
+    ImGui::TableHeader(get_sampling_column_label(metric));
+    if(m_workload_wide)
+    {
+        ImFont* icon_font = m_settings.GetFontManager().GetFont(FontType::kIcon);
+        ImGui::GetWindowDrawList()->AddText(
+            icon_font, ImGui::GetFontSize(), icon_pos,
+            m_settings.GetColor(Colors::kTextWarning), ICON_INFORMATION);
+    }
+    RenderHeaderTooltip(tooltip,
+                        metric == Metric::kSamplingState && !IsDisabled()
+                            ? render_sampling_state_color_legend
+                            : nullptr,
+                        m_workload_wide);
     if(IsDisabled())
     {
         ImGui::PopStyleColor();

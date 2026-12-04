@@ -748,17 +748,6 @@ ComputeIsaView::RenderControlPanel()
         }
     }
 
-    const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
-        m_current_workload_id, m_current_kernel_id);
-    if(m_source_layout_item->m_visible && !m_source.file_uuid_by_path.empty() &&
-       kernel_info &&
-       kernel_info->pc_sampling_data.source_line_states ==
-           PcSamplingSourceLineStates::kLoaded &&
-       !kernel_info->pc_sampling_data.source_line_sample_states.empty())
-    {
-        ImGui::TextUnformatted("Source-line samples for the whole workload");
-    }
-
     ImGui::EndGroup();
 
     ImVec2 end = ImGui::GetCursorPos();

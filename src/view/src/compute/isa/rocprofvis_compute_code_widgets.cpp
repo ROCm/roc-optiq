@@ -332,6 +332,7 @@ void
 SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
+    m_sampling_renderer.SetWorkloadWide(!sampling.source_lines.counts.empty());
     m_hottest_samples =
         IsaDataBuilder::UpdateSourceSampling(m_lines, data, m_source_file_uuid, sampling);
 }
@@ -435,7 +436,7 @@ SourceCodeWidget::SetupColumns()
             ImGuiTableColumnFlags_NoReorder | ImGuiTableColumnFlags_WidthFixed,
         m_line_num_width);
 
-    m_sampling_renderer.SetupColumns();
+    m_sampling_renderer.SetupColumns(SamplingStateRenderer::CodePane::kSource);
     ImGui::TableSetupColumn("Source code", ImGuiTableColumnFlags_NoHide |
                                                ImGuiTableColumnFlags_WidthStretch);
 }

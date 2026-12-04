@@ -17,6 +17,7 @@
 #include "remote/rocprofvis_secret_store.h"
 #include "rocprofvis_ai_assistant.h"
 #include "rocprofvis_ai_client.h"
+#include "rocprofvis_assistant_url.h"
 #include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_font_manager.h"
 #include "rocprofvis_settings_manager.h"
@@ -353,6 +354,12 @@ SettingsPanel::RenderAssistantSettings()
                                provider.endpoint_url))
     {
         m_settings_changed = true;
+        // A key typed for the previous endpoint must not stay in the field, or
+        // OK would save it against this URL.
+        if(AssistantEndpointChanged())
+        {
+            AssistantWipeSecret(m_assistant_token_draft);
+        }
     }
     if(ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -459,18 +466,18 @@ SettingsPanel::RenderAssistantSettings()
         m_assistant_token_stored    = m_settings.HasAssistantToken(provider.name) ? 1 : 0;
         m_assistant_store_available = SecretStore::IsAvailable();
     }
-    // A key saved for the origin the dialog opened with is refused once the URL
-    // names another, so OK removes it and the page says so instead of offering
-    // to keep it.
+    // A key saved for the URL the dialog opened with is refused once that URL
+    // changes, so OK removes it and the page says so instead of offering to
+    // keep it.
     const bool token_present = m_assistant_token_stored == 1 && !m_assistant_clear_token;
-    const bool token_stale   = token_present && AssistantOriginChanged();
+    const bool token_stale   = token_present && AssistantEndpointChanged();
     const bool token_stored  = token_present && !token_stale;
     const bool draft_empty =
         m_assistant_token_draft.find_first_not_of(" \t\r\n") == std::string::npos;
     if(token_stale && draft_empty)
     {
         ImGui::TextWrapped(
-            "The stored key belongs to the previous host and is removed when you "
+            "The stored key belongs to the previous URL and is removed when you "
             "press OK. Enter the key for this endpoint.");
     }
     else if(token_stored && draft_empty)
@@ -572,21 +579,23 @@ SettingsPanel::ApplyAssistantTokenEdits()
             break;
         }
     }
-    const bool origin_changed = provider != nullptr && saved_provider != nullptr &&
-                                !AssistantEndpointsShareOrigin(
-                                    provider->endpoint_url, saved_provider->endpoint_url);
+    // Any saved URL, not only another host: a different path is a different
+    // endpoint, and its key is not this one's.
+    const bool endpoint_changed =
+        provider != nullptr && saved_provider != nullptr &&
+        AssistantUrlChanged(saved_provider->endpoint_url, provider->endpoint_url);
     const bool has_draft =
         m_assistant_token_draft.find_first_not_of(" \t\r\n") != std::string::npos;
     const bool refresh_models =
         provider != nullptr &&
         (AssistantPanel::GetInstance()->ModelCatalog().Url() != provider->endpoint_url ||
-         has_draft || m_assistant_clear_token || origin_changed ||
+         has_draft || m_assistant_clear_token || endpoint_changed ||
          !m_assistant_orphaned_providers.empty());
 
-    // A provider name is its credential-store key. When its origin changes,
-    // remove the old origin's key before accepting the new URL. If removal
-    // fails, keep the old endpoint rather than risk posting that key elsewhere.
-    if(origin_changed && !m_settings.ClearAssistantToken(provider_name))
+    // A provider name is its credential-store key. When its URL changes,
+    // remove the old URL's key before accepting the new one. If removal
+    // fails, keep the old endpoint rather than post that key elsewhere.
+    if(endpoint_changed && !m_settings.ClearAssistantToken(provider_name))
     {
         *provider = *saved_provider;
         const std::string message =
@@ -596,8 +605,8 @@ SettingsPanel::ApplyAssistantTokenEdits()
     }
     else if(m_assistant_clear_token)
     {
-        // A host change has already cleared it above.
-        if(!origin_changed)
+        // A URL change has already cleared it above.
+        if(!endpoint_changed)
         {
             erase_failed |= !m_settings.ClearAssistantToken(provider_name);
         }
@@ -610,10 +619,10 @@ SettingsPanel::ApplyAssistantTokenEdits()
                  "kept for this session only.");
         }
     }
-    else if(origin_changed && m_assistant_token_stored == 1)
+    else if(endpoint_changed && m_assistant_token_stored == 1)
     {
-        warn("The assistant URL now points at a different host, so the stored API "
-             "key was removed. Enter the key for the new endpoint.");
+        warn("The assistant URL changed, so the stored API key was removed. "
+             "Enter the key for the new endpoint.");
     }
     if(erase_failed)
     {
@@ -627,10 +636,10 @@ SettingsPanel::ApplyAssistantTokenEdits()
     }
 }
 
-// True when OK will treat the edited URL as another host and remove the stored
-// key: the same test ApplyAssistantTokenEdits makes, on the URL OK will keep.
+// True when OK will save a different URL and remove the stored key: the same
+// test ApplyAssistantTokenEdits makes, on the URL OK will keep.
 bool
-SettingsPanel::AssistantOriginChanged() const
+SettingsPanel::AssistantEndpointChanged() const
 {
     const AssistantSettings& assistant = m_usersettings.assistant;
     if(assistant.active >= assistant.providers.size())
@@ -642,8 +651,7 @@ SettingsPanel::AssistantOriginChanged() const
     {
         if(saved.name == provider.name)
         {
-            return !AssistantEndpointsShareOrigin(
-                AssistantStorableUrl(provider.endpoint_url), saved.endpoint_url);
+            return AssistantUrlChanged(saved.endpoint_url, provider.endpoint_url);
         }
     }
     return false;
@@ -707,21 +715,21 @@ SettingsPanel::RequestAssistantModels(bool saved_settings)
     const AssistantProvider& provider = assistant.providers[assistant.active];
 
     // A typed key belongs to this draft URL. A stored key is safe only while
-    // the URL still matches its saved provider, or after OK/Cancel has made
-    // the settings current. This prevents a draft URL from receiving the old
+    // the URL is still the one it was saved for, or after OK/Cancel has made
+    // the settings current. This keeps a draft URL from receiving the old
     // endpoint's credential.
-    std::string token             = m_assistant_token_draft;
-    bool        same_saved_origin = false;
+    std::string token          = m_assistant_token_draft;
+    bool        same_saved_url = false;
     for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
     {
         if(saved.name == provider.name &&
-           AssistantEndpointsShareOrigin(saved.endpoint_url, provider.endpoint_url))
+           !AssistantUrlChanged(saved.endpoint_url, provider.endpoint_url))
         {
-            same_saved_origin = true;
+            same_saved_url = true;
             break;
         }
     }
-    if(token.empty() && !m_assistant_clear_token && (saved_settings || same_saved_origin))
+    if(token.empty() && !m_assistant_clear_token && (saved_settings || same_saved_url))
     {
         m_settings.GetAssistantToken(provider.name, token);
     }

@@ -3113,9 +3113,11 @@ Rules that are easy to get wrong here:
   before keys were bound is bound at its first read, and not handed out
   while the store refuses that write: left unbound, it would follow an
   edited URL. In Preferences, a draft URL receives the stored key only
-  while it has the saved URL's origin, and accepting another origin
-  clears the old key before saving the new URL; if that clear fails, the
-  URL change is rejected.
+  while it is still the saved URL. Accepting a different URL, a new host
+  or only a new path, clears the old key before saving the new one, and
+  typing that URL empties the key field so a key entered for the previous
+  endpoint is not saved against it. If the clear fails, the URL change is
+  rejected.
 - **Nothing the model reads, and nothing it sends back, may carry the
   key.** `AssistantRedactKey` blanks the turn's key in the question
   before it is shown or kept (`SendCurrentInput`), in every tool reply

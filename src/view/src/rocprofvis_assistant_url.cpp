@@ -106,5 +106,11 @@ AssistantStorableUrl(const std::string& url)
     return kept + kept_query;
 }
 
+bool
+AssistantUrlChanged(const std::string& saved, const std::string& edited)
+{
+    return AssistantStorableUrl(saved) != AssistantStorableUrl(edited);
+}
+
 }  // namespace View
 }  // namespace RocProfVis

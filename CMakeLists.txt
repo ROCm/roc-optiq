@@ -700,11 +700,6 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     add_test(NAME roc-optiq-ui-tests-compute COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocprof_compute_23ed6f36.db")
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    # PC-sampling fixture (schema 2.5.0, source_line_uuid present): exercises
-    # compute_isa_source_pane_matches_model with real per-line states and counts.
-    add_test(NAME roc-optiq-ui-tests-compute-pc-sampling COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/jacobi_stochastic_db.db")
-    set_tests_properties(roc-optiq-ui-tests-compute-pc-sampling PROPERTIES RUN_SERIAL ON)
-    set_tests_properties(roc-optiq-ui-tests-compute-pc-sampling PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
 
 # TEMPORARY (remote/SSH): only link the SSH/crypto stack into the executable

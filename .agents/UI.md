@@ -2895,8 +2895,9 @@ Integration points:
 - The model name in the header pill opens Preferences on the Assistant
   page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`). With no
   endpoint set, a `Not configured` pill takes its place and does the
-  same. When the endpoint lists models, the arrow beside the name opens
-  that list.
+  same. An empty Model field reads `No model`, or the deployment id when
+  the URL already names one. When the endpoint lists models, the arrow
+  beside the name opens that list.
 - `TraceView` and `AnalysisView` expose the plain accessors
   `OptiqActions` needs (`ResetView`, `SelectAnalysisTab`,
   `ListBookmarks`, and friends). Reuse those rather than reaching into
@@ -3026,8 +3027,16 @@ Rules that are easy to get wrong here:
   narration throughout.
 - **The settings page is URL, model, and API key.** There is no
   shipped endpoint URL and no shipped model. An empty Model field is
-  left empty, and a turn will not start until one is set. Nothing about
-  the endpoint shape is persisted:
+  left empty. A turn will not start while that field is blank and the
+  URL needs a name: stock OpenAI sends it in the body, and a bare Azure
+  base still copies it into the path as the deployment id. A path that
+  already contains `/deployments/<id>` or `/engines/<id>` does not read
+  the field, and the header pill shows that id instead of `No model`.
+  Changing the URL clears the model, so a name from the previous
+  endpoint is not sent. A settings file from an earlier build may still
+  hold `gpt-5.6-luna`, which those builds wrote in on their own; that
+  name is dropped once on load, and choosing it again afterwards keeps
+  it. Nothing about the endpoint shape is persisted:
   `AssistantProvider` holds only name, URL, and model, and the client
   works the rest out from the URL.
 - **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI
@@ -3041,6 +3050,8 @@ Rules that are easy to get wrong here:
   and it counts visible output only. `/azure` posts
   to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
   `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
+  A path that already contains `/engines/<id>` or `/deployments/<id>`
+  keeps that id and does not read the Model field.
   A longer path that merely ends in `/openai`, such as Gemini's
   `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
@@ -3134,9 +3145,12 @@ Rules that are easy to get wrong here:
   the saved endpoint each time the panel opens; the settings page asks when
   the dialog opens, after Cancel, and after the URL or key changes.
   Preferences keeps the Model field a text field and adds an arrow only
-  when this URL listed models; the arrow on the header pill opens the
-  same list, saved through `SettingsManager::SetActiveAssistantModel`,
-  and is dimmed mid-turn so one answer stays on one model. The model
+  when this URL listed models. Azure deployment ids usually do not
+  appear in that list, and some servers do not answer it, so the field
+  stays free text whenever there is nothing to pick. The arrow on the
+  header pill opens the same list, saved through
+  `SettingsManager::SetActiveAssistantModel`, and is dimmed mid-turn so
+  one answer stays on one model. The model
   name itself still opens Preferences. Both lists take their width from
   `AssistantPanel::ModelNameWidth()`, which measures the names again only
   when the catalog's `Revision()`, the font face, or the size changes, so

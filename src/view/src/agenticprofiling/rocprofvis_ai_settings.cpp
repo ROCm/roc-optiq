@@ -92,6 +92,24 @@ ForgetSessionToken(std::map<std::string, std::string>& session_tokens,
     }
 }
 
+// Scheme, host, and path, without a query, fragment, or trailing slash.
+// Editing api-version is not a different endpoint, so the model stays.
+std::string
+AssistantModelScope(const std::string& url)
+{
+    std::string  scope = Core::String::trim_copy(url);
+    const size_t cut   = scope.find_first_of("?#");
+    if(cut != std::string::npos)
+    {
+        scope.resize(cut);
+    }
+    while(!scope.empty() && scope.back() == '/')
+    {
+        scope.pop_back();
+    }
+    return scope;
+}
+
 // The origin the named endpoint points at now. Empty when there is no such
 // endpoint or its URL has no scheme.
 std::string
@@ -349,13 +367,26 @@ SettingsPanel::RenderAssistantSettings()
     ImGui::TextUnformatted("URL");
     ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(-1.0f);
+    // Captured before the widget, so a focus frame that also types still
+    // remembers the path the model belongs to.
+    const std::string url_before_edit = provider.endpoint_url;
     if(InputTextStringWithHint("##assistant_url", "https://<host>/<path>",
                                provider.endpoint_url))
     {
         m_settings_changed = true;
     }
+    if(ImGui::IsItemActivated())
+    {
+        m_assistant_url_at_focus = url_before_edit;
+    }
     if(ImGui::IsItemDeactivatedAfterEdit())
     {
+        if(AssistantModelScope(provider.endpoint_url) !=
+           AssistantModelScope(m_assistant_url_at_focus))
+        {
+            provider.model.clear();
+            m_settings_changed = true;
+        }
         RequestAssistantModels();
     }
     if(ImGui::IsItemHovered())

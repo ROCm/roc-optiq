@@ -764,10 +764,16 @@ AssistantPanel::SendCurrentInput(bool explain_view)
             "Assistant URL is not set", NotificationLevel::Warning);
         return;
     }
-    if(provider->model.find_first_not_of(" \t\r\n") == std::string::npos)
+    // A path that already names an Azure deployment does not read the field.
+    // When the endpoint listed models, the pill's arrow is the short way to
+    // pick one; the sentence says so.
+    const bool models_listed = !m_model_catalog.Models().empty() &&
+                               m_model_catalog.Url() == provider->endpoint_url;
+    const std::string model_reason = AssistantBlankModelReason(
+        provider->endpoint_url, provider->model, models_listed);
+    if(!model_reason.empty())
     {
-        AppendLine(Speaker::kStatus,
-                   "Set the model in Edit > Preferences > Assistant.");
+        AppendLine(Speaker::kStatus, model_reason);
         NotificationManager::GetInstance().Show("Assistant model is not set",
                                                 NotificationLevel::Warning);
         return;

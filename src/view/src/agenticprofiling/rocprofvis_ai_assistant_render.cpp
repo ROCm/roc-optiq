@@ -707,13 +707,16 @@ AssistantPanel::RenderHeaderCard()
 
     const AssistantProvider* provider = settings.GetActiveAssistantProvider();
     const bool configured = provider != nullptr && !provider->endpoint_url.empty();
-    // Nothing is sent for an empty Model field, so the pill says so.
+    // A blank Model field reads "No model", unless the URL already names an
+    // Azure deployment, in which case that id is what the request calls.
     std::string model;
     if(configured)
     {
-        model = provider->model.find_first_not_of(" \t\r\n") == std::string::npos
-                    ? std::string("No model")
-                    : provider->model;
+        model = AssistantModelCaption(provider->endpoint_url, provider->model);
+        if(model.empty())
+        {
+            model = "No model";
+        }
     }
 
     // With the key the chat request would use, so the list is what it can reach.

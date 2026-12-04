@@ -3569,7 +3569,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         ctx->SetRef("Main Window");
 
-        // A placeholder URL draws the model name. Cancel does not save, and
+        // A placeholder URL draws the context pill. Cancel does not save, and
         // AssistantSettingsRestore puts the previous endpoint back.
         AssistantSettings& assistant =
             SettingsManager::GetInstance().GetUserSettings().assistant;

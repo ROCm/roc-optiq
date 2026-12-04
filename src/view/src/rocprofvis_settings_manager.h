@@ -389,6 +389,11 @@ constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_MODEL        = "model";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_PROVIDERS    = "providers";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_ACTIVE       = "active";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_NAME         = "name";
+// Set once a file has been saved by a build that no longer writes a model
+// name of its own. While it is absent, a model equal to the old built-in
+// default is cleared on load; choosing that name afterwards keeps it.
+constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL =
+    "cleared_builtin_model";
 // OS credential-store key for the assistant API token. Never written to JSON.
 constexpr const char* ASSISTANT_TOKEN_SECRET_KEY = "assistant-api-token";
 
@@ -537,8 +542,9 @@ private:
     void DeserializeProfilerRecentTargets(std::string const& connection_id,
                                           std::string const& profiler_id, jt::Json& json);
     void SerializeAssistantSettings(jt::Json& json);
-    // True when a saved URL held something AssistantStorableUrl drops, which
-    // the file then still holds.
+    // True when the file should be rewritten: a saved URL held something
+    // AssistantStorableUrl drops, or the model name earlier builds wrote in
+    // on their own was cleared.
     bool DeserializeAssistantSettings(jt::Json& json);
     // The endpoint name is the credential-store key, so it has to be unique.
     void MakeAssistantProviderNamesUnique();

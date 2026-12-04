@@ -107,6 +107,9 @@ private:
     // frame because asking is a blocking OS call; -1 = not asked yet.
     int  m_assistant_token_stored    = -1;
     bool m_assistant_store_available = false;
+    // URL when the field took focus. Leaving it on a different path clears the
+    // model, so a name from the previous endpoint is not sent to the next one.
+    std::string m_assistant_url_at_focus;
 #endif
 };
 

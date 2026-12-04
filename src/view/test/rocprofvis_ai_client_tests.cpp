@@ -377,13 +377,13 @@ TEST_CASE("An Azure-style URL lists the gateway's /v1 models with the subscripti
                 response.status = 401;
                 return;
             }
-            response.set_content(R"({"data":[{"id":"gpt-5.6-luna"}]})", JSON_TYPE);
+            response.set_content(R"({"data":[{"id":"listed-model"}]})", JSON_TYPE);
         });
     server.Start();
 
     // A pasted key brings whitespace along, which no header may carry.
     CHECK(ListFrom(server.Url("/azure"), " secret\n") ==
-          std::vector<std::string>{ "gpt-5.6-luna" });
+          std::vector<std::string>{ "listed-model" });
     CHECK(ListFrom(server.Url("/azure")).empty());
 }
 
@@ -634,6 +634,126 @@ TEST_CASE("An OpenAI-compatible API on a longer path ending in /openai is not Az
         CHECK(result.ok);
         CHECK(result.reply == "compatible ok");
     }
+}
+
+TEST_CASE("A blank model is required only when the URL does not already name one",
+          "[assistant][url]")
+{
+    CHECK(AssistantUrlNeedsModel("https://api.openai.com/v1"));
+    CHECK(AssistantUrlNeedsModel("http://127.0.0.1:11434"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/v1beta/openai"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/openai"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/azure"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/azure/engines"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/openai/deployments"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/v1?x=/deployments/my-dep"));
+    CHECK_FALSE(
+        AssistantUrlNeedsModel("https://host.example/openai/deployments/my-dep"));
+    CHECK_FALSE(AssistantUrlNeedsModel(
+        "https://host.example/openai/deployments/my-dep/chat/completions"));
+    CHECK_FALSE(AssistantUrlNeedsModel(
+        "https://host.example/azure/engines/my-dep?api-version=2024-09-01-preview"));
+    CHECK_FALSE(
+        AssistantUrlNeedsModel("  https://host.example/azure/engines/my-dep/  "));
+    // An Azure-flavoured URL that is not a bare base and does not name a
+    // deployment never reads the Model field, so a blank one is allowed.
+    CHECK_FALSE(AssistantUrlNeedsModel("https://host.example/service/azure/health"));
+    CHECK(
+        AssistantModelCaption("https://host.example/service/azure/health", "").empty());
+
+    CHECK(AssistantNamedDeployment("https://host.example/openai/deployments/my-dep") ==
+          "my-dep");
+    CHECK(AssistantNamedDeployment(
+              "https://host.example/azure/engines/my-dep/chat/completions") == "my-dep");
+    CHECK(AssistantNamedDeployment(
+              "https://host.example/openai/deployments/my-dep#section") == "my-dep");
+    CHECK(AssistantNamedDeployment("https://api.openai.com/v1").empty());
+    CHECK(AssistantNamedDeployment("https://host.example/openai").empty());
+
+    CHECK(AssistantModelCaption("https://api.openai.com/v1", "  ").empty());
+    CHECK(AssistantModelCaption("https://api.openai.com/v1", "  listed  ") == "listed");
+    CHECK(AssistantModelCaption("https://host.example/openai/deployments/my-dep", "") ==
+          "my-dep");
+    CHECK(AssistantModelCaption("https://host.example/openai/deployments/my-dep",
+                                "other") == "other");
+
+    const std::string openai_blank =
+        AssistantBlankModelReason("https://api.openai.com/v1", " \t\n\v\f\r", false);
+    CHECK(openai_blank.find("header pill") != std::string::npos);
+    CHECK(openai_blank.find("arrow") == std::string::npos);
+    const std::string openai_listed =
+        AssistantBlankModelReason("https://api.openai.com/v1", "", true);
+    CHECK(openai_listed.find("arrow") != std::string::npos);
+    CHECK(AssistantBlankModelReason("https://api.openai.com/v1", "listed", true).empty());
+    CHECK(AssistantBlankModelReason("https://host.example/openai/deployments/my-dep", "",
+                                    true)
+              .empty());
+    CHECK(AssistantBlankModelReason("https://host.example/openai", "  ", false)
+              .find("deployment") != std::string::npos);
+    CHECK(AssistantBlankModelReason("https://host.example/azure", "", true)
+              .find("deployment") != std::string::npos);
+}
+
+TEST_CASE("A blank model is refused on an OpenAI URL and accepted when Azure names "
+          "the deployment",
+          "[assistant][chat]")
+{
+    LocalServer       server;
+    std::atomic<int>  openai_posts{ 0 };
+    std::atomic<int>  azure_posts{ 0 };
+    std::atomic<int>  bare_posts{ 0 };
+    std::atomic<bool> azure_named_model{ false };
+
+    server.Http().Post(
+        "/v1/chat/completions",
+        [&openai_posts](const httplib::Request&, httplib::Response& response) {
+            ++openai_posts;
+            response.set_content(Completion("openai"), JSON_TYPE);
+        });
+    server.Http().Post(
+        "/openai/deployments/my-dep/chat/completions",
+        [&azure_posts, &azure_named_model](const httplib::Request& request,
+                                           httplib::Response&      response) {
+            ++azure_posts;
+            azure_named_model = request.body.find("\"model\"") != std::string::npos;
+            response.set_content(Completion("named"), JSON_TYPE);
+        });
+    server.Http().Post(
+        "/openai/chat/completions",
+        [&bare_posts](const httplib::Request&, httplib::Response& response) {
+            ++bare_posts;
+            response.set_content(Completion("bare"), JSON_TYPE);
+        });
+    server.Start();
+
+    AssistantChatCall         openai_call;
+    const AssistantChatResult openai =
+        openai_call.Send(ChatRequest(server.Url("/v1"), " \t\n\v\f\r"));
+    CHECK_FALSE(openai.ok);
+    CHECK(openai.error.find("header pill") != std::string::npos);
+    CHECK(openai_posts == 0);
+
+    AssistantChatCall         named_call;
+    const AssistantChatResult named =
+        named_call.Send(ChatRequest(server.Url("/openai/deployments/my-dep"), ""));
+    CHECK(named.ok);
+    CHECK(named.reply == "named");
+    CHECK_FALSE(azure_named_model);
+    CHECK(azure_posts == 1);
+
+    AssistantChatCall         whitespace_call;
+    const AssistantChatResult whitespace = whitespace_call.Send(
+        ChatRequest(server.Url("/openai/deployments/my-dep"), " \t"));
+    CHECK(whitespace.ok);
+    CHECK(azure_posts == 2);
+    CHECK_FALSE(azure_named_model);
+
+    AssistantChatCall         bare_call;
+    const AssistantChatResult bare =
+        bare_call.Send(ChatRequest(server.Url("/openai"), ""));
+    CHECK_FALSE(bare.ok);
+    CHECK(bare.error.find("deployment") != std::string::npos);
+    CHECK(bare_posts == 0);
 }
 
 TEST_CASE("Redacting a key in place against itself does not read freed memory",

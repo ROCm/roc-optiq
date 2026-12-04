@@ -658,15 +658,6 @@ AssistantPanel::RenderDocked()
 {
     if(!m_visible)
     {
-        // Reopening asks for the model list again, in case the endpoint could
-        // not be reached the last time.
-        m_models_requested = false;
-        // The model editor closes with the panel, keeping what was typed.
-        if(m_model_editor_open)
-        {
-            CommitModelDraft();
-            m_model_editor_open = false;
-        }
         return;
     }
 
@@ -1048,7 +1039,8 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     const float width = total();
 
     const bool pressed = ImGui::InvisibleButton(
-        "##assistant_context_chip", ImVec2(width, chip_h + ASSISTANT_CONTEXT_CHIP_BELOW));
+        "##assistant_context_chip", ImVec2(width, chip_h + ASSISTANT_CONTEXT_CHIP_BELOW),
+        ImGuiButtonFlags_EnableNav);
     const bool hovered = ImGui::IsItemHovered();
     // The name, and the arrow when this endpoint listed models, open the
     // model editor. The rest of the pill reports and has its own hover card.
@@ -1196,8 +1188,7 @@ AssistantPanel::CommitModelDraft()
 }
 
 // The model editor under the pill. The name is always typed here. When the
-// endpoint listed models, they sit under the field and a pick fills it; when
-// it did not, the line under the field says why.
+// endpoint listed models, they sit under the field and a pick fills it.
 void
 AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoint)
 {
@@ -1310,57 +1301,17 @@ AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoin
             }
             ImGui::EndChild();
         }
-        else
-        {
-            const AssistantEndpointCheck check = m_model_catalog.CheckFor(endpoint);
-            if(!check.message.empty())
-            {
-                const Colors color = AssistantCheckColor(check.state);
-                ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(color));
-                ImGui::TextWrapped("%s", check.message.c_str());
-                ImGui::PopStyleColor();
-            }
-        }
 
         ImGui::Separator();
         if(ImGui::Selectable("Edit URL and key..."))
         {
+            CommitModelDraft();
+            m_model_editor_open = false;
             OpenAssistantSettings();
         }
         ImGui::EndPopup();
     }
     PopContextMenuStyles();
-}
-
-Colors
-AssistantCheckColor(AssistantEndpointState state)
-{
-    Colors color = Colors::kTextDim;
-    switch(state)
-    {
-        case AssistantEndpointState::kConnected:
-        {
-            color = Colors::kTextSuccess;
-            break;
-        }
-        case AssistantEndpointState::kUnverified:
-        {
-            color = Colors::kTextWarning;
-            break;
-        }
-        case AssistantEndpointState::kKeyRefused:
-        case AssistantEndpointState::kFailed:
-        {
-            color = Colors::kTextError;
-            break;
-        }
-        case AssistantEndpointState::kNotChecked:
-        case AssistantEndpointState::kChecking:
-        {
-            break;
-        }
-    }
-    return color;
 }
 
 // The pill's hover card: which endpoint answers, the history against its

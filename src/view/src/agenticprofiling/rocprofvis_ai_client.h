@@ -97,9 +97,9 @@ std::string AssistantNamedDeployment(const std::string& url);
 std::string AssistantModelCaption(const std::string& url, const std::string& model);
 
 // Why a blank model name cannot start a turn, or empty when it can.
-// models_listed is true when that endpoint's names are on the header pill, so
-// the OpenAI sentence points at the pill's arrow. An Azure base that still
-// needs a deployment id keeps the deployment sentence instead.
+// models_listed is true when that endpoint's names are in the header's model
+// editor, so the OpenAI sentence says to pick one from the list. An Azure base
+// that still needs a deployment id keeps the deployment sentence instead.
 std::string AssistantBlankModelReason(const std::string& url, const std::string& model,
                                       bool models_listed);
 
@@ -159,39 +159,6 @@ private:
     bool               m_cancelled = false;
 };
 
-// What a model-list lookup learned about its endpoint. The list is the one
-// request that needs no model name, so it is also how the URL and key are
-// checked before they are saved.
-enum class AssistantEndpointState : int
-{
-    kNotChecked,
-    kChecking,
-    kConnected,
-    // The endpoint answered, but not in a way that shows whether the key
-    // works: no list where it should be (404, 405), a throttle or another
-    // error status, or a body that is not a list. Chat may still work.
-    kUnverified,
-    // HTTP 401 or 403: the key is missing, wrong, or not for this URL.
-    kKeyRefused,
-    // Chat would fail too: the URL or the key's transport is refused, the
-    // endpoint redirects, or nothing answered in time.
-    kFailed
-};
-
-struct AssistantEndpointCheck
-{
-    AssistantEndpointState state = AssistantEndpointState::kNotChecked;
-    // One or two sentences for the user. Empty while not checked.
-    std::string message;
-};
-
-// One lookup's answer: the usable names, and what the request showed.
-struct AssistantModelCatalogResult
-{
-    std::vector<std::string> models;
-    AssistantEndpointCheck   check;
-};
-
 /**
  * @brief The models an endpoint lists, looked up on a worker thread so the UI
  * never waits on the network.
@@ -200,10 +167,8 @@ struct AssistantModelCatalogResult
  * {base}/models. An Azure-style URL usually points at a gateway in front of
  * the deployments, and a gateway lists the names they take at the host's
  * /v1/models. The key goes only where the chat request would send it, in the
- * same header, and redirects are refused for the same reason. A key that chat
- * would refuse to send in clear text is not sent here either, and the lookup
- * reports that instead. A host that lists nothing leaves the list empty;
- * nothing about chat depends on it.
+ * same header, and redirects are refused for the same reason. A host that
+ * lists nothing leaves the list empty; nothing about chat depends on it.
  */
 class AssistantModelCatalog
 {
@@ -226,29 +191,24 @@ public:
     const std::vector<std::string>& Models() const;
     const std::string&              Url() const;
 
-    // What is known about this URL: a lookup still running for it, the last
-    // finished lookup's outcome when it asked this URL, or not checked.
-    AssistantEndpointCheck CheckFor(const std::string& endpoint_url) const;
-
     // Changes whenever Models() or Url() does, so a caller can keep what it
     // derives from the list until then.
     uint64_t Revision() const;
 
 private:
     std::shared_ptr<assistant_model_catalog_request_t> m_request;
-    std::future<AssistantModelCatalogResult>           m_lookup;
+    std::future<std::vector<std::string>>              m_lookup;
     std::string                                        m_lookup_url;
     size_t                                             m_lookup_key_hash = 0;
     // Replaced lookups, kept until their workers return so no destructor
     // blocks the frame that replaced them.
-    std::vector<std::future<AssistantModelCatalogResult>> m_abandoned;
+    std::vector<std::future<std::vector<std::string>>> m_abandoned;
     // Socket shutdown runs away from the UI thread; cpp-httplib may hold its
     // socket mutex while DNS or connect is in progress.
     std::vector<std::future<void>> m_stops;
 
     std::vector<std::string> m_models;
     std::string              m_url;
-    AssistantEndpointCheck   m_check;
     uint64_t                 m_revision = 0;
 };
 

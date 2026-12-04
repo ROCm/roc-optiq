@@ -26,9 +26,9 @@
 
 #include "spdlog/spdlog.h"
 
-#include <algorithm>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace RocProfVis
@@ -330,7 +330,7 @@ SettingsPanel::RenderAssistantSettings()
 {
     ImGuiStyle& style = ImGui::GetStyle();
 
-    AssistantSettings& assistant = m_usersettings.assistant;
+    AssistantSettings& assistant = m_assistant_draft;
     if(assistant.providers.empty())
     {
         assistant.providers.push_back(MakeDefaultAssistantProvider());
@@ -356,29 +356,8 @@ SettingsPanel::RenderAssistantSettings()
     ImGui::TextUnformatted("URL");
     ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(-1.0f);
-    // Captured before the widget, so a focus frame that also types still
-    // remembers the path the model belongs to.
-    const std::string url_before_edit = provider.endpoint_url;
-    if(InputTextStringWithHint("##assistant_url", "https://<host>/<path>",
-                               provider.endpoint_url))
-    {
-        m_settings_changed = true;
-        ForgetAssistantCheck();
-    }
-    if(ImGui::IsItemActivated())
-    {
-        m_assistant_url_at_focus = url_before_edit;
-    }
-    if(ImGui::IsItemDeactivatedAfterEdit())
-    {
-        if(AssistantModelScope(provider.endpoint_url) !=
-           AssistantModelScope(m_assistant_url_at_focus))
-        {
-            provider.model.clear();
-            m_settings_changed = true;
-        }
-        RequestAssistantModels();
-    }
+    InputTextStringWithHint("##assistant_url", "https://<host>/<path>",
+                            provider.endpoint_url);
     if(ImGui::IsItemHovered())
     {
         SetTooltipStyled(
@@ -422,7 +401,7 @@ SettingsPanel::RenderAssistantSettings()
     const bool token_present = m_assistant_token_stored == 1 && !m_assistant_clear_token;
     const bool token_stale   = token_present && AssistantOriginChanged();
     const bool token_stored  = token_present && !token_stale;
-    const bool draft_empty   = !HasKeyText(m_assistant_token_draft);
+    const bool draft_empty  = !HasKeyText(m_assistant_token_draft);
     if(token_stale && draft_empty)
     {
         ImGui::TextWrapped(
@@ -458,12 +437,6 @@ SettingsPanel::RenderAssistantSettings()
                                m_assistant_token_draft, token_flags))
     {
         m_assistant_clear_token = false;
-        m_settings_changed      = true;
-        ForgetAssistantCheck();
-    }
-    if(ImGui::IsItemDeactivatedAfterEdit())
-    {
-        RequestAssistantModels();
     }
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
     ImFont* icon_font = m_fonts.GetFont(FontType::kIcon);
@@ -479,62 +452,13 @@ SettingsPanel::RenderAssistantSettings()
     {
         AssistantWipeSecret(m_assistant_token_draft);
         m_assistant_clear_token = true;
-        m_settings_changed      = true;
-        ForgetAssistantCheck();
-        RequestAssistantModels();
-    }
-
-    // The model-list request the header makes, asked with the URL and key as
-    // this page has them. It also runs when the page opens, after either field
-    // changes, and when OK is about to save a new URL or key.
-    ImGui::Dummy(ImVec2(0.0f, style.ItemSpacing.y));
-    ImGui::TextUnformatted("Connection");
-    ImGui::Separator();
-    const AssistantEndpointCheck check =
-        AssistantPanel::GetInstance()->ModelCatalog().CheckFor(provider.endpoint_url);
-    const bool no_url = trimmed_url.empty();
-    ImGui::BeginDisabled(no_url || check.state == AssistantEndpointState::kChecking);
-    if(ImGui::Button("Test connection"))
-    {
-        RequestAssistantModels();
-    }
-    ImGui::EndDisabled();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-    {
-        SetTooltipStyled("Asks the endpoint for its models with the URL and key above. "
-                         "Nothing is saved until you press OK.");
-    }
-    std::string status = check.message;
-    if(no_url)
-    {
-        status = "Enter a URL to test it.";
-    }
-    else if(status.empty())
-    {
-        status = "Not tested yet.";
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text,
-                          m_settings.GetColor(AssistantCheckColor(check.state)));
-    ImGui::TextWrapped("%s", status.c_str());
-    ImGui::PopStyleColor();
-    if(m_assistant_save_refused)
-    {
-        ImGui::TextWrapped("Nothing was saved. Correct the URL or key and press OK "
-                           "again, or press Cancel to keep the saved settings.");
-    }
-    // OK brought the page back to show why it did not save, which may be
-    // below the fold.
-    if(m_assistant_scroll_to_check)
-    {
-        ImGui::SetScrollHereY(1.0f);
-        m_assistant_scroll_to_check = false;
     }
 }
 
 // Called from OK, so nothing typed on this page reaches the credential store
 // until the user accepts the dialog.
 void
-SettingsPanel::ApplyAssistantTokenEdits()
+SettingsPanel::ApplyAssistantEdits()
 {
     // Endpoints dropped by Reset go first: their keys have nothing pointing at
     // them once the configuration is gone.
@@ -549,6 +473,7 @@ SettingsPanel::ApplyAssistantTokenEdits()
     const auto warn = [](const char* message) {
         NotificationManager::GetInstance().Show(message, NotificationLevel::Warning);
     };
+    m_usersettings.assistant    = std::move(m_assistant_draft);
     AssistantProvider* provider = nullptr;
     if(m_usersettings.assistant.active < m_usersettings.assistant.providers.size())
     {
@@ -566,30 +491,41 @@ SettingsPanel::ApplyAssistantTokenEdits()
                  "plain text. Put the key in the Key field.");
         }
     }
-    const std::string provider_name = ActiveAssistantProviderName();
     const AssistantProvider* saved_provider = nullptr;
-    for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
+    if(provider != nullptr)
     {
-        if(saved.name == provider_name)
+        for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
         {
-            saved_provider = &saved;
-            break;
+            if(saved.name == provider->name)
+            {
+                saved_provider = &saved;
+                break;
+            }
         }
     }
-    const bool origin_changed = provider != nullptr && saved_provider != nullptr &&
+    const bool url_changed = provider != nullptr &&
+                             (saved_provider == nullptr ||
+                              provider->endpoint_url != saved_provider->endpoint_url);
+    const bool origin_changed = url_changed && saved_provider != nullptr &&
                                 !AssistantEndpointsShareOrigin(
                                     provider->endpoint_url, saved_provider->endpoint_url);
+    if(url_changed && saved_provider != nullptr &&
+       AssistantModelScope(provider->endpoint_url) !=
+           AssistantModelScope(saved_provider->endpoint_url))
+    {
+        provider->model.clear();
+    }
+
     const bool has_draft = HasKeyText(m_assistant_token_draft);
     const bool refresh_models =
         provider != nullptr &&
-        (AssistantPanel::GetInstance()->ModelCatalog().Url() != provider->endpoint_url ||
-         has_draft || m_assistant_clear_token || origin_changed ||
+        (url_changed || has_draft || m_assistant_clear_token ||
          !m_assistant_orphaned_providers.empty());
 
     // A provider name is its credential-store key. When its origin changes,
     // remove the old origin's key before accepting the new URL. If removal
     // fails, keep the old endpoint rather than risk posting that key elsewhere.
-    if(origin_changed && !m_settings.ClearAssistantToken(provider_name))
+    if(origin_changed && !m_settings.ClearAssistantToken(provider->name))
     {
         *provider = *saved_provider;
         const std::string message =
@@ -597,17 +533,17 @@ SettingsPanel::ApplyAssistantTokenEdits()
         spdlog::warn(message);
         NotificationManager::GetInstance().Show(message, NotificationLevel::Error);
     }
-    else if(m_assistant_clear_token)
+    else if(provider != nullptr && m_assistant_clear_token)
     {
         // A host change has already cleared it above.
         if(!origin_changed)
         {
-            erase_failed |= !m_settings.ClearAssistantToken(provider_name);
+            erase_failed |= !m_settings.ClearAssistantToken(provider->name);
         }
     }
-    else if(has_draft)
+    else if(provider != nullptr && has_draft)
     {
-        if(!m_settings.SetAssistantToken(provider_name, m_assistant_token_draft))
+        if(!m_settings.SetAssistantToken(provider->name, m_assistant_token_draft))
         {
             warn("Could not save the API key to the credential store. It will be "
                  "kept for this session only.");
@@ -623,19 +559,18 @@ SettingsPanel::ApplyAssistantTokenEdits()
         warn("Could not remove the API key from the credential store. It may "
              "still be stored on this machine.");
     }
-    DiscardAssistantTokenEdits();
     if(refresh_models)
     {
-        RequestAssistantModels(true);
+        AssistantPanel::GetInstance()->RefreshModelCatalog();
     }
 }
 
 // True when OK will treat the edited URL as another host and remove the stored
-// key: the same test ApplyAssistantTokenEdits makes, on the URL OK will keep.
+// key: the same test ApplyAssistantEdits makes, on the URL OK will keep.
 bool
 SettingsPanel::AssistantOriginChanged() const
 {
-    const AssistantSettings& assistant = m_usersettings.assistant;
+    const AssistantSettings& assistant = m_assistant_draft;
     if(assistant.active >= assistant.providers.size())
     {
         return false;
@@ -645,36 +580,22 @@ SettingsPanel::AssistantOriginChanged() const
     {
         if(saved.name == provider.name)
         {
-            return !AssistantEndpointsShareOrigin(
-                AssistantStorableUrl(provider.endpoint_url), saved.endpoint_url);
+            const std::string url = AssistantStorableUrl(provider.endpoint_url);
+            return url != saved.endpoint_url &&
+                   !AssistantEndpointsShareOrigin(url, saved.endpoint_url);
         }
     }
     return false;
 }
 
 void
-SettingsPanel::DiscardAssistantTokenEdits()
+SettingsPanel::DiscardAssistantEdits()
 {
     AssistantWipeSecret(m_assistant_token_draft);
+    m_assistant_draft = AssistantSettings();
     m_assistant_orphaned_providers.clear();
-    m_assistant_clear_token     = false;
-    m_assistant_token_stored    = -1;
-    m_assistant_check_stale     = false;
-    m_assistant_save_pending    = false;
-    m_assistant_save_refused    = false;
-    m_assistant_scroll_to_check = false;
-}
-
-// The endpoint being edited, which is the key its token is stored under.
-std::string
-SettingsPanel::ActiveAssistantProviderName() const
-{
-    const AssistantSettings& assistant = m_usersettings.assistant;
-    if(assistant.active >= assistant.providers.size())
-    {
-        return std::string();
-    }
-    return assistant.providers[assistant.active].name;
+    m_assistant_clear_token  = false;
+    m_assistant_token_stored = -1;
 }
 
 // Endpoints that disappear here are remembered so OK can delete their keys too,
@@ -683,7 +604,7 @@ void
 SettingsPanel::ResetAssistantOptions()
 {
     const AssistantProvider default_provider = MakeDefaultAssistantProvider();
-    for(const AssistantProvider& provider : m_usersettings.assistant.providers)
+    for(const AssistantProvider& provider : m_assistant_draft.providers)
     {
         if(provider.name != default_provider.name)
         {
@@ -691,185 +612,14 @@ SettingsPanel::ResetAssistantOptions()
         }
     }
 
-    m_usersettings.assistant.providers.clear();
-    m_usersettings.assistant.providers.push_back(default_provider);
-    m_usersettings.assistant.active = 0;
+    m_assistant_draft.providers.clear();
+    m_assistant_draft.providers.push_back(default_provider);
+    m_assistant_draft.active = 0;
     AssistantWipeSecret(m_assistant_token_draft);
     // The default endpoint has nothing configured now, so its key should go too.
     m_assistant_clear_token = true;
     // The endpoint being edited may have another name now: ask the store again.
     m_assistant_token_stored = -1;
-    m_settings_changed       = true;
-    ForgetAssistantCheck();
-    RequestAssistantModels();
-}
-
-void
-SettingsPanel::RequestAssistantModels(bool saved_settings)
-{
-    // A new check speaks for the URL and key as they are now, so an earlier
-    // refusal no longer applies until it answers.
-    m_assistant_check_stale  = false;
-    m_assistant_save_refused = false;
-
-    const AssistantSettings& assistant = m_usersettings.assistant;
-    if(assistant.active >= assistant.providers.size())
-    {
-        return;
-    }
-    const AssistantProvider& provider = assistant.providers[assistant.active];
-
-    // A typed key belongs to this draft URL. A stored key is safe only while
-    // the URL still matches its saved provider, or after OK/Cancel has made
-    // the settings current. This prevents a draft URL from receiving the old
-    // endpoint's credential.
-    std::string token             = m_assistant_token_draft;
-    bool        same_saved_origin = false;
-    for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
-    {
-        if(saved.name == provider.name &&
-           AssistantEndpointsShareOrigin(saved.endpoint_url, provider.endpoint_url))
-        {
-            same_saved_origin = true;
-            break;
-        }
-    }
-    if(token.empty() && !m_assistant_clear_token && (saved_settings || same_saved_origin))
-    {
-        m_settings.GetAssistantToken(provider.name, token);
-    }
-    AssistantPanel::GetInstance()->ModelCatalog().Request(provider.endpoint_url, token);
-    AssistantWipeSecret(token);
-}
-
-void
-SettingsPanel::ForgetAssistantCheck()
-{
-    m_assistant_check_stale  = true;
-    m_assistant_save_pending = false;
-    m_assistant_save_refused = false;
-}
-
-bool
-SettingsPanel::AssistantEditNeedsCheck() const
-{
-    const AssistantSettings& assistant = m_usersettings.assistant;
-    if(assistant.active >= assistant.providers.size())
-    {
-        return false;
-    }
-    const AssistantProvider& provider = assistant.providers[assistant.active];
-    // What OK would write, which is how the saved URL was written too.
-    const std::string url = AssistantStorableUrl(provider.endpoint_url);
-    if(url.empty())
-    {
-        return false;
-    }
-    if(HasKeyText(m_assistant_token_draft))
-    {
-        return true;
-    }
-    for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
-    {
-        if(saved.name == provider.name)
-        {
-            return saved.endpoint_url != url;
-        }
-    }
-    return true;
-}
-
-SettingsPanel::AssistantSaveStep
-SettingsPanel::NextAssistantSaveStep() const
-{
-    if(!AssistantEditNeedsCheck())
-    {
-        return AssistantSaveStep::kSaveNow;
-    }
-    if(m_assistant_check_stale)
-    {
-        return AssistantSaveStep::kCheckFirst;
-    }
-    const AssistantSettings& assistant = m_usersettings.assistant;
-    const AssistantEndpointCheck check =
-        AssistantPanel::GetInstance()->ModelCatalog().CheckFor(
-            assistant.providers[assistant.active].endpoint_url);
-    // An answer that leaves the key unchecked still saves: some servers answer
-    // questions without listing models, and asking one will say.
-    AssistantSaveStep step = AssistantSaveStep::kRefuse;
-    switch(check.state)
-    {
-        case AssistantEndpointState::kConnected:
-        case AssistantEndpointState::kUnverified:
-        {
-            step = AssistantSaveStep::kSaveNow;
-            break;
-        }
-        case AssistantEndpointState::kChecking:
-        {
-            step = AssistantSaveStep::kWaitForCheck;
-            break;
-        }
-        case AssistantEndpointState::kNotChecked:
-        {
-            step = AssistantSaveStep::kCheckFirst;
-            break;
-        }
-        case AssistantEndpointState::kKeyRefused:
-        case AssistantEndpointState::kFailed:
-        {
-            step = AssistantSaveStep::kRefuse;
-            break;
-        }
-    }
-    return step;
-}
-
-bool
-SettingsPanel::ConfirmAssistantEdits(bool clicked)
-{
-    AssistantSaveStep step = NextAssistantSaveStep();
-    // A failure need not last, such as a VPN that has connected since, so a
-    // fresh OK asks once more before refusing.
-    if(clicked && step == AssistantSaveStep::kRefuse)
-    {
-        step = AssistantSaveStep::kCheckFirst;
-    }
-
-    bool save                = false;
-    m_assistant_save_pending = false;
-    switch(step)
-    {
-        case AssistantSaveStep::kSaveNow:
-        {
-            save = true;
-            break;
-        }
-        case AssistantSaveStep::kCheckFirst:
-        {
-            // A field still being typed in asks for its own check when it lets
-            // go, and a request now would check what it has so far.
-            if(!ImGui::IsAnyItemActive())
-            {
-                RequestAssistantModels();
-            }
-            m_assistant_save_pending = true;
-            break;
-        }
-        case AssistantSaveStep::kWaitForCheck:
-        {
-            m_assistant_save_pending = true;
-            break;
-        }
-        case AssistantSaveStep::kRefuse:
-        {
-            m_category                  = Assistant;
-            m_assistant_save_refused    = true;
-            m_assistant_scroll_to_check = true;
-            break;
-        }
-    }
-    return save;
 }
 
 }  // namespace View

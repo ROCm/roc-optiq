@@ -66,10 +66,7 @@ constexpr int  ASSISTANT_HTTP_TIMEOUT_SECONDS      = 300;
 constexpr int  ASSISTANT_HTTP_OK                   = 200;
 constexpr int  ASSISTANT_FIRST_REDIRECT_STATUS     = 300;
 constexpr int  ASSISTANT_FIRST_ERROR_STATUS        = 400;
-constexpr int  ASSISTANT_HTTP_UNAUTHORIZED         = 401;
-constexpr int  ASSISTANT_HTTP_FORBIDDEN            = 403;
 constexpr int  ASSISTANT_HTTP_NOT_FOUND            = 404;
-constexpr int  ASSISTANT_HTTP_METHOD_NOT_ALLOWED   = 405;
 constexpr int  ASSISTANT_HTTP_TOO_MANY_REQUESTS    = 429;
 constexpr int  ASSISTANT_HTTP_BAD_GATEWAY          = 502;
 constexpr int  ASSISTANT_HTTP_SERVICE_UNAVAILABLE  = 503;
@@ -154,7 +151,6 @@ constexpr char ASSISTANT_MISSING_MODEL_ERROR[] =
 constexpr char ASSISTANT_MISSING_MODEL_LISTED_ERROR[] =
     "Set the model: click No model in the Ask Optiq header and pick one from the "
     "list.";
-constexpr char ASSISTANT_CHECKING_MESSAGE[] = "Checking the URL and key...";
 // The two path segments AppendAzureDeployment treats as "this URL already
 // names its deployment", so the model name is not read.
 constexpr char ASSISTANT_DEPLOYMENTS_SEGMENT[] = "/deployments/";
@@ -1344,18 +1340,16 @@ IsModelName(const std::string& name)
 
 // The ids of an OpenAI-style list, {"data": [{"id": ...}, ...]}, in the order
 // a person scans them, without repeats or anything that is not a usable name.
-// False when the body is not such a list at all, which a list with no usable
-// names is not.
-bool
-ParseModelCatalog(const std::string& body, std::vector<std::string>& models)
+std::vector<std::string>
+ParseModelCatalog(const std::string& body)
 {
-    models.clear();
+    std::vector<std::string>              models;
     std::pair<jt::Json::Status, jt::Json> parsed = jt::Json::parse(body);
     jt::Json&                             root   = parsed.second;
     if(parsed.first != jt::Json::success || !root.isObject() || !root.contains("data") ||
        !root["data"].isArray())
     {
-        return false;
+        return models;
     }
 
     for(jt::Json& entry : root["data"].getArray())
@@ -1379,105 +1373,7 @@ ParseModelCatalog(const std::string& body, std::vector<std::string>& models)
                   return folded_a != folded_b ? folded_a < folded_b : a < b;
               });
     models.erase(std::unique(models.begin(), models.end()), models.end());
-    return true;
-}
-
-// A lookup's verdict, with the key blanked from the text in case the URL
-// quoted it.
-AssistantEndpointCheck
-EndpointCheck(AssistantEndpointState state, std::string message,
-              const std::string& api_token)
-{
-    AssistantRedactKey(api_token, message);
-    AssistantEndpointCheck check;
-    check.state   = state;
-    check.message = std::move(message);
-    return check;
-}
-
-AssistantEndpointCheck
-TimeoutCheck()
-{
-    AssistantEndpointCheck check;
-    check.state   = AssistantEndpointState::kFailed;
-    check.message = "The endpoint did not answer within " +
-                    std::to_string(ASSISTANT_CATALOG_TOTAL_TIMEOUT_SECONDS) + " seconds.";
-    return check;
-}
-
-AssistantEndpointCheck
-NotAListCheck(const std::string& url, const std::string& api_token)
-{
-    return EndpointCheck(AssistantEndpointState::kUnverified,
-                         url +
-                             " answered, but not with a model list, so the key was "
-                             "not checked. Check the URL.",
-                         api_token);
-}
-
-// What an answer other than 200 says about the URL and key. Only a refused key
-// or a redirect is a verdict; any other status leaves the key unchecked, since
-// chat may still be served where no list is.
-AssistantEndpointCheck
-StatusCheck(int status, const std::string& url, const std::string& api_token)
-{
-    const AssistantEndpointState unverified = AssistantEndpointState::kUnverified;
-    const std::string            code       = "HTTP " + std::to_string(status);
-    if(status >= ASSISTANT_FIRST_REDIRECT_STATUS && status < ASSISTANT_FIRST_ERROR_STATUS)
-    {
-        return EndpointCheck(AssistantEndpointState::kFailed, ASSISTANT_REDIRECT_ERROR,
-                             api_token);
-    }
-    if(status == ASSISTANT_HTTP_UNAUTHORIZED || status == ASSISTANT_HTTP_FORBIDDEN)
-    {
-        const std::string message =
-            api_token.empty()
-                ? "The endpoint asks for an API key (" + code +
-                      "). Enter it under API key."
-                : "The endpoint refused the key (" + code +
-                      "). Check that it is the key for this URL.";
-        return EndpointCheck(AssistantEndpointState::kKeyRefused, message, api_token);
-    }
-    if(status == ASSISTANT_HTTP_NOT_FOUND || status == ASSISTANT_HTTP_METHOD_NOT_ALLOWED)
-    {
-        return EndpointCheck(unverified,
-                             "No model list at " + url + " (" + code +
-                                 "), so the key was not checked. Asking a question "
-                                 "will check it.",
-                             api_token);
-    }
-    if(status == ASSISTANT_HTTP_TOO_MANY_REQUESTS)
-    {
-        return EndpointCheck(unverified,
-                             "The endpoint is limiting requests (" + code +
-                                 "), so the key was not checked. Try again in a "
-                                 "moment.",
-                             api_token);
-    }
-    return EndpointCheck(unverified,
-                         "The endpoint answered " + code + " at " + url +
-                             ", so the key was not checked.",
-                         api_token);
-}
-
-// A list came back. Said without a key when none was sent, since a server that
-// lists models for anyone may still want one for chat.
-AssistantEndpointCheck
-ConnectedCheck(size_t model_count, const std::string& api_token)
-{
-    const std::string lead = api_token.empty() ? "Connected without a key" : "Connected";
-    std::string       message;
-    if(model_count == 0)
-    {
-        message = lead + ", but the endpoint lists no models. Enter the model name in "
-                         "the Ask Optiq header.";
-    }
-    else
-    {
-        message = lead + ". The endpoint lists " + std::to_string(model_count) +
-                  (model_count == 1 ? " model." : " models.");
-    }
-    return EndpointCheck(AssistantEndpointState::kConnected, message, api_token);
+    return models;
 }
 
 // Marks a request finished on every return from its worker.
@@ -1577,36 +1473,45 @@ ReleaseModelCatalogClient(
     request->client = nullptr;
 }
 
-// A lookup that Poll() stopped at its deadline says so. One cancelled because
-// another replaced it is discarded unread.
-AssistantModelCatalogResult
-CancelledLookup(const std::shared_ptr<assistant_model_catalog_request_t>& request)
-{
-    AssistantModelCatalogResult result;
-    if(std::chrono::steady_clock::now() >= request->deadline)
-    {
-        result.check = TimeoutCheck();
-    }
-    return result;
-}
-
-// One model-list request, run on a lookup's worker thread. The list is empty
-// for anything but a usable one, and the check says why. A cancelled lookup
-// returns as soon as it notices; the body receiver is where a cancel lands
-// once the response has started.
-AssistantModelCatalogResult
+// One model-list request, run on a lookup's worker thread. Returns empty for
+// anything but a usable list, and as soon as the lookup is cancelled; the body
+// receiver is where a cancel lands once the response has started.
+std::vector<std::string>
 FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
                   const std::shared_ptr<assistant_model_catalog_request_t>& request)
 {
     const model_catalog_finish_t finish{ request };
-    AssistantModelCatalogResult  result;
     const std::string            base_url = Core::String::trim_copy(endpoint_url);
     const EndpointFlavour        flavour  = FlavourFromUrl(base_url);
     std::string                  url      = ModelCatalogUrl(base_url, flavour);
     std::string                  origin;
     std::string                  path;
-    std::string                  token = Core::String::trim_copy(api_token);
-    httplib::Headers             headers;
+    if(url.empty() || !SplitUrl(url, origin, path) ||
+       !NormalizeOrigin(origin, url).empty())
+    {
+        return std::vector<std::string>();
+    }
+
+#ifdef __linux__
+    // As in Send(): before the client, whose destructor can write a TLS close_notify.
+    const ScopedSigpipeBlock sigpipe_block;
+#endif
+    httplib::Client client(origin);
+    if(!client.is_valid())
+    {
+        return std::vector<std::string>();
+    }
+    client.set_connection_timeout(ASSISTANT_CATALOG_CONNECT_TIMEOUT_SECONDS);
+    client.set_read_timeout(ASSISTANT_CATALOG_READ_TIMEOUT_SECONDS);
+    // Not followed, for the reason Send() gives: the key could go to another host.
+    client.set_follow_location(false);
+#ifdef SO_NOSIGPIPE
+    client.set_socket_options(SuppressSigpipe);
+#endif
+
+    std::string      token = Core::String::trim_copy(api_token);
+    httplib::Headers headers =
+        OriginMayCarryToken(origin) ? AuthHeaders(token, flavour) : httplib::Headers();
     struct secret_cleanup_t
     {
         std::string&      token;
@@ -1617,69 +1522,24 @@ FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
             AssistantWipeSecret(token);
         }
     } const wipe_secrets{ token, headers };
-
-    const AssistantEndpointState failed = AssistantEndpointState::kFailed;
-    if(url.empty() || !SplitUrl(url, origin, path))
-    {
-        result.check = EndpointCheck(failed, ASSISTANT_BAD_URL_ERROR, token);
-        return result;
-    }
-    const std::string origin_error = NormalizeOrigin(origin, url);
-    if(!origin_error.empty())
-    {
-        result.check = EndpointCheck(failed, origin_error, token);
-        return result;
-    }
-    // Chat will not send a key in clear text, so listing without it would pass
-    // a check that every question then fails.
-    if(!token.empty() && !OriginMayCarryToken(origin))
-    {
-        result.check = EndpointCheck(failed, ASSISTANT_INSECURE_URL_ERROR, token);
-        return result;
-    }
-
-#ifdef __linux__
-    // As in Send(): before the client, whose destructor can write a TLS close_notify.
-    const ScopedSigpipeBlock sigpipe_block;
-#endif
-    httplib::Client client(origin);
-    if(!client.is_valid())
-    {
-        result.check = EndpointCheck(failed, ASSISTANT_BAD_URL_ERROR, token);
-        return result;
-    }
-    client.set_connection_timeout(ASSISTANT_CATALOG_CONNECT_TIMEOUT_SECONDS);
-    client.set_read_timeout(ASSISTANT_CATALOG_READ_TIMEOUT_SECONDS);
-    // Not followed, for the reason Send() gives: the key could go to another host.
-    client.set_follow_location(false);
-#ifdef SO_NOSIGPIPE
-    client.set_socket_options(SuppressSigpipe);
-#endif
-
-    headers                    = AuthHeaders(token, flavour);
     const std::string loggable = LoggableUrl(url);
 
     if(!AdoptModelCatalogClient(request, &client))
     {
-        return CancelledLookup(request);
+        return std::vector<std::string>();
     }
     if(request->cancelled)
     {
         ReleaseModelCatalogClient(request);
-        return CancelledLookup(request);
+        return std::vector<std::string>();
     }
     std::string           body;
-    bool                  oversized = false;
-    const httplib::Result response  = client.Get(
-        path, headers, [&body, &oversized, &request](const char* data, size_t length) {
+    const httplib::Result response =
+        client.Get(path, headers, [&body, &request](const char* data, size_t length) {
             if(request->cancelled ||
-               std::chrono::steady_clock::now() >= request->deadline)
+               std::chrono::steady_clock::now() >= request->deadline ||
+               body.size() + length > ASSISTANT_CATALOG_MAX_BYTES)
             {
-                return false;
-            }
-            if(body.size() + length > ASSISTANT_CATALOG_MAX_BYTES)
-            {
-                oversized = true;
                 return false;
             }
             body.append(data, length);
@@ -1688,54 +1548,33 @@ FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
     ReleaseModelCatalogClient(request);
     if(request->cancelled)
     {
-        return CancelledLookup(request);
+        return std::vector<std::string>();
     }
     if(!response)
     {
-        const std::string error = httplib::to_string(response.error());
-        spdlog::info("Assistant model list from {} failed: {}", loggable, error);
-        if(oversized)
-        {
-            result.check = NotAListCheck(loggable, token);
-        }
-        else if(std::chrono::steady_clock::now() >= request->deadline)
-        {
-            result.check = TimeoutCheck();
-        }
-        else
-        {
-            const std::string message = "No answer from " + origin + ": " + error + ".";
-            result.check              = EndpointCheck(failed, message, token);
-        }
-        return result;
+        spdlog::info("Assistant model list from {} failed: {}", loggable,
+                     httplib::to_string(response.error()));
+        return std::vector<std::string>();
     }
     if(response->status != ASSISTANT_HTTP_OK)
     {
         spdlog::info("Assistant model list from {} returned HTTP {}", loggable,
                      response->status);
-        result.check = StatusCheck(response->status, loggable, token);
-        return result;
+        return std::vector<std::string>();
     }
 
-    if(!ParseModelCatalog(body, result.models))
-    {
-        spdlog::info("Assistant model list from {} was not a model list", loggable);
-        result.check = NotAListCheck(loggable, token);
-        return result;
-    }
+    std::vector<std::string> models = ParseModelCatalog(body);
     // A name quoting the key would put it on screen and, once picked, in the
     // settings file, so it is not offered.
-    result.models.erase(std::remove_if(result.models.begin(), result.models.end(),
-                                       [&token](const std::string& name) {
-                                           std::string shown = name;
-                                           AssistantRedactKey(token, shown);
-                                           return shown != name;
-                                       }),
-                        result.models.end());
-    spdlog::info("Assistant endpoint lists {} models at {}", result.models.size(),
-                 loggable);
-    result.check = ConnectedCheck(result.models.size(), token);
-    return result;
+    models.erase(std::remove_if(models.begin(), models.end(),
+                                [&token](const std::string& name) {
+                                    std::string shown = name;
+                                    AssistantRedactKey(token, shown);
+                                    return shown != name;
+                                }),
+                 models.end());
+    spdlog::info("Assistant endpoint lists {} models at {}", models.size(), loggable);
+    return models;
 }
 
 }  // namespace
@@ -2118,7 +1957,6 @@ AssistantModelCatalog::Request(const std::string& endpoint_url,
     // even when the URL and key are unchanged.
     m_models.clear();
     m_url.clear();
-    m_check = AssistantEndpointCheck();
     ++m_revision;
 
     m_lookup_url      = endpoint_url;
@@ -2136,10 +1974,10 @@ AssistantModelCatalog::Request(const std::string& endpoint_url,
     m_lookup = std::async(
         std::launch::async,
         [endpoint_url, token = api_token, request = m_request]() mutable {
-            AssistantModelCatalogResult found =
+            std::vector<std::string> models =
                 FetchModelCatalog(endpoint_url, token, request);
             AssistantWipeSecret(token);
-            return found;
+            return models;
         });
 }
 
@@ -2148,7 +1986,7 @@ AssistantModelCatalog::Poll()
 {
     m_abandoned.erase(
         std::remove_if(m_abandoned.begin(), m_abandoned.end(),
-                       [](const std::future<AssistantModelCatalogResult>& lookup) {
+                       [](const std::future<std::vector<std::string>>& lookup) {
                            return lookup.wait_for(std::chrono::seconds(0)) ==
                                   std::future_status::ready;
                        }),
@@ -2176,10 +2014,8 @@ AssistantModelCatalog::Poll()
     {
         return true;
     }
-    AssistantModelCatalogResult found = m_lookup.get();
-    m_models                          = std::move(found.models);
-    m_check                           = std::move(found.check);
-    m_url                             = m_lookup_url;
+    m_models = m_lookup.get();
+    m_url    = m_lookup_url;
     ++m_revision;
     return false;
 }
@@ -2194,22 +2030,6 @@ const std::string&
 AssistantModelCatalog::Url() const
 {
     return m_url;
-}
-
-AssistantEndpointCheck
-AssistantModelCatalog::CheckFor(const std::string& endpoint_url) const
-{
-    AssistantEndpointCheck check;
-    if(m_lookup.valid() && m_lookup_url == endpoint_url)
-    {
-        check.state   = AssistantEndpointState::kChecking;
-        check.message = ASSISTANT_CHECKING_MESSAGE;
-    }
-    else if(m_url == endpoint_url)
-    {
-        check = m_check;
-    }
-    return check;
 }
 
 uint64_t

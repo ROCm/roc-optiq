@@ -202,10 +202,10 @@ AssistantPanel::Busy() const
     return m_phase != Phase::kIdle || m_pending.valid();
 }
 
-AssistantModelCatalog&
-AssistantPanel::ModelCatalog()
+void
+AssistantPanel::RefreshModelCatalog()
 {
-    return m_model_catalog;
+    m_models_requested = false;
 }
 
 AssistantPanel::Conversation&
@@ -764,9 +764,16 @@ AssistantPanel::SendCurrentInput(bool explain_view)
             "Assistant URL is not set", NotificationLevel::Warning);
         return;
     }
-    // A path that already names an Azure deployment does not read the field.
-    // When the endpoint listed models, the pill's arrow is the short way to
-    // pick one; the sentence says so.
+    if(AssistantUrlOrigin(provider->endpoint_url).empty())
+    {
+        AppendLine(Speaker::kStatus,
+                   "Enter a valid HTTP or HTTPS URL in Edit > Preferences > Assistant.");
+        NotificationManager::GetInstance().Show(
+            "Assistant URL is invalid", NotificationLevel::Warning);
+        return;
+    }
+
+    // A path that already names an Azure deployment does not need a model name.
     const bool models_listed = !m_model_catalog.Models().empty() &&
                                m_model_catalog.Url() == provider->endpoint_url;
     const std::string model_reason = AssistantBlankModelReason(
@@ -1632,6 +1639,17 @@ AssistantPanel::PollToolFetch()
 void
 AssistantPanel::Update()
 {
+    // A closed dock is not drawn, so finish the edit and allow discovery to
+    // retry here instead of waiting for RenderDocked().
+    if(!m_visible)
+    {
+        RefreshModelCatalog();
+        if(m_model_editor_open)
+        {
+            CommitModelDraft();
+            m_model_editor_open = false;
+        }
+    }
     ReapAbandonedRequests();
     // The app draws only on demand, so keep frames coming until the list lands.
     if(m_model_catalog.Poll())

@@ -2697,9 +2697,7 @@ Layered, transport at the bottom and the panel at the top:
   nothing about traces. Also `AssistantModelCatalog`, the endpoint's
   model list fetched on a worker thread: `{base}/models` beside the chat
   route, or the host's `/v1/models` for an Azure-style gateway, with the
-  key in the chat request's own header and redirects refused. Each
-  lookup also says what it showed about the URL and key
-  (`AssistantEndpointCheck`), which is how Preferences checks them. A
+  key in the chat request's own header and redirects refused. A
   plain-http loopback URL with no path is a self-hosted server and gets
   `/v1` for both chat and the list.
 - `rocprofvis_ai_tool_schema.{h,cpp}` - `BuildAssistantToolsJson`, the
@@ -2895,8 +2893,8 @@ Integration points:
   main view, and renders it with `RenderDocked()`. The View menu binds
   `VisiblePtr()`; the `TraceView` toolbar calls `RenderToolbarButton()`.
 - The model name in the header pill opens the model editor: a text
-  name, the endpoint's list under it when one came back or the reason
-  none did, and `Edit URL and key...`, which opens Preferences on the
+  name, the endpoint's list under it when one came back, and
+  `Edit URL and key...`, which opens Preferences on the
   Assistant page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`).
   With no endpoint set, a `Not configured` pill takes the name's place
   and opens that page directly. An empty model reads `No model`, or the
@@ -3028,33 +3026,18 @@ Rules that are easy to get wrong here:
   itself, a play-by-play of each tool call) plus the required closing
   `Checked:` line, which gives tool attribution in one line instead of
   narration throughout.
-- **The settings page is URL and API key, and a connection check.** The
-  model is set from the Ask Optiq header, not from Preferences. The
-  page's `Test connection` asks the endpoint for its model list with the
-  URL and key as typed, and the line under it reads the catalog's
-  `CheckFor()` for that URL, so whether the key was refused, the URL has
-  no list, or the host did not answer is shown before OK saves anything.
-  OK checks a URL or key the dialog changed before it saves
-  (`SettingsPanel::ConfirmAssistantEdits`): it waits for a running check
-  and then saves, asks once more when the last answer was a failure, and
-  on a refused key or a failure keeps the dialog open on the Assistant
-  page, scrolled to the reason, with nothing saved. An answer that leaves
-  the key unchecked (`kUnverified`: no list, a throttle, a server error)
-  still saves, since some servers answer chat without listing models. An
-  unchanged endpoint, or an empty URL, saves without a check, so the
-  other pages still save while the saved endpoint is unreachable. An edit
-  whose field never reported it, such as a page switch mid-word, is
-  checked once nothing is active, so it cannot be saved unchecked. There
-  is no shipped endpoint
-  URL and no shipped model. An empty model stays empty. A turn will not
-  start while it is blank and the URL needs a name: stock OpenAI sends
-  it in the body, and a bare Azure base still copies it into the path
+- **The settings page is URL and API key.** The model is set from the
+  Ask Optiq header, not from Preferences. OK saves the draft without
+  waiting on the network; connection errors appear when a question is
+  sent. There is no shipped endpoint URL or model. A turn will not
+  start with a blank model if the URL needs one: stock OpenAI sends
+  the name in the body, and a bare Azure base copies it into the path
   as the deployment id. A path that already contains
   `/deployments/<id>` or `/engines/<id>` does not read the name, and
-  the header pill shows that id instead of `No model`. Changing the
-  URL clears the model, so a name from the previous endpoint is not
-  sent. A settings file from an earlier build may still hold
-  `gpt-5.6-luna`, which those builds wrote in on their own; that name
+  the header pill shows that id instead of `No model` when the saved
+  model is blank. Saving a different endpoint clears the model, so a
+  name from the previous endpoint is not sent. Older settings may still
+  hold `gpt-5.6-luna`, which earlier builds wrote in on their own; that name
   is dropped once on load, and choosing it again afterwards keeps it.
   Nothing about the endpoint shape is persisted:
   `AssistantProvider` holds only name, URL, and model, and the client
@@ -3144,10 +3127,9 @@ Rules that are easy to get wrong here:
   out only while the endpoint's URL still has that origin. A key saved
   before keys were bound is bound at its first read, and not handed out
   while the store refuses that write: left unbound, it would follow an
-  edited URL. In Preferences, a draft URL receives the stored key only
-  while it has the saved URL's origin, and accepting another origin
-  clears the old key before saving the new URL; if that clear fails, the
-  URL change is rejected.
+  edited URL. Preferences uses a draft that is not used for any network
+  request. Accepting another origin clears the old key before saving the
+  new URL; if that clear fails, the URL change is rejected.
 - **Nothing the model reads, and nothing it sends back, may carry the
   key.** `AssistantRedactKey` blanks the turn's key in the question
   before it is shown or kept (`SendCurrentInput`), in every tool reply
@@ -3162,22 +3144,13 @@ Rules that are easy to get wrong here:
 - **One model editor, on the header pill.** The panel owns the
   `AssistantModelCatalog` and polls it in `Update()`, requesting a render
   while a lookup runs, since the app draws on demand. The header asks for
-  the saved endpoint each time the panel opens; the settings page asks when
-  the dialog opens, after Cancel, after the URL or key changes, and on
-  `Test connection`. Each lookup also records an `AssistantEndpointCheck`:
-  connected and how many models; unverified when the answer does not show
-  whether the key works (404/405, 429, another error status, or a body
-  that is not a list); key refused (401/403); or failed when chat would
-  fail too (a refused URL, a key over plain http, a redirect, no answer).
-  The sentences are worded in the client next to the chat errors. A key that chat would refuse to send over plain http is not
-  sent by the lookup either; the check reports the refusal instead.
+  models each time the panel opens and after a URL or key change is saved.
   Clicking the model name opens a text field. Azure deployment ids usually
   do not appear in a model list, and some servers do not answer it, so the
   field stays free text. When this URL did list models, they are drawn
-  under the field and the arrow beside the name opens the same editor;
-  when it did not, the check's sentence is drawn there instead. A pick,
-  Enter, or closing the
-  editor saves the name through `SettingsManager::SetActiveAssistantModel`,
+  under the field and the arrow beside the name opens the same editor. A
+  pick, Enter, or closing the editor saves the name through
+  `SettingsManager::SetActiveAssistantModel`,
   and the editor is refused mid-turn so one answer stays on one model.
   The list's width comes from `AssistantPanel::ModelNameWidth()`, which
   measures the names again only when the catalog's `Revision()`, the font
@@ -4144,8 +4117,7 @@ All under `agenticprofiling/`, compiled only with
   `agenticprofiling/rocprofvis_ai_tool_query.h` -> Model arguments to
   SQL fragments, via whitelists.
 - `AssistantChatCall`, `AssistantChatRequest`, `AssistantChatResult`,
-  `AssistantMessage`, `AssistantToolCall`, `AssistantModelCatalog`,
-  `AssistantEndpointCheck`, `AssistantEndpointState` ->
+  `AssistantMessage`, `AssistantToolCall`, `AssistantModelCatalog` ->
   `agenticprofiling/rocprofvis_ai_client.h`.
 - `AssistantSettings`, `AssistantProvider` ->
   `rocprofvis_settings_manager.h` -> Saved URL and model; the token

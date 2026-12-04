@@ -71,9 +71,9 @@ SettingsPanel::ShowAtCategory(Category category)
             HotkeyManager::GetInstance().GetBinding(static_cast<HotkeyActionId>(i));
     }
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-    DiscardAssistantTokenEdits();
+    DiscardAssistantEdits();
+    m_assistant_draft      = m_usersettings.assistant;
     m_assistant_show_token = false;
-    RequestAssistantModels(true);
 #endif
 }
 
@@ -223,40 +223,9 @@ SettingsPanel::Render()
             // Bottom bar for Ok/Cancel
             float button_width =
                 ImGui::CalcTextSize("Cancel").x + 2 * ImGui::GetStyle().FramePadding.x;
-            bool ok_waiting = false;
-#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-            // An edit that ended without its field saying so, such as a page
-            // switch mid-word, is checked once nothing is being edited.
-            if(m_assistant_check_stale && !ImGui::IsAnyItemActive())
-            {
-                RequestAssistantModels();
-            }
-            ok_waiting = m_assistant_save_pending;
-            if(ok_waiting)
-            {
-                ImGui::AlignTextToFramePadding();
-                ImGui::PushStyleColor(ImGuiCol_Text,
-                                      m_settings.GetColor(Colors::kTextDim));
-                ImGui::TextUnformatted("Checking the assistant URL and key...");
-                ImGui::PopStyleColor();
-                ImGui::SameLine();
-            }
-#endif
             ImGui::SetCursorPosX(ImGui::GetContentRegionMax().x -
                                  ImGui::GetStyle().ItemSpacing.x - 2 * button_width);
-            ImGui::BeginDisabled(ok_waiting);
-            bool confirm = AccentButton("OK", ImVec2(button_width, 0));
-            ImGui::EndDisabled();
-#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-            // A new URL or key is checked before anything is saved. OK waits
-            // for a check that is running and then saves, and one that failed
-            // keeps the dialog open on the Assistant page, which says why.
-            if(confirm || m_assistant_save_pending)
-            {
-                confirm = ConfirmAssistantEdits(confirm);
-            }
-#endif
-            if(confirm)
+            if(AccentButton("OK", ImVec2(button_width, 0)))
             {
                 m_usersettings.display_settings.font_size_index =
                     m_pending_font_size_index;
@@ -270,7 +239,7 @@ SettingsPanel::Render()
                     m_hotkeys_changed = false;
                 }
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-                ApplyAssistantTokenEdits();
+                ApplyAssistantEdits();
 #endif
                 ImGui::CloseCurrentPopup();
             }
@@ -297,14 +266,7 @@ SettingsPanel::Render()
             {
                 m_should_open = false;
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-                DiscardAssistantTokenEdits();
-                // Cancel restored the saved endpoint, so restore its list. OK
-                // refreshed it in ApplyAssistantTokenEdits, once a host change
-                // had removed the old key.
-                if(!m_settings_confirmed)
-                {
-                    RequestAssistantModels(true);
-                }
+                DiscardAssistantEdits();
 #endif
                 ImGui::CloseCurrentPopup();
             }

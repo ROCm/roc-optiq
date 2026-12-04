@@ -522,7 +522,28 @@ make_source_sampling_data()
     data.pc_sample_stall_reasons        = {
         { 1, 1, 85 }, { 1, 2, 15 }, { 2, 2, 30 }, { 2, 3, 10 }, { 3, 3, 50 }
     };
+    // An older database: it stores no per-line states, so source lines are derived
+    // from the instruction states above.
+    data.source_line_states = PcSamplingSourceLineStates::kNotSupported;
     return data;
+}
+
+// Gives the fixture the per-line states a newer database stores. Line 101 has one
+// state, line 102 two, line 103 one without progress counts or occupancy, and line
+// 201 is in the other file. None of the values is what grouping the instructions
+// would give.
+static void
+add_source_line_states(PcSamplingData& data)
+{
+    data.source_line_states        = PcSamplingSourceLineStates::kLoaded;
+    data.source_line_sample_states = {
+        { 11, 0, 500, 200, 300, 40.0, 90.0, 101 },
+        { 12, 0, 60, 60, 0, 10.0, 50.0, 102 },
+        { 13, 0, 40, 0, 40, 60.0, 100.0, 102 },
+        { 14, 0, 7, std::nullopt, std::nullopt, std::nullopt, 100.0, 103 },
+        { 15, 0, 9, 9, 0, 80.0, 100.0, 201 }
+    };
+    data.source_line_stall_reasons = { { 11, 2, 250 }, { 11, 3, 50 }, { 13, 3, 40 } };
 }
 
 TEST_CASE("Percentage display preserves zero and identifies unavailable measurements",
@@ -1261,6 +1282,187 @@ TEST_CASE("The maximum representable reason count remains valid at the boundary"
     CHECK(source[0].stall_reason_sample_count == UINT64_MAX);
     REQUIRE_FALSE(isa[0].stall_reasons.empty());
     CHECK(isa[0].stall_reasons[0].bar_share == 1.0);
+}
+
+TEST_CASE("Source lines show the per-line states a database stores",
+          "[isa][source][source-line-states]")
+{
+    using Availability  = IsaDataBuilder::SamplingAvailability;
+    PcSamplingData data = make_source_sampling_data();
+    add_source_line_states(data);
+    const auto prepared = IsaDataBuilder::PrepareSampling(data);
+
+    auto           rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    const uint64_t hottest =
+        IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared);
+    REQUIRE(rows.size() == 3);
+    CHECK(hottest == 500);
+
+    // Grouping instructions 10 and 20 would give this line 150 samples.
+    CHECK(rows[0].sample_counts.total_count == 500);
+    CHECK(rows[0].sample_counts.issue_count == 200);
+    CHECK(rows[0].sample_counts.stall_count == 300);
+    CHECK(rows[0].sampling.availability == Availability::kValid);
+    CHECK(rows[0].wave_occupancy.percent == Catch::Approx(40.0));
+    CHECK(rows[0].active_threads.percent == Catch::Approx(90.0));
+    REQUIRE(rows[0].stall_reasons.size() == 2);
+    CHECK(rows[0].stall_reasons[0].text == "ALU_DEPENDENCY");
+    CHECK(rows[0].stall_reasons[0].count == 250);
+    CHECK(rows[0].stall_reasons[1].text == "WAITCNT");
+    CHECK(rows[0].stall_reasons[1].count == 50);
+
+    // Several states on one line are summed and their percentages weighted.
+    CHECK(rows[1].sample_counts.total_count == 100);
+    CHECK(rows[1].sample_counts.issue_count == 60);
+    CHECK(rows[1].sample_counts.stall_count == 40);
+    CHECK(rows[1].wave_occupancy.percent == Catch::Approx(30.0));
+    CHECK(rows[1].active_threads.percent == Catch::Approx(70.0));
+    REQUIRE(rows[1].stall_reasons.size() == 1);
+    CHECK(rows[1].stall_reasons[0].count == 40);
+
+    // Unmeasured progress and occupancy stay missing beside a measured percentage.
+    CHECK(rows[2].sample_counts.total_count == 7);
+    CHECK(rows[2].sampling.availability == Availability::kMissing);
+    CHECK(rows[2].wave_occupancy.availability == Availability::kMissing);
+    CHECK(rows[2].active_threads.availability == Availability::kValid);
+    CHECK(rows[2].active_threads.percent == Catch::Approx(100.0));
+
+    auto other_rows = IsaDataBuilder::BuildSourceLines(data, 12);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(other_rows, data, 12, prepared) == 9);
+    CHECK(other_rows[0].sample_counts.total_count == 9);
+
+    // The ISA pane keeps its per-instruction values.
+    auto isa_rows = IsaDataBuilder::BuildInstructions(data, 1);
+    IsaDataBuilder::UpdateSampling(isa_rows, prepared);
+    CHECK(isa_rows[0].sample_counts.total_count == 100);
+    CHECK(isa_rows[1].sample_counts.total_count == 50);
+
+    // A selection reset hands the rows an empty snapshot, which clears them.
+    CHECK(IsaDataBuilder::UpdateSourceSampling(
+              rows, data, 11, IsaDataBuilder::PreparedSamplingData{}) == 0);
+    CHECK(rows[0].sample_counts.total_count == 0);
+    CHECK(rows[0].stall_reasons.empty());
+}
+
+TEST_CASE("Source lines are derived when no per-line states are stored",
+          "[isa][source][source-line-states]")
+{
+    using Availability  = IsaDataBuilder::SamplingAvailability;
+    PcSamplingData data = make_source_sampling_data();
+    auto           rows = IsaDataBuilder::BuildSourceLines(data, 11);
+
+    SECTION("A database without them groups the kernel's instructions")
+    {
+        REQUIRE(data.source_line_states == PcSamplingSourceLineStates::kNotSupported);
+        CHECK(IsaDataBuilder::UpdateSourceSampling(
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 150);
+        CHECK(rows[0].sample_counts.total_count == 150);
+        CHECK(rows[1].sample_counts.total_count == 75);
+    }
+    SECTION("Not-yet-read states leave the lines without values")
+    {
+        data.source_line_states = PcSamplingSourceLineStates::kNotLoaded;
+        CHECK(IsaDataBuilder::UpdateSourceSampling(
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 0);
+        CHECK(rows[0].sample_counts.total_count == 0);
+        CHECK(rows[0].sampling.availability == Availability::kMissing);
+        CHECK(rows[0].stall_reasons.empty());
+    }
+    SECTION("Failed read states leave the lines without values (no instruction fallback)")
+    {
+        // kFailed is distinct from kNotSupported: it must not fall back to
+        // instruction-derived values, which would differ from the stored ones on retry.
+        data.source_line_states = PcSamplingSourceLineStates::kFailed;
+        CHECK(IsaDataBuilder::UpdateSourceSampling(
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 0);
+        CHECK(rows[0].sample_counts.total_count == 0);
+        CHECK(rows[0].sampling.availability == Availability::kMissing);
+        CHECK(rows[0].stall_reasons.empty());
+    }
+    SECTION("An empty successful read groups the kernel's instructions")
+    {
+        data.source_line_states = PcSamplingSourceLineStates::kLoaded;
+        CHECK(IsaDataBuilder::UpdateSourceSampling(
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 150);
+        CHECK(rows[0].sample_counts.total_count == 150);
+        CHECK(rows[1].sample_counts.total_count == 75);
+    }
+}
+
+TEST_CASE("Per-line states share instruction validation and issued-sample normalization",
+          "[isa][source][source-line-states]")
+{
+    using Availability      = IsaDataBuilder::SamplingAvailability;
+    PcSamplingData data     = make_source_sampling_data();
+    data.source_line_states = PcSamplingSourceLineStates::kLoaded;
+    // The reasons of line 101 cover all of its samples, so its 80 issued samples are
+    // recorded as OTHER_WAIT. Line 102 reports more issued than total samples.
+    data.source_line_sample_states = { { 21, 0, 100, 80, 20, 50.0, 50.0, 101 },
+                                       { 22, 0, 10, 11, 0, 50.0, 50.0, 102 } };
+    data.source_line_stall_reasons = { { 21, 1, 85 }, { 21, 2, 15 } };
+
+    auto           rows    = IsaDataBuilder::BuildSourceLines(data, 11);
+    const uint64_t hottest = IsaDataBuilder::UpdateSourceSampling(
+        rows, data, 11, IsaDataBuilder::PrepareSampling(data));
+
+    REQUIRE(rows[0].stall_reasons.size() == 2);
+    CHECK(rows[0].stall_reason_sample_count == 20);
+    CHECK(rows[0].stall_reasons[0].text == "ALU_DEPENDENCY");
+    CHECK(rows[0].stall_reasons[0].count == 15);
+    CHECK(rows[0].stall_reasons[1].kind == IsaDataBuilder::StallReasonKind::kOtherWait);
+    CHECK(rows[0].stall_reasons[1].count == 5);
+
+    // An invalid line neither draws a bar nor sets the scale for the others.
+    CHECK(rows[1].sampling.availability == Availability::kInvalid);
+    CHECK(hottest == 100);
+}
+
+TEST_CASE("A kernel with instructions and no source file lacks source mapping", "[isa]")
+{
+    PcSamplingData data = make_isa_data();
+
+    // Nothing can be said before both layers were read.
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+    data.isa_state = PcSamplingLayerState::kRead;
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+    data.source_state = PcSamplingLayerState::kFailed;
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+
+    data.source_state = PcSamplingLayerState::kRead;
+    CHECK(IsaDataBuilder::SourceMappingMissing(data));
+
+    data.source_files.emplace_back();
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+
+    // A kernel without instructions has nothing to map.
+    data.source_files.clear();
+    data.code_objects.clear();
+    CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
+}
+
+TEST_CASE("Samples without a line number are reported per source file", "[isa]")
+{
+    PcSamplingData data               = make_isa_data();
+    data.unattributed_samples_by_file = { { 1, 24026 }, { 2, 1 } };
+
+    // The counts belong to the stored per-line states; without them there is
+    // nothing to report.
+    data.source_line_states = PcSamplingSourceLineStates::kNotSupported;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
+    data.source_line_states = PcSamplingSourceLineStates::kNotLoaded;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
+    data.source_line_states = PcSamplingSourceLineStates::kFailed;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 0);
+
+    data.source_line_states = PcSamplingSourceLineStates::kLoaded;
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 1) == 24026);
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 2) == 1);
+    CHECK(IsaDataBuilder::UnattributedSampleCount(data, 3) == 0);
+
+    CHECK(IsaDataBuilder::FormatUnattributedSamples(24026) ==
+          "24,026 samples without a line number");
+    CHECK(IsaDataBuilder::FormatUnattributedSamples(1) ==
+          "1 sample without a line number");
 }
 
 }  // namespace View

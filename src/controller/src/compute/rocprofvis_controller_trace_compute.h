@@ -124,6 +124,26 @@ private:
                                                uint64_t                 kernel_id,
                                                PcSampling&              output);
 
+    // Fetches the sample states the database attributes to source lines. Returns
+    // NotSupported, without touching the output, when it stores none.
+    rocprofvis_dm_result_t FetchSourceLineSampleStates(rocprofvis_dm_database_t db,
+                                                       Future*                  future,
+                                                       uint64_t                 kernel_id,
+                                                       PcSampling&              output);
+
+    // Fetches, per source file, the samples the database stores without a line
+    // number. Part of the source-line state group.
+    rocprofvis_dm_result_t FetchUnattributedSourceSamples(rocprofvis_dm_database_t db,
+                                                          Future*                  future,
+                                                          uint64_t                 kernel_id,
+                                                          PcSampling&              output);
+
+    rocprofvis_dm_result_t FetchSourceLineStalls(rocprofvis_dm_database_t db,
+                                                 Future* future, uint64_t kernel_id,
+                                                 PcSampling& output);
+    rocprofvis_dm_result_t FetchStallReasonLookups(
+        rocprofvis_dm_database_t db, Future* future, uint64_t kernel_id, PcSampling& output,
+        rocprofvis_db_compute_use_case_enum_t use_case);
     rocprofvis_dm_result_t FetchStalls(rocprofvis_dm_database_t db,
                                        Future*                  future,
                                        uint64_t                 kernel_id,
@@ -153,9 +173,12 @@ private:
                                                     Future* future, uint64_t kernel_id,
                                                     bool include_instruction_samples,
                                                     PcSampling& output);
+    // source_line_rows selects the source-line property mapping for a query that
+    // reuses the instruction-state column ids.
     void StorePcSamplingRows(PcSampling&           output,
                              rocprofvis_property_t count_property,
-                             const QueryDataStore&  data_store);
+                             const QueryDataStore&  data_store,
+                             bool                   source_line_rows = false);
     void StoreInstructionTypeLookupMap(PcSampling&          output,
                                        const QueryDataStore& data_store);
 

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "icons/rocprovfis_icon_defines.h"
 #include "imgui_internal.h"
 
 #include "widgets/rocprofvis_gui_helpers.h"
@@ -331,6 +332,7 @@ void
 SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
+    m_sampling_renderer.SetWorkloadWide(!sampling.source_lines.counts.empty());
     m_hottest_samples =
         IsaDataBuilder::UpdateSourceSampling(m_lines, data, m_source_file_uuid, sampling);
 }
@@ -340,7 +342,14 @@ SourceCodeWidget::Render()
 {
     if(m_lines.empty())
     {
-        RenderEmptyState("source code", "No file loaded");
+        if(m_source_mapping_missing)
+        {
+            RenderSourceMappingMissing();
+        }
+        else
+        {
+            RenderEmptyState("source code", "No file loaded");
+        }
         return;
     }
 
@@ -392,6 +401,33 @@ SourceCodeWidget::Render()
 }
 
 void
+SourceCodeWidget::SetSourceMappingMissing(bool missing)
+{
+    m_source_mapping_missing = missing;
+}
+
+void
+SourceCodeWidget::RenderSourceMappingMissing()
+{
+    constexpr const char* WARNING = "Source file mapping is not available for this kernel.";
+    constexpr const char* ADVICE =
+        "Compile the kernel with debug symbols (-g) and profile again to see "
+        "source lines.";
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImU32       color = m_settings.GetColor(Colors::kTextWarning);
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    // Grouped so the advice lines up under the warning, not under the icon.
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", WARNING);
+    ImGui::TextUnformatted(ADVICE);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+}
+
+void
 SourceCodeWidget::SetupColumns()
 {
     ImGui::TableSetupColumn(
@@ -400,7 +436,7 @@ SourceCodeWidget::SetupColumns()
             ImGuiTableColumnFlags_NoReorder | ImGuiTableColumnFlags_WidthFixed,
         m_line_num_width);
 
-    m_sampling_renderer.SetupColumns();
+    m_sampling_renderer.SetupColumns(SamplingStateRenderer::CodePane::kSource);
     ImGui::TableSetupColumn("Source code", ImGuiTableColumnFlags_NoHide |
                                                ImGuiTableColumnFlags_WidthStretch);
 }

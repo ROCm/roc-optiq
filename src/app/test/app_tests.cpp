@@ -1556,6 +1556,180 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(selected != auto_kernel);
     };
 
+    // The ISA View's source pane shows the per-source-line PC sampling values a
+    // database stores, and derives them only when it stores none. Walks every kernel
+    // of the selected workload and checks the pane's rows against the data model,
+    // the warning for samples without a line number against the stored count, and
+    // the missing-source-mapping advice against the kernel's source file list.
+    t = IM_REGISTER_TEST(e, "app", "compute_isa_source_pane_matches_model");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        TabContainer*     tc  = ComputeViewTestPeer{*cv}.TabContainerPtr();
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(tc != nullptr);
+        IM_CHECK(sel != nullptr);
+        if (tc == nullptr || sel == nullptr) return;
+
+        const std::vector<const TabItem*> tabs = tc->GetTabs();
+        const auto isa_tab_it =
+            std::find_if(tabs.begin(), tabs.end(), [](const TabItem* tab) {
+                return tab && tab->m_id == ComputeIsaView::TAB_ID;
+            });
+        if (isa_tab_it == tabs.end())
+        {
+            ctx->LogWarning("SKIP: no ISA View tab in this build");
+            return;
+        }
+        if (!(*isa_tab_it)->m_enabled)
+        {
+            ctx->LogWarning("SKIP: ISA View tab is disabled (no kernel has ISA lines)");
+            return;
+        }
+        ComputeIsaView* isa = dynamic_cast<ComputeIsaView*>((*isa_tab_it)->m_widget.get());
+        IM_CHECK(isa != nullptr);
+        if (isa == nullptr) return;
+
+        ctx->Yield(3);
+        const TabItem*    previous_tab    = tc->GetActiveTab();
+        const std::string previous_tab_id = previous_tab ? previous_tab->m_id : std::string();
+        const uint32_t    workload        = sel->GetSelectedWorkload();
+        const uint32_t    auto_kernel     = sel->GetSelectedKernel();
+        IM_CHECK(workload != ComputeSelection::INVALID_SELECTION_ID);
+        IM_CHECK(auto_kernel != ComputeSelection::INVALID_SELECTION_ID);
+
+        // The view renders, and so fetches, only while its tab is active.
+        tc->SetActiveTab(ComputeIsaView::TAB_ID);
+        ctx->Yield(3);
+
+        // Generous bound for three small queries per kernel; a view that never
+        // settles is reported instead of hanging the run.
+        constexpr int ISA_SETTLE_FRAME_CAP = 1200;
+        size_t kernels_read      = 0;
+        size_t kernels_unsettled = 0;
+        size_t states_not_loaded = 0;
+        size_t rows_checked      = 0;
+        size_t rows_sampled      = 0;
+        size_t rows_mismatched   = 0;
+        size_t warnings_shown      = 0;
+        size_t warnings_mismatched = 0;
+        size_t advice_shown        = 0;
+        size_t advice_mismatched   = 0;
+        const bool source_was_visible = ComputeIsaViewTestPeer{*isa}.SourcePaneVisible();
+        if (!source_was_visible)
+        {
+            ctx->ItemClick("//Main Window/**/Show Source Code");
+        }
+        const std::vector<const KernelInfo*> kernels =
+            cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload);
+        for (const KernelInfo* kernel : kernels)
+        {
+            if (kernel == nullptr || !kernel->has_isa_lines) continue;
+            sel->SelectKernel(kernel->id);
+            bool settled = false;
+            for (int frame = 0; frame < ISA_SETTLE_FRAME_CAP && !settled; ++frame)
+            {
+                ctx->Yield();
+                const ComputeIsaViewTestPeer peer{*isa};
+                settled = peer.KernelId() == kernel->id && peer.LayersSettled();
+            }
+            if (!settled)
+            {
+                ++kernels_unsettled;
+                continue;
+            }
+
+            const PcSamplingData& data = kernel->pc_sampling_data;
+            if (data.stalls_state != PcSamplingLayerState::kRead) continue;
+            ++kernels_read;
+            // A completed sampling read always says whether the database stores
+            // per-line states; kNotLoaded or kFailed would silently blank the pane.
+            if (data.source_line_states == PcSamplingSourceLineStates::kNotLoaded ||
+                data.source_line_states == PcSamplingSourceLineStates::kFailed)
+            {
+                ++states_not_loaded;
+            }
+
+            // The warning shows the stored count of the selected file, and stays
+            // hidden for a database without per-line states.
+            ctx->Yield();
+            uint64_t expected_unattributed = 0;
+            if (data.source_line_states == PcSamplingSourceLineStates::kLoaded)
+            {
+                const auto stored_unattributed = data.unattributed_samples_by_file.find(
+                    ComputeIsaViewTestPeer{*isa}.SelectedSourceFileUuid());
+                if (stored_unattributed != data.unattributed_samples_by_file.end())
+                {
+                    expected_unattributed = stored_unattributed->second;
+                }
+            }
+            const uint64_t shown_unattributed =
+                ComputeIsaViewTestPeer{*isa}.UnattributedSampleCount();
+            if (shown_unattributed > 0) ++warnings_shown;
+            if (shown_unattributed != expected_unattributed) ++warnings_mismatched;
+
+            // A kernel whose source read brought back no file gets the advice to
+            // build with debug symbols instead of an empty pane.
+            if (const SourceCodeWidget* pane = ComputeIsaViewTestPeer{*isa}.SourceWidgetPtr())
+            {
+                const bool expected_advice = data.isa_state == PcSamplingLayerState::kRead &&
+                                             data.source_state == PcSamplingLayerState::kRead &&
+                                             data.source_files.empty();
+                const bool shown_advice = SourceCodeWidgetTestPeer{*pane}.SourceMappingMissing();
+                if (shown_advice) ++advice_shown;
+                if (shown_advice != expected_advice) ++advice_mismatched;
+            }
+
+            if (data.source_line_states != PcSamplingSourceLineStates::kLoaded ||
+                data.source_line_sample_states.empty())
+            {
+                continue;
+            }
+
+            std::unordered_map<uint64_t, uint64_t> stored_samples_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+            {
+                stored_samples_by_line[state.source_line_uuid] += state.total_count;
+            }
+            const SourceCodeWidget* source = ComputeIsaViewTestPeer{*isa}.SourceWidgetPtr();
+            if (source == nullptr) continue;
+            for (const IsaDataBuilder::SourceRow& row : SourceCodeWidgetTestPeer{*source}.Rows())
+            {
+                const auto     stored   = stored_samples_by_line.find(row.id);
+                const uint64_t expected = stored != stored_samples_by_line.end() ? stored->second : 0;
+                ++rows_checked;
+                if (expected > 0) ++rows_sampled;
+                if (row.sample_counts.total_count != expected) ++rows_mismatched;
+            }
+        }
+
+        // Restore, THEN assert: IM_CHECK returns early on failure, and the kernel
+        // selection and active tab are shared with the other compute tests.
+        const bool source_was_tested = ComputeIsaViewTestPeer{*isa}.SourcePaneVisible();
+        if (!source_was_visible && source_was_tested)
+        {
+            ctx->ItemClick("//Main Window/**/Hide Source Code");
+        }
+        sel->SelectKernel(auto_kernel);
+        if (!previous_tab_id.empty()) tc->SetActiveTab(previous_tab_id);
+        ctx->Yield(3);
+
+        ctx->LogInfo("ISA source pane: %d kernels read, %d rows checked, %d with stored samples, "
+                     "%d warnings for samples without a line number, %d kernels without "
+                     "source mapping",
+                     static_cast<int>(kernels_read), static_cast<int>(rows_checked),
+                     static_cast<int>(rows_sampled), static_cast<int>(warnings_shown),
+                     static_cast<int>(advice_shown));
+        IM_CHECK(source_was_tested);
+        IM_CHECK(kernels_read > 0);
+        IM_CHECK(kernels_unsettled == 0);
+        IM_CHECK(states_not_loaded == 0);
+        IM_CHECK(rows_mismatched == 0);
+        IM_CHECK(warnings_mismatched == 0);
+        IM_CHECK(advice_mismatched == 0);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "sys_event_search_finds_results");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {

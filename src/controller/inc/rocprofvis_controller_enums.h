@@ -1066,9 +1066,52 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
     kRPVControllerPCSamplingSampleStatesLoaded,
     kRPVControllerPCSamplingStallDetailsLoaded,
 
+    // Sample states owned by a source line, and their stall reasons, for databases
+    // that store them. Read-only uint64 status first: one of
+    // rocprofvis_controller_pc_sampling_source_line_status_t. Reason lookup text is
+    // shared with the instruction states.
+    kRPVControllerPCSamplingSourceLineStatesStatus,
+    kRPVControllerPCSamplingNumSourceLineSampleStates,
+    kRPVControllerPCSamplingSourceLineSampleStateUuid,
+    kRPVControllerPCSamplingSourceLineSampleStateSourceLineUuid,
+    kRPVControllerPCSamplingSourceLineSampleStateTotalCount,
+    kRPVControllerPCSamplingSourceLineSampleStateIssueCount,
+    kRPVControllerPCSamplingSourceLineSampleStateStallCount,
+    kRPVControllerPCSamplingSourceLineSampleStateActiveThreadPercent,
+    kRPVControllerPCSamplingSourceLineSampleStateWaveOccupancyPercent,
+    kRPVControllerPCSamplingNumSourceLineStallReasons,
+    kRPVControllerPCSamplingSourceLineStallReasonUuid,
+    kRPVControllerPCSamplingSourceLineStallReasonStateUuid,
+    kRPVControllerPCSamplingSourceLineStallReasonLookupUuid,
+    kRPVControllerPCSamplingSourceLineStallReasonCount,
+
+    // Per source file, the samples the database could not attribute to a line
+    // number. Loaded together with the source-line sample states, so they are
+    // valid whenever kRPVControllerPCSamplingSourceLineStatesStatus is Loaded.
+    kRPVControllerPCSamplingNumUnattributedSourceSamples,
+    kRPVControllerPCSamplingUnattributedSourceFileUuid,
+    kRPVControllerPCSamplingUnattributedSampleCount,
+
     __kRPVControllerPCSamplingPropertiesLast
 
 } rocprofvis_controller_pc_sampling_data_properties_t;
+
+/*
+ * Value of kRPVControllerPCSamplingSourceLineStatesStatus.
+ */
+typedef enum rocprofvis_controller_pc_sampling_source_line_status_t : uint32_t
+{
+    // Not fetched yet.
+    kRPVControllerPcSamplingSourceLineStatusNotLoaded,
+    // The fetch ran but failed; the data is unavailable. Distinct from NotLoaded
+    // so the view can offer retry and avoid falling back to instruction-derived values.
+    kRPVControllerPcSamplingSourceLineStatusFailed,
+    // The database stores no source-line sample states, so a caller has to derive
+    // per-line values from the instruction states.
+    kRPVControllerPcSamplingSourceLineStatusNotSupported,
+    // The source-line sample states are loaded. The list may be empty.
+    kRPVControllerPcSamplingSourceLineStatusLoaded,
+} rocprofvis_controller_pc_sampling_source_line_status_t;
 
 /*
  * Arguments for fetching metric values.

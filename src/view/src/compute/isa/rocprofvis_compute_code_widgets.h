@@ -99,8 +99,12 @@ public:
               const IsaDataBuilder::PreparedSamplingData& sampling);
     void UpdateSampling(const PcSamplingData&                       data,
                         const IsaDataBuilder::PreparedSamplingData& sampling);
+    // Replaces the empty pane with the advice to build with debug symbols.
+    void SetSourceMappingMissing(bool missing);
 
 private:
+    friend struct SourceCodeWidgetTestPeer;
+
     enum class SourceColumn : int32_t
     {
         kLineNumber,
@@ -119,11 +123,13 @@ private:
     void SetupColumns();
     void RenderHeaders();
     void RenderLine(uint32_t index);
+    void RenderSourceMappingMissing();
 
     using SourceRow = IsaDataBuilder::SourceRow;
 
     uint64_t m_source_file_uuid    = 0;
     uint64_t m_largest_line_number = 0;
+    bool     m_source_mapping_missing = false;
 
     std::vector<SourceRow> m_lines;
 };

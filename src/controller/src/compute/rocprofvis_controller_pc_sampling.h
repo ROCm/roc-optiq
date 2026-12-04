@@ -33,6 +33,9 @@ public:
     rocprofvis_result_t SetString(rocprofvis_property_t property, uint64_t index, char const* value) final;
 
     bool QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocprofvis_property_t& property, rocprofvis_controller_primitive_type_t& type) const;
+    // Same mapping for the source-line state and reason queries, which reuse the
+    // instruction-state column ids but fill the source-line rows.
+    bool SourceLineQueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocprofvis_property_t& property, rocprofvis_controller_primitive_type_t& type) const;
 
 private:
     friend class ComputeTrace;
@@ -133,6 +136,25 @@ private:
         uint64_t    instruction_sample_lookup_uuid = 0;
         std::string text;
     };
+    // A sample state the database attributes to a source line. Its counts cover
+    // every instruction in the workload that touches the line, not one kernel.
+    struct SourceLineSampleState
+    {
+        uint64_t                pc_sample_state_uuid = 0;
+        uint64_t                source_line_uuid     = 0;
+        uint64_t                total_count          = 0;
+        std::optional<uint64_t> issue_count;
+        std::optional<uint64_t> stall_count;
+        std::optional<double>   active_thread_percent;
+        std::optional<double>   wave_occupancy_percent;
+    };
+    // The samples of one source file that have no line number, workload-wide like
+    // the source-line states.
+    struct UnattributedSourceSamples
+    {
+        uint64_t source_file_uuid = 0;
+        uint64_t sample_count     = 0;
+    };
 
     std::vector<SourceFile>                m_source_files;
     std::vector<SourceLine>                m_source_lines;
@@ -146,6 +168,9 @@ private:
     std::vector<InstructionTypeLookup>     m_instruction_type_lookups;
     std::vector<InstructionSample>         m_instruction_samples;
     std::vector<InstructionSampleLookup>   m_instruction_sample_lookups;
+    std::vector<SourceLineSampleState>     m_source_line_sample_states;
+    std::vector<PcSampleStallReason>       m_source_line_stall_reasons;
+    std::vector<UnattributedSourceSamples> m_unattributed_source_samples;
 
     std::unordered_map<uint64_t, std::string>             m_instruction_type_lookup_map;
     std::unordered_map<uint64_t, std::vector<SourceLine>> m_source_line_cache;
@@ -163,6 +188,11 @@ private:
     bool m_pc_sample_states_loaded    = false;
     bool m_stalls_loaded              = false;
     bool m_instruction_samples_loaded = false;
+    bool m_source_line_stalls_loaded = false;
+    // NotLoaded until the source-line state query and the unattributed-sample query
+    // succeed, or the database turns out not to store such states.
+    rocprofvis_controller_pc_sampling_source_line_status_t m_source_line_states_status =
+        kRPVControllerPcSamplingSourceLineStatusNotLoaded;
 
     // Fetches populate independent data sets. Layer-owned locks allow consumers
     // to read a completed layer while unrelated layers are still loading.

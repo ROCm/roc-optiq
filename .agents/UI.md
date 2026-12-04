@@ -1737,7 +1737,8 @@ The ISA implementation is organized as follows:
   updates source mappings and sampling independently, and prepares count validity,
   percentages, reason identities, formatted legend counts, and reason/bar shares.
   `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
-  normalized reason counts, and lookup names. It holds no pointers into controller
+  normalized reason counts, and lookup names, plus the database's per-source-line
+  values (`source_lines`) when it stores them. It holds no pointers into controller
   result vectors. ISA and source projections consume the same const prepared data.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
@@ -1784,8 +1785,32 @@ After trace metadata loads, `ComputeView` disables the ISA View tab and
 shows a tooltip without constructing its widget when no kernel in the database
 has ISA lines. The availability flag is initialized once with the other
 data-dependent tab states.
-`RenderControlPanel()` hosts the source-file dropdown, an always-visible
-Experimental notice, and the source-code visibility control, in that order.
+`RenderControlPanel()` hosts the source-file dropdown, the warning for samples
+without a line number, an always-visible Experimental notice, and the
+source-code visibility control, in that order.
+`RenderUnattributedSamplesNotice()` draws the warning right after the dropdown:
+the `ICON_INFORMATION` glyph and a label such as `24,026 samples without a line
+number` in `Colors::kTextWarning`, with a tooltip explaining that the samples
+belong to instructions whose debug information names the file but no line and
+that the count is workload-wide. It is shown only when the dropdown is shown and
+`m_unattributed_sample_count` is above zero. `Update()` recomputes that count
+every frame through `UpdateUnattributedSampleCount()`: zero unless the sampling
+layer is loaded, otherwise `IsaDataBuilder::UnattributedSampleCount` for the
+selected file. So the warning is absent while sampling loads or after it fails,
+for databases without per-line states, and for a kernel that has no instruction
+in the file without a line number. `IsaDataBuilder::FormatUnattributedSamples`
+owns the label text.
+
+When a kernel has ISA but no source file, the source pane shows a warning in
+place of its `No file loaded` empty state: `Source file mapping is not available
+for this kernel.` in `Colors::kTextWarning` with the `ICON_INFORMATION` glyph,
+followed by the advice to compile the kernel with debug symbols (`-g`) and
+profile again. `SourceCodeWidget::RenderSourceMappingMissing()` owns the text.
+`ComputeIsaView::UpdateSourceMappingNotice()` sets the flag every frame through
+`SourceCodeWidget::SetSourceMappingMissing`: true only when both the ISA and
+source fetches are loaded and `IsaDataBuilder::SourceMappingMissing` holds
+(both layers read, at least one instruction, no source file). While a layer is
+loading or failed the pane keeps its loading and retry states.
 `RenderDevelopmentNotice(button_width)` owns the notice text, icon, tooltip,
 and layout. It groups the `ICON_INFORMATION` glyph (`PanelIcon`, dim text
 color) with the label and places that group immediately after the source-file
@@ -1818,6 +1843,12 @@ independent layers:
   active-thread percentages, together with the stall-reason rows and lookup text.
   A controller getter returns `kRocProfVisResultNotLoaded` for an unmeasured count
   or percentage, and `DataProvider` preserves that distinction with `std::optional`.
+  The same request carries the sample states a newer database attributes to
+  source lines, with their stall reasons. `DataProvider` copies them into
+  `PcSamplingData::source_line_sample_states` and `source_line_stall_reasons`,
+  apart from the instruction lists, and records `source_line_states`
+  (`PcSamplingSourceLineStates`): `kLoaded`, `kNotSupported` for a database
+  that stores none, or `kNotLoaded` when the read has not happened or failed.
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
@@ -2003,9 +2034,52 @@ and Source code, hidden by default, and independently enabled through the header
 context menu. Source text remains selectable and copyable with any visible metrics.
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
-numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
-source line in the selected file, using the highest `frame_index` mapping per
-instruction, consistently with ISA correlation. `BuildSourceLocations` groups all
+numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
+`PreparedSamplingData::source_line_states`:
+
+- `kLoaded` with rows - the per-line states the database stores
+  (`PreparedSamplingData::source_lines`, keyed by source-line UUID). They are shown
+  as stored, so the source pane agrees with ROCm Compute Profiler's own report. A
+  stored state counts every instruction in the workload whose inline chain touches
+  the line, at any frame and in any kernel. The values are therefore workload-wide:
+  they can exceed the kernel's own samples and do not add up to the ISA pane's
+  totals. A line without a stored state shows no samples, even when its
+  instructions were sampled. The profiler's per-source-line CSV
+  (`<file>_pc_sampling.csv`) reads the same rows, so known lines match it. Its
+  `?` row for the selected file is reported by the control-panel warning.
+  The Source pane marks the Sampling State, Wave occupancy %, and Active threads %
+  headers with the yellow information icon when they use stored per-line states.
+  Their tooltips identify the samples as workload-wide, including when the selected
+  kernel shares a line and has no ISA samples of its own.
+- `kNotSupported` or `kLoaded` with no rows - `GroupSamplingByHighestFrame` sums all
+  sampled instructions with the same primary source line in the selected file,
+  using the highest `frame_index` mapping per instruction, consistently with ISA
+  correlation.
+- `kNotLoaded` - the states were not read, or failed to load. Lines get no values.
+  The view does not fall back to grouping instructions, which would show numbers
+  that differ from the stored ones.
+
+`PrepareSampling` builds the instruction values and the stored per-line values
+with the same code: `AggregateSampleCounts` and `BuildStallReasonCounts` take a
+`PcSampleState` list and its owner field (`instruction_uuid` or
+`source_line_uuid`). Count validation, checked addition, weighted percentages and
+OTHER_WAIT normalization are therefore identical for both. Highlighting, scrolling
+and clicks between the panes use the highest frame in every case.
+
+`ComputeIsaView` and `SourceCodeWidget` grant test-peer friendship
+(`ComputeIsaViewTestPeer`, `SourceCodeWidgetTestPeer` in `src/view/test/`). The UI
+test `compute_isa_source_pane_matches_model` (`src/app/test/app_tests.cpp`, built
+with `ROCPROFVIS_ENABLE_UI_TESTS`) opens the ISA View, selects each kernel of the
+workload, waits for the three layers to settle, and checks that every source row
+shows the stored per-line samples from `PcSamplingData` when the database has
+them. It also fails if a completed sampling read leaves `source_line_states` at
+`kNotLoaded`, or if the count in the warning for samples without a line number
+differs from the stored count of the selected file (zero, so no warning, when the
+database stores none), or if the missing-source-mapping warning is shown for a
+kernel that has source files or hidden for one that has none. It skips when no
+kernel has ISA lines.
+
+`BuildSourceLocations` groups all
 recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
 stable-sorted by ascending `frame_index`, in a `SourceFramesByInstruction` map.
 Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs
@@ -2021,8 +2095,8 @@ line number is unknown stays in the chain with its file UUID and source-line
 UUID 0. When that is the highest frame the instruction is unmapped; it does not
 fall back to an inlined frame. Widgets use the highest frame for highlighting,
 scroll indexing, and clicks; they do not cache a second pair of source IDs.
-Sampling attributes each instruction to that one frame, so duplicate mappings
-and inline frames cannot double-count observations. Instructions without a
+For an older database, sampling attributes each instruction to that one frame, so
+duplicate mappings and inline frames cannot double-count observations. Instructions without a
 primary mapping or belonging to other files do not contribute. Source aggregation operates on
 source correlations and sample states, so it also works when these layers arrive
 before the ISA instruction text. Issued-sample normalization occurs per sample
@@ -2118,6 +2192,25 @@ sampling request, except cancellation or a superseded request. It copies only
 completed query groups into `PcSamplingData`; reasons are published together with
 their lookups. Explicit completion flags distinguish successful empty results from
 failed queries. The view prepares any retained sample counts for both panes.
+
+Source-line states use the same `PcSampleState` row with `source_line_uuid` set
+in place of `instruction_uuid`. They are copied only when the controller reports
+`kRPVControllerPcSamplingSourceLineStatusLoaded`, and their reasons only together
+with the stall details; any other status clears both lists. They never enter
+`pc_sample_states`: those rows are summed into kernel totals, while a source-line
+state already counts every instruction in the workload that touches its line.
+`DataProvider::LoadPcSampleStates` and `LoadPcSampleStallReasons` read either
+list through a small table of controller property IDs
+(`PcSampleStateProperties`, `PcSampleStallReasonProperties`), so the
+instruction and source-line lists share one loader.
+
+`PcSamplingData::unattributed_samples_by_file` maps a source-file UUID to the
+samples the database stores for that file without a line number (the `?` row of
+the profiler's per-source-line CSV). It is filled and cleared together with the
+source-line states, so it is meaningful only when `source_line_states` is
+`kLoaded`. The count is workload-wide. A file is listed only when the selected
+kernel has an instruction in it without a line number, so a file missing from
+the map has nothing to warn about for this kernel.
 
 If sample counts loaded but stall details failed, Sampling State displays neutral
 total-sample bars with formatted sample counts and the existing hottest-row
@@ -4193,7 +4286,8 @@ All under `agenticprofiling/`, compiled only with
 - `ComputeDataModel`, `ComputeKernelSelectionTable` ->
   `model/compute/rocprofvis_compute_data_model.h`.
 - `AvailableMetrics`, `PcSampleState`, `PcSampleStallReason`,
-  `PcSampleStallReasonLookup`, `PcSamplingLayerState`, `InstructionSourceLine`,
+  `PcSampleStallReasonLookup`, `PcSamplingLayerState`,
+  `PcSamplingSourceLineStates`, `InstructionSourceLine`,
   `InstructionLine`, `KernelSymbol`, `CodeObjectStore`, `SourceLine`,
   `SourceFile`, `PcSamplingData`, `KernelInfo`, `WorkloadInfo`,
   `MetricValue`, `MetricId`, `MetricIdHash`, `Point`, `ComputeTableInfo` ->

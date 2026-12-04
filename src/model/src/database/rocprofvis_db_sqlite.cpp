@@ -575,7 +575,12 @@ int SqliteDatabase::Sqlite3Exec(sqlite3* db, const char* query,
             }
         }
 
-        sqlite3_finalize(stmt);
+        // Finalize reports errors from stepping, including errors after rows arrived.
+        const int finalize_result = sqlite3_finalize(stmt);
+        if(rc == SQLITE_OK)
+        {
+            rc = finalize_result;
+        }
     }
     sqlite3_mutex_leave(sqlite3_db_mutex(db));
     if(callback_params->future != nullptr)
@@ -615,7 +620,7 @@ rocprofvis_dm_result_t  SqliteDatabase::ExecuteSQLQuery(DbInstance* db_instance,
     int rc = Sqlite3Exec(conn, query, (RpvSqliteCallback)params->callback, params);
     if(rc != SQLITE_OK)
     {
-        if (rc == SQLITE_ABORT)
+        if (rc == SQLITE_ABORT || rc == SQLITE_INTERRUPT)
         {
             result = kRocProfVisDmResultDbAbort;
         } else

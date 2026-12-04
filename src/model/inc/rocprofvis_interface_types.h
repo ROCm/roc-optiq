@@ -636,6 +636,12 @@ typedef enum rocprofvis_db_compute_column_enum_t
     kRPVComputeColumnMetadataGitVersion,
     kRPVComputeColumnMetadataSchemaVersion,
     kRPVComputeColumnPcSamplingInstructionLineInstructionType,
+    // Source line that owns a PC sample state; only the source-line state use cases
+    // return it. Appended to preserve the numeric values of this public enum.
+    kRPVComputeColumnPcSampleStateSourceLineUuid,
+    // A source file and the PC samples of it that have no line number.
+    kRPVComputeColumnPcSamplingUnattributedSourceFileUuid,
+    kRPVComputeColumnPcSamplingUnattributedSampleCount,
 } rocprofvis_db_compute_column_enum_t;
 
 // Compute database query use case enumerations
@@ -666,6 +672,14 @@ typedef enum rocprofvis_db_compute_use_case_enum_t
     kRPVComputeFetchKernelInstructionSamples,
     kRPVComputeFetchKernelInstructionSampleLookups,
     kRPVComputeFetchMetadata,
+    // PC sample states and stall reasons owned by a source line instead of an
+    // instruction. Not supported by databases without that ownership.
+    kRPVComputeFetchKernelSourceLinePcSampleStates,
+    kRPVComputeFetchKernelSourceLinePcSampleStallReasons,
+    // Per source file, the PC samples the database could not attribute to a line
+    // number. Not supported by databases without source-line sample states.
+    kRPVComputeFetchKernelUnattributedSourceSamples,
+    kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups,
 } rocprofvis_db_compute_use_case_enum_t;
 
 // Compute database query parameter enumeration

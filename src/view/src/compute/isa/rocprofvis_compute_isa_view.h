@@ -38,6 +38,8 @@ public:
     void Render() override;
 
 private:
+    friend struct ComputeIsaViewTestPeer;
+
     struct PcSamplingFetchState
     {
         bool          queued        = false;
@@ -78,6 +80,7 @@ private:
 
     void RenderControlPanel();
     void RenderDevelopmentNotice(float button_width);
+    void RenderUnattributedSamplesNotice();
     void RenderSourceFileDropdown();
     void SubscribeToEvents();
     void SelectWorkload(uint32_t workload_id);
@@ -96,6 +99,8 @@ private:
     void RefreshCodeWidgets(PcSamplingLayer layer);
     void RefreshSourceWidget();
     void UpdateWidgetLoadStates();
+    void UpdateUnattributedSampleCount();
+    void UpdateSourceMappingNotice();
     void RetryFailedLayers();
     void NotifyLoadFailure(PcSamplingLayer layer);
     void OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
@@ -121,6 +126,9 @@ private:
     PcSamplingFetchState m_stalls;
     IsaDataBuilder::PreparedSamplingData m_sampling_data;
     bool                                 m_sample_counts_loaded = false;
+    // Samples of the selected source file that have no line number. Zero hides
+    // the warning in the control panel.
+    uint64_t m_unattributed_sample_count = 0;
 
     LineSelection m_line_selection;
 

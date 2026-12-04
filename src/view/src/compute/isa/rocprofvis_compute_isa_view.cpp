@@ -386,6 +386,18 @@ ComputeIsaView::OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
     {
         NotifyLoadFailure(layer);
     }
+    // Source-line queries run inside the stalls fetch and can fail while the
+    // stalls layer itself succeeds. Notify separately so the user knows to retry.
+    if(layer == PcSamplingLayer::kStalls &&
+       state.status == CodeLoadState::kLoaded &&
+       kernel_info->pc_sampling_data.source_line_states ==
+           PcSamplingSourceLineStates::kFailed)
+    {
+        constexpr double NOTIFICATION_DURATION_SECONDS = 5.0;
+        NotificationManager::GetInstance().Show(
+            "Source-line data could not be loaded. Use Retry in the source pane.",
+            NotificationLevel::Warning, NOTIFICATION_DURATION_SECONDS);
+    }
 }
 
 void
@@ -576,7 +588,23 @@ ComputeIsaView::UpdateWidgetLoadStates()
         sampling_state = SamplingLoadState::kFailed;
     }
     m_isa.widget->SetSamplingLoadState(sampling_state);
-    m_source.widget->SetSamplingLoadState(sampling_state);
+
+    // The source pane has an additional failure mode: source-line queries ran
+    // as part of the stalls fetch but failed independently. Keep the ISA widget
+    // at kReady; set the source widget to kFailed so the retry button appears.
+    SamplingLoadState source_sampling_state = sampling_state;
+    if(sampling_state == SamplingLoadState::kReady)
+    {
+        const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+            m_current_workload_id, m_current_kernel_id);
+        if(kernel_info &&
+           kernel_info->pc_sampling_data.source_line_states ==
+               PcSamplingSourceLineStates::kFailed)
+        {
+            source_sampling_state = SamplingLoadState::kFailed;
+        }
+    }
+    m_source.widget->SetSamplingLoadState(source_sampling_state);
 }
 
 void
@@ -598,6 +626,21 @@ ComputeIsaView::RetryFailedLayers()
     {
         QueuePcSamplingFetch(PcSamplingLayer::kStalls);
     }
+    else if(source_retry && m_stalls.status == CodeLoadState::kLoaded)
+    {
+        // Source-line queries ran inside the stalls fetch but failed. Re-queue
+        // the stalls layer: the controller will skip the already-loaded stall data
+        // and retry only the source-line sub-queries (status == kFailed satisfies
+        // the fetch condition).
+        const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+            m_current_workload_id, m_current_kernel_id);
+        if(kernel_info &&
+           kernel_info->pc_sampling_data.source_line_states ==
+               PcSamplingSourceLineStates::kFailed)
+        {
+            QueuePcSamplingFetch(PcSamplingLayer::kStalls);
+        }
+    }
 }
 
 void
@@ -607,6 +650,37 @@ ComputeIsaView::Update()
     SelectSourceFileForScroll();
     FetchPendingPcSampling();
     UpdateWidgetLoadStates();
+    UpdateUnattributedSampleCount();
+    UpdateSourceMappingNotice();
+}
+
+void
+ComputeIsaView::UpdateSourceMappingNotice()
+{
+    bool missing = false;
+    // Only a finished read of both layers can say the kernel has no source.
+    if(m_isa.fetch.status == CodeLoadState::kLoaded &&
+       m_source.fetch.status == CodeLoadState::kLoaded)
+    {
+        const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+            m_current_workload_id, m_current_kernel_id);
+        missing = kernel_info &&
+                  IsaDataBuilder::SourceMappingMissing(kernel_info->pc_sampling_data);
+    }
+    m_source.widget->SetSourceMappingMissing(missing);
+}
+
+void
+ComputeIsaView::UpdateUnattributedSampleCount()
+{
+    m_unattributed_sample_count = 0;
+    const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+        m_current_workload_id, m_current_kernel_id);
+    if(kernel_info)
+    {
+        m_unattributed_sample_count = IsaDataBuilder::UnattributedSampleCount(
+            kernel_info->pc_sampling_data, m_source.selected_uuid);
+    }
 }
 
 void
@@ -645,6 +719,7 @@ ComputeIsaView::RenderControlPanel()
     ImGui::BeginGroup();
 
     RenderSourceFileDropdown();
+    RenderUnattributedSamplesNotice();
 
     const float button_source_code_width =
         std::max(ImGui::CalcTextSize(show_source_code_str).x,
@@ -681,6 +756,40 @@ ComputeIsaView::RenderControlPanel()
     m_control_panel_height = content_height + ImGui::GetStyle().WindowPadding.y * 2.0f;
 
     ImGui::EndChild();
+}
+
+void
+ComputeIsaView::RenderUnattributedSamplesNotice()
+{
+    constexpr const char* TOOLTIP =
+        "These samples belong to instructions whose debug information\n"
+        "names this file but no line, so they are not shown on any\n"
+        "source line. The count covers the whole workload.";
+
+    // The warning describes the file in the selector, so it follows it.
+    if(m_unattributed_sample_count == 0 || !m_source_layout_item->m_visible ||
+       m_source.file_uuid_by_path.empty())
+    {
+        return;
+    }
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const std::string label =
+        IsaDataBuilder::FormatUnattributedSamples(m_unattributed_sample_count);
+
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    const ImU32 color = m_settings.GetColor(Colors::kTextWarning);
+    ImGui::AlignTextToFramePadding();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", label.c_str());
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        SetTooltipStyled("%s", TOOLTIP);
+    }
 }
 
 void

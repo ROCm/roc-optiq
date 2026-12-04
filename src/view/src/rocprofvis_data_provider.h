@@ -515,6 +515,42 @@ private:
                                            rocprofvis_handle_t* pc_handle);
     inline void LoadPcSamplingStallReasonLookups(KernelInfo&          kernel,
                                                  rocprofvis_handle_t* pc_handle);
+    inline void LoadPcSamplingSourceLineStates(KernelInfo&          kernel,
+                                               rocprofvis_handle_t* pc_handle);
+    inline void LoadPcSamplingSourceLineStallReasons(KernelInfo&          kernel,
+                                                     rocprofvis_handle_t* pc_handle);
+    inline void LoadPcSamplingUnattributedSourceSamples(KernelInfo&          kernel,
+                                                        rocprofvis_handle_t* pc_handle);
+
+    // Controller properties one list of PC sample states is read through. The
+    // instruction and source-line lists have the same row shape and differ only
+    // in these ids and in which owner field of PcSampleState they fill.
+    struct PcSampleStateProperties
+    {
+        rocprofvis_property_t     count;
+        rocprofvis_property_t     uuid;
+        rocprofvis_property_t     owner_uuid;
+        uint64_t PcSampleState::* owner;
+        rocprofvis_property_t     total_count;
+        rocprofvis_property_t     issue_count;
+        rocprofvis_property_t     stall_count;
+        rocprofvis_property_t     wave_occupancy_percent;
+        rocprofvis_property_t     active_thread_percent;
+    };
+    struct PcSampleStallReasonProperties
+    {
+        rocprofvis_property_t count;
+        rocprofvis_property_t state_uuid;
+        rocprofvis_property_t lookup_uuid;
+        rocprofvis_property_t reason_count;
+    };
+    static void LoadPcSampleStates(std::vector<PcSampleState>&    states,
+                                   rocprofvis_handle_t*           pc_handle,
+                                   const PcSampleStateProperties& properties);
+    static void LoadPcSampleStallReasons(
+        std::vector<PcSampleStallReason>&    reasons,
+        rocprofvis_handle_t*                 pc_handle,
+        const PcSampleStallReasonProperties& properties);
     inline void LoadRoofLine(WorkloadInfo& workload, rocprofvis_handle_t* workload_handle);
 
     using compute_ridge_map = std::unordered_map<

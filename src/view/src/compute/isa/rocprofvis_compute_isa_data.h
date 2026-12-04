@@ -147,6 +147,14 @@ public:
     };
     using GroupedStallReasonCounts = std::unordered_map<uint64_t, StallReasonCounts>;
 
+    // Sampling values grouped under one key, a source-line UUID.
+    struct GroupedSampling
+    {
+        std::unordered_map<uint64_t, SampleCounts>  counts;
+        std::unordered_map<uint64_t, SampleMetrics> metrics;
+        GroupedStallReasonCounts                    reasons;
+    };
+
     // Owns normalized instruction sampling independently of source/ISA layer arrival.
     struct PreparedSamplingData
     {
@@ -154,6 +162,11 @@ public:
         std::unordered_map<uint64_t, SampleMetrics> metrics_by_instruction;
         GroupedStallReasonCounts                   reasons_by_instruction;
         std::unordered_map<uint64_t, std::string>  reason_text;
+        // The values the database stores per source line, filled only when it has
+        // them (kLoaded). The state decides what a source line shows.
+        GroupedSampling            source_lines;
+        PcSamplingSourceLineStates source_line_states =
+            PcSamplingSourceLineStates::kNotLoaded;
     };
 
     struct SamplingRow
@@ -216,7 +229,10 @@ public:
                                                                const PreparedSamplingData& sampling);
     [[nodiscard]] static std::vector<SourceRow> BuildSourceLines(
         const PcSamplingData& data, uint64_t source_file_uuid);
-    // Aggregates mapped instructions per line; returns the largest usable sample count.
+    // Fills each line from the database's source-line states when it stores them,
+    // and by grouping mapped instructions when it stores none. Unread or failed
+    // source-line states leave the lines without values. Returns the largest usable
+    // sample count.
     static uint64_t UpdateSourceSampling(std::vector<SourceRow>&     rows,
                                          const PcSamplingData&       data,
                                          uint64_t                    source_file_uuid,
@@ -227,16 +243,29 @@ public:
     [[nodiscard]] static const char*     GetInstructionTypeName(InstructionKind kind);
     [[nodiscard]] static double      CalculatePercentage(uint64_t value, uint64_t total);
     [[nodiscard]] static std::string FormatSampleCount(uint64_t value);
+    // Samples the database stores for this source file without a line number.
+    // Zero unless the per-line states are loaded and the file is listed for
+    // this kernel.
+    [[nodiscard]] static uint64_t UnattributedSampleCount(const PcSamplingData& data,
+                                                          uint64_t source_file_uuid);
+    // True when the kernel's instructions and source files were both read and
+    // the kernel has instructions but no source file, i.e. it was built without
+    // debug information.
+    [[nodiscard]] static bool SourceMappingMissing(const PcSamplingData& data);
+    // Label of the warning shown for a source file with such samples.
+    [[nodiscard]] static std::string FormatUnattributedSamples(uint64_t count);
     [[nodiscard]] static std::string     FormatSamplePercentage(
             const PercentageSummary& value);
 
 private:
     static constexpr double MAX_PERCENTAGE = 100.0;
 
+    // One list of sample states summed by owner: the instruction, or the source
+    // line for the database's source-line states.
     struct SampleAggregation
     {
-        std::unordered_map<uint64_t, SampleCounts>         counts_by_instruction;
-        std::unordered_map<uint64_t, SampleMetrics>        metrics_by_instruction;
+        std::unordered_map<uint64_t, SampleCounts>         counts_by_owner;
+        std::unordered_map<uint64_t, SampleMetrics>        metrics_by_owner;
         std::unordered_map<uint64_t, const PcSampleState*> sample_state_by_uuid;
     };
 
@@ -264,23 +293,32 @@ private:
     // The one frame ordering shared by chain sorting and highest-frame selection.
     static bool              IsLowerSourceFrame(const InstructionSourceLine& lhs,
                                                 const InstructionSourceLine& rhs);
-    static SampleAggregation AggregateSampleCounts(const PcSamplingData& data);
+    static SampleAggregation AggregateSampleCounts(
+        const std::vector<PcSampleState>& states, uint64_t PcSampleState::* owner);
+    // The fallback for a database without source-line states: each instruction's
+    // values go to the line of its highest frame in the given file.
+    static GroupedSampling GroupSamplingByHighestFrame(
+        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PreparedSamplingData& sampling);
     static std::unordered_map<uint64_t, std::string> BuildStallReasonText(
         const PcSamplingData& data);
     static GroupedStallReasonCounts BuildStallReasonCounts(
-        const PcSamplingData& data, const SampleAggregation& sample_aggregation,
-        const std::unordered_map<uint64_t, std::string>& reason_text);
+        const std::vector<PcSampleStallReason>&          reasons,
+        const SampleAggregation&                         sample_aggregation,
+        const std::unordered_map<uint64_t, std::string>& reason_text,
+        uint64_t PcSampleState::*                        owner);
     static GroupedStallReasonCounts GroupStallReasonCountsBySampleState(
-        const PcSamplingData& data);
+        const std::vector<PcSampleStallReason>& reasons, size_t state_count);
     static std::vector<uint64_t> FindOtherWaitLookupUuids(
         const std::unordered_map<uint64_t, std::string>& reason_text);
     static void RemoveIssuedSamplesFromOtherWait(
         const PcSampleState& state, const std::vector<uint64_t>& other_wait_lookup_uuids,
         StallReasonCounts& reason_counts);
-    static GroupedStallReasonCounts AggregateStallReasonCountsByInstruction(
+    static GroupedStallReasonCounts AggregateStallReasonCountsByOwner(
         GroupedStallReasonCounts     counts_by_sample_state,
         const SampleAggregation&     sample_aggregation,
-        const std::vector<uint64_t>& other_wait_lookup_uuids);
+        const std::vector<uint64_t>& other_wait_lookup_uuids,
+        uint64_t PcSampleState::*    owner);
     static std::vector<StallReason> BuildStallReasons(
         const StallReasonCounts&                         reason_counts,
         const std::unordered_map<uint64_t, std::string>& reason_text);

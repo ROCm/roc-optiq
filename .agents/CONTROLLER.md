@@ -191,7 +191,7 @@ optional source and sampling-state data do not block the initial ISA display:
 ```c
 rocprofvis_controller_pc_sampling_fetch_isa_lines_async(...); // ISA dependencies + lines
 rocprofvis_controller_pc_sampling_fetch_source_async(...);    // source metadata/correlation/lines
-rocprofvis_controller_pc_sampling_fetch_stalls_async(...);    // states/reasons + optional instruction samples
+rocprofvis_controller_pc_sampling_fetch_stalls_async(...);    // instruction and source-line states/reasons + optional instruction samples
 ```
 
 Two more async surface APIs sit on the controller handle directly,
@@ -1030,6 +1030,40 @@ that opt-out because it does not consume the metadata. Per-table flags on
 `PcSampling` prevent repeated queries while `m_source_line_cache` stores source
 lines separately by file UUID.
 
+The stall fetch also loads the sample states that a newer database attributes
+to source lines. `FetchSourceLineSampleStates` (model use case
+`kRPVComputeFetchKernelSourceLinePcSampleStates`) runs after the instruction
+queries. `FetchSourceLineStalls` loads the matching stall reasons and adds their
+lookup text after the instruction stall details load. These rows are workload-wide per line (see
+`.agents/DATABASE.md` section 8.3), so they are stored apart from the
+instruction states, which callers add up into kernel totals. The read-only
+`kRPVControllerPCSamplingSourceLineStatesStatus` reports one of
+`rocprofvis_controller_pc_sampling_source_line_status_t`:
+
+- `Loaded` - use the rows. The list can be empty.
+- `NotSupported` - the model answered `kRocProfVisDmResultNotSupported`
+  because the database stores no such states. The fetch still succeeds; the
+  caller derives per-line values from the instruction states.
+- `NotLoaded` - not fetched yet, or a source-line query failed. Both source-line
+  state and unattributed-sample rows are empty in this state.
+
+`kRPVControllerPCSamplingStallDetailsLoaded` tracks instruction reasons and
+lookups. Source-line reasons have a separate completion flag, and their lookup
+text is added to the shared lookups. Source-line query failures leave the
+instruction result intact.
+
+The source-line state group also carries the samples a source file cannot
+attribute to a line number, which the profiler's CSV prints as that file's `?`
+row. `FetchUnattributedSourceSamples` (model use case
+`kRPVComputeFetchKernelUnattributedSourceSamples`) runs right after the
+source-line states, and the status becomes `Loaded` only when both queries
+succeeded. `Loaded` therefore promises that
+`kRPVControllerPCSamplingNumUnattributedSourceSamples` and its
+`UnattributedSourceFileUuid` / `UnattributedSampleCount` entries are readable.
+There is one entry per source file, only for files where the kernel has an
+instruction without a line number; a kernel with none has zero entries. The
+counts are workload-wide, like the source-line states.
+
 Sample states retain issued/stalled counts and wave-occupancy / active-thread
 percentages as optional values. The existing percentage `GetDouble` properties
 return `kRocProfVisResultNotLoaded` without writing the output for a SQL NULL;
@@ -1125,7 +1159,7 @@ pane stays readable while source or stall data loads:
 |---------|----------------------|--------------|
 | ISA     | `m_isa_data_mutex`   | `m_code_object_store`, `m_kernel_symbols`, `m_instruction_lines` |
 | Source  | `m_source_data_mutex`| `m_source_files`, `m_source_lines`, `m_instruction_source_lines` |
-| Stalls  | `m_stalls_data_mutex`| `m_pc_sample_states`, `m_pc_sample_stall_reasons`, `m_pc_sample_stall_reason_lookups`, `m_instruction_type_lookups`, `m_instruction_samples`, `m_instruction_sample_lookups` |
+| Stalls  | `m_stalls_data_mutex`| `m_pc_sample_states`, `m_pc_sample_stall_reasons`, `m_pc_sample_stall_reason_lookups`, `m_instruction_type_lookups`, `m_instruction_samples`, `m_instruction_sample_lookups`, `m_source_line_sample_states`, `m_source_line_stall_reasons`, `m_unattributed_source_samples` |
 
 Each cached query group has a separate completion boolean guarded by its
 owning layer mutex. ISA owns the code-object, kernel-symbol and instruction-line
@@ -1143,6 +1177,12 @@ IDs. They remain readable after a later query fails; a successful empty query is
 loaded as well. Stall details are complete only after both reasons and lookups
 succeed. Retrying the same request reuses completed groups and queries the failed
 group again.
+The source-line states track completion with `m_source_line_states_status`
+(section 6.3) rather than a boolean: the query is issued only while the status
+is `NotLoaded`, so neither a loaded result nor a database without such states
+is queried again. Source-line reasons and their lookup text have a separate
+`m_source_line_stalls_loaded` flag. The status has a getter only.
+`ComputeTrace` sets the member directly.
 
 `GetLayerMutex(DataLayer)` and `GetPropertyMutex(property)` route
 locking to the right mutex for each property ID.
@@ -1150,6 +1190,15 @@ locking to the right mutex for each property ID.
 `QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t, property&,
 type&)` is the internal helper `ComputeTrace` uses to map a DB column
 enum to the right `kRPVControllerPCSampling*` property ID.
+`SourceLineQueryToPropertyEnum` is its counterpart for the source-line state
+and reason queries. Those reuse the instruction-state column enums, so
+`StorePcSamplingRows` takes a `source_line_rows` flag to pick the mapping.
+The source-line properties (`kRPVControllerPCSamplingSourceLineSampleState*`,
+`kRPVControllerPCSamplingSourceLineStallReason*`) are appended to the stalls
+group and follow the instruction-state conventions: NULL counts and
+percentages return `kRocProfVisResultNotLoaded`, and the row-count setters
+clear before resizing. The unattributed-sample columns have their own enums
+and are mapped by `QueryToPropertyEnum`.
 
 PC-sample-state `issue_count` and `stall_count` are optional because host-trap
 sampling does not measure progress state. Empty database cells leave the
@@ -1538,6 +1587,13 @@ stall-detail failure and retry.
 Additional schema scenarios remove either or both percentage columns before
 controller loading and verify that sample counts, stall details, and any remaining
 metric are still loaded successfully.
+Source-line scenarios add the `source_line_uuid` owner column and the source
+tables (`SOURCE_LINE_STATE_SCHEMA`). They check that source-line states and
+reasons load apart from unchanged instruction rows, that an unknown-line state
+is left out, NULL measurements, the `NotSupported` status of the older fixture,
+a failed source-line query that leaves the status `NotLoaded` and recovers on
+retry, cache reuse afterwards, and row replacement through the setters. The
+same scenarios check the per-file unattributed sample count.
 
 `rocprofvis_controller_test_database.h` provides the shared `TemporaryDatabase`
 utility for PC-sampling and summary fixtures. It owns a copied database file,

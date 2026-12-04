@@ -34,11 +34,12 @@ public:
     // present and parseable, false otherwise (still safe to use Check()).
     bool Load();
 
-    // Compares the live server key for `host`/`port` against the loaded
-    // known_hosts entries.
+    // Compares the live server key against the entry for `host` on `port`
+    // ("[host]:port" unless the port is 22), as OpenSSH does.
     KnownHostMatch Check(const std::string& host, int port) const;
 
-    // Adds the live server key for `host`/`port` to the in-memory store.
+    // Adds the live server key for `host` on `port` to the in-memory store,
+    // under the same name Check() looks up.
     bool Add(const std::string& host, int port);
 
     // Persists the in-memory store back to disk.

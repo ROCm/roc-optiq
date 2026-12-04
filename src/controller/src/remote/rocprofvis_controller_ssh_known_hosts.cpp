@@ -25,6 +25,18 @@ namespace Controller
 namespace
 {
 
+constexpr int SSH_DEFAULT_PORT = 22;
+// Port argument that makes libssh2_knownhost_checkp look up only the name given.
+constexpr int KNOWNHOST_NO_PORT = -1;
+
+// The name OpenSSH files a key under: the bare host for port 22 and
+// "[host]:port" for any other port.
+std::string
+KnownHostName(const std::string& host, int port)
+{
+    return port == SSH_DEFAULT_PORT ? host : "[" + host + "]:" + std::to_string(port);
+}
+
 std::string DefaultHomePath()
 {
 #if defined(_WIN32)
@@ -69,6 +81,24 @@ std::string Base64Encode(const unsigned char* data, size_t n)
         out.push_back(i + 2 < n ? alphabet[v & 0x3F] : '=');
     }
     return out;
+}
+
+// Looks up `name` exactly as written. Given a port, libssh2 also falls back to
+// the bare host, so a key for one port would be judged against port 22's entry.
+KnownHostMatch
+CheckName(LIBSSH2_KNOWNHOSTS* known_hosts, const std::string& name, const char* key,
+          size_t key_len, int type_mask)
+{
+    KnownHostMatch result = KnownHostMatch::Failure;
+    switch(libssh2_knownhost_checkp(known_hosts, name.c_str(), KNOWNHOST_NO_PORT, key,
+                                    key_len, type_mask, nullptr))
+    {
+        case LIBSSH2_KNOWNHOST_CHECK_MATCH: result = KnownHostMatch::Match; break;
+        case LIBSSH2_KNOWNHOST_CHECK_MISMATCH: result = KnownHostMatch::Mismatch; break;
+        case LIBSSH2_KNOWNHOST_CHECK_NOTFOUND: result = KnownHostMatch::NotFound; break;
+        default: break;
+    }
+    return result;
 }
 }  // namespace
 
@@ -116,23 +146,21 @@ KnownHostMatch KnownHosts::Check(const std::string& host, int port) const
         default: break;
     }
 
-    struct libssh2_knownhost* match = nullptr;
-    int rc = libssh2_knownhost_checkp(m_kh, host.c_str(), port, key, key_len,
-                                      kh_type_mask, &match);
-    switch(rc)
+    KnownHostMatch result =
+        CheckName(m_kh, KnownHostName(host, port), key, key_len, kh_type_mask);
+    // Earlier builds saved custom-port keys under the bare host, so the same key
+    // there is still trusted. A different key there belongs to port 22 and is
+    // not a mismatch for this port.
+    if(result == KnownHostMatch::NotFound && port != SSH_DEFAULT_PORT &&
+       CheckName(m_kh, host, key, key_len, kh_type_mask) == KnownHostMatch::Match)
     {
-        case LIBSSH2_KNOWNHOST_CHECK_MATCH:    return KnownHostMatch::Match;
-        case LIBSSH2_KNOWNHOST_CHECK_MISMATCH: return KnownHostMatch::Mismatch;
-        case LIBSSH2_KNOWNHOST_CHECK_NOTFOUND: return KnownHostMatch::NotFound;
-        default:                               return KnownHostMatch::Failure;
+        result = KnownHostMatch::Match;
     }
+    return result;
 }
 
 bool KnownHosts::Add(const std::string& host, int port)
 {
-    // libssh2_knownhost_addc keys entries by host only; the port is part of the
-    // signature for symmetry with Check() but is not needed to store the entry.
-    (void) port;
     if(!m_kh) return false;
     size_t      key_len  = 0;
     int         key_type = 0;
@@ -156,9 +184,10 @@ bool KnownHosts::Add(const std::string& host, int port)
         default: return false;
     }
 
-    rc = libssh2_knownhost_addc(m_kh, host.c_str(), nullptr, key, key_len,
-        "added by roc-optiq", strlen("added by roc-optiq"),
-        type_mask, nullptr);
+    const std::string name = KnownHostName(host, port);
+    rc = libssh2_knownhost_addc(m_kh, name.c_str(), nullptr, key, key_len,
+                                "added by roc-optiq", strlen("added by roc-optiq"),
+                                type_mask, nullptr);
     if (rc != 0) {
         spdlog::error("failed adding new host: {}", rc);
         return false;

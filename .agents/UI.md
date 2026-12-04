@@ -3205,7 +3205,8 @@ so a worker never sees a freed connection.
 Downloaded traces are cached under
 `{config}/remote_cache/<connection-and-path-hash>/<filename>`.
 Permanent host-key trust uses the platform user's standard
-`.ssh/known_hosts`.
+`.ssh/known_hosts`, filed per host and port as OpenSSH does: the bare host
+for port 22 and `[host]:port` otherwise.
 
 ### 13.2 Profiler launch stack (`src/view/src/profiler/`)
 

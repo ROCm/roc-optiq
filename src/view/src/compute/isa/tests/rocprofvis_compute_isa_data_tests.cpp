@@ -1344,7 +1344,7 @@ TEST_CASE("Source lines show the per-line states a database stores",
     CHECK(rows[0].stall_reasons.empty());
 }
 
-TEST_CASE("Source lines are derived only for a database without per-line states",
+TEST_CASE("Source lines are derived when no per-line states are stored",
           "[isa][source][source-line-states]")
 {
     using Availability  = IsaDataBuilder::SamplingAvailability;
@@ -1368,13 +1368,13 @@ TEST_CASE("Source lines are derived only for a database without per-line states"
         CHECK(rows[0].sampling.availability == Availability::kMissing);
         CHECK(rows[0].stall_reasons.empty());
     }
-    SECTION("Stored states are authoritative even when a sampled line has none")
+    SECTION("An empty successful read groups the kernel's instructions")
     {
         data.source_line_states = PcSamplingSourceLineStates::kLoaded;
         CHECK(IsaDataBuilder::UpdateSourceSampling(
-                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 0);
-        CHECK(rows[0].sample_counts.total_count == 0);
-        CHECK(rows[1].sample_counts.total_count == 0);
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 150);
+        CHECK(rows[0].sample_counts.total_count == 150);
+        CHECK(rows[1].sample_counts.total_count == 75);
     }
 }
 

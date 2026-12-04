@@ -37,7 +37,8 @@ namespace DataModel
 		{kRPVComputeFetchMetadata, "Fetch compute profiler metadata"},
 		{kRPVComputeFetchKernelSourceLinePcSampleStates, "Fetch source-line PC sampling states for a kernel"},
 		{kRPVComputeFetchKernelSourceLinePcSampleStallReasons, "Fetch source-line PC sampling stall reasons for a kernel"},
-		{kRPVComputeFetchKernelUnattributedSourceSamples, "Fetch PC samples without a source line number for a kernel"}
+		{kRPVComputeFetchKernelUnattributedSourceSamples, "Fetch PC samples without a source line number for a kernel"},
+		{kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups, "Fetch instruction PC sampling stall reason lookups for a kernel"}
 	};
 
 	static const std::unordered_map<std::string, rocprofvis_db_compute_column_enum_t> ColumnNameToEnum {
@@ -589,7 +590,7 @@ namespace DataModel
 		return result;
 	}
 
-	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelPcSampleStallReasonLookups(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelPcSampleStallReasonLookups(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out, bool include_source_lines) {
 		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
@@ -608,7 +609,7 @@ namespace DataModel
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
 				query_out += params[0].param_str;
-				if (HasPcSourceLineStates())
+				if (include_source_lines && HasPcSourceLineStates())
 				{
 					// A source-line state sums the reasons of every kernel sharing its line, so
 					// it can carry a reason this kernel's own instructions never reported.
@@ -1418,6 +1419,9 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		case kRPVComputeFetchKernelPcSampleStallReasonLookups:
 			result = m_query_factory.GetComputeKernelPcSampleStallReasonLookups(num, params, query);
 			break;
+		case kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups:
+			result = m_query_factory.GetComputeKernelPcSampleStallReasonLookups(num, params, query, false);
+			break;
 		case kRPVComputeFetchKernelSourceLinePcSampleStates:
 			result = m_query_factory.GetComputeKernelSourceLinePcSampleStates(num, params, query);
 			break;
@@ -1510,6 +1514,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 				case kRPVComputeFetchKernelPcSampleStates:
 				case kRPVComputeFetchKernelPcSampleStallReasons:
 				case kRPVComputeFetchKernelPcSampleStallReasonLookups:
+				case kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups:
 				case kRPVComputeFetchKernelSourceLinePcSampleStates:
 				case kRPVComputeFetchKernelSourceLinePcSampleStallReasons:
 				case kRPVComputeFetchKernelUnattributedSourceSamples:

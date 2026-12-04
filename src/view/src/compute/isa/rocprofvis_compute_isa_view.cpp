@@ -631,11 +631,6 @@ void
 ComputeIsaView::UpdateUnattributedSampleCount()
 {
     m_unattributed_sample_count = 0;
-    // Sampling that is still loading or failed has no count to report.
-    if(m_stalls.status != CodeLoadState::kLoaded)
-    {
-        return;
-    }
     const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
         m_current_workload_id, m_current_kernel_id);
     if(kernel_info)
@@ -708,6 +703,17 @@ ComputeIsaView::RenderControlPanel()
         {
             m_source.fetch.queued = false;
         }
+    }
+
+    const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+        m_current_workload_id, m_current_kernel_id);
+    if(m_source_layout_item->m_visible && !m_source.file_uuid_by_path.empty() &&
+       kernel_info &&
+       kernel_info->pc_sampling_data.source_line_states ==
+           PcSamplingSourceLineStates::kLoaded &&
+       !kernel_info->pc_sampling_data.source_line_sample_states.empty())
+    {
+        ImGui::TextUnformatted("Source-line samples for the whole workload");
     }
 
     ImGui::EndGroup();

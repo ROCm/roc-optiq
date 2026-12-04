@@ -295,6 +295,7 @@ struct ComputeIsaViewTestPeer
     uint64_t SelectedSourceFileUuid() const { return v.m_source.selected_uuid; }
     // Count in the control panel's warning; zero when the warning is hidden.
     uint64_t UnattributedSampleCount() const { return v.m_unattributed_sample_count; }
+    bool SourcePaneVisible() const { return v.m_source_layout_item->m_visible; }
     bool LayersSettled() const
     {
         return Settled(v.m_isa.fetch) && Settled(v.m_source.fetch) && Settled(v.m_stalls);

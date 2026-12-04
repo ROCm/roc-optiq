@@ -1293,6 +1293,9 @@ The feature is detected by column, not by version.
 - `GetComputeKernelPcSampleStallReasonLookups` unions in the lookups used by
   the kernel's source-line states when the column exists, because a shared
   line can carry a reason the kernel's own instructions never reported.
+  `kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups` uses the same
+  query builder with the source-line union disabled, so the controller can
+  load instruction lookups independently.
 
 `CreateIndexes` probes `compute_pc_sample_state` before adding indexes for
 instruction-to-symbol, symbol-to-kernel, symbol-to-code-object,

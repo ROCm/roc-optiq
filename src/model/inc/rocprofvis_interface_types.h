@@ -679,6 +679,7 @@ typedef enum rocprofvis_db_compute_use_case_enum_t
     // Per source file, the PC samples the database could not attribute to a line
     // number. Not supported by databases without source-line sample states.
     kRPVComputeFetchKernelUnattributedSourceSamples,
+    kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups,
 } rocprofvis_db_compute_use_case_enum_t;
 
 // Compute database query parameter enumeration

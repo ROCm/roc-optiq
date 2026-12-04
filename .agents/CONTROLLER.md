@@ -1032,9 +1032,9 @@ lines separately by file UUID.
 
 The stall fetch also loads the sample states that a newer database attributes
 to source lines. `FetchSourceLineSampleStates` (model use case
-`kRPVComputeFetchKernelSourceLinePcSampleStates`) runs right after the
-instruction states, and the matching stall reasons are the last query of
-`FetchStalls`. These rows are workload-wide per line (see
+`kRPVComputeFetchKernelSourceLinePcSampleStates`) runs after the instruction
+queries. `FetchSourceLineStalls` loads the matching stall reasons and adds their
+lookup text after the instruction stall details load. These rows are workload-wide per line (see
 `.agents/DATABASE.md` section 8.3), so they are stored apart from the
 instruction states, which callers add up into kernel totals. The read-only
 `kRPVControllerPCSamplingSourceLineStatesStatus` reports one of
@@ -1044,12 +1044,13 @@ instruction states, which callers add up into kernel totals. The read-only
 - `NotSupported` - the model answered `kRocProfVisDmResultNotSupported`
   because the database stores no such states. The fetch still succeeds; the
   caller derives per-line values from the instruction states.
-- `NotLoaded` - not fetched yet, or the query failed, in which case the fetch
-  fails with it. A caller must not treat this as `NotSupported`.
+- `NotLoaded` - not fetched yet, or a source-line query failed. Both source-line
+  state and unattributed-sample rows are empty in this state.
 
-Source-line stall reasons belong to the stall-detail group:
-`kRPVControllerPCSamplingStallDetailsLoaded` is set only after they loaded
-too. Their lookup text comes from the shared stall-reason lookups.
+`kRPVControllerPCSamplingStallDetailsLoaded` tracks instruction reasons and
+lookups. Source-line reasons have a separate completion flag, and their lookup
+text is added to the shared lookups. Source-line query failures leave the
+instruction result intact.
 
 The source-line state group also carries the samples a source file cannot
 attribute to a line number, which the profiler's CSV prints as that file's `?`
@@ -1179,9 +1180,9 @@ group again.
 The source-line states track completion with `m_source_line_states_status`
 (section 6.3) rather than a boolean: the query is issued only while the status
 is `NotLoaded`, so neither a loaded result nor a database without such states
-is queried again. When they are loaded, their stall reasons are part of the
-stall-detail group and `m_stalls_loaded` waits for them. The status has a getter
-only; `ComputeTrace` sets the member directly.
+is queried again. Source-line reasons and their lookup text have a separate
+`m_source_line_stalls_loaded` flag. The status has a getter only.
+`ComputeTrace` sets the member directly.
 
 `GetLayerMutex(DataLayer)` and `GetPropertyMutex(property)` route
 locking to the right mutex for each property ID.

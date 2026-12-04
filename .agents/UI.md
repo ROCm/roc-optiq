@@ -2037,7 +2037,7 @@ context menu. Source text remains selectable and copyable with any visible metri
 numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
 `PreparedSamplingData::source_line_states`:
 
-- `kLoaded` - the per-line states the database stores
+- `kLoaded` with rows - the per-line states the database stores
   (`PreparedSamplingData::source_lines`, keyed by source-line UUID). They are shown
   as stored, so the source pane agrees with ROCm Compute Profiler's own report. A
   stored state counts every instruction in the workload whose inline chain touches
@@ -2046,9 +2046,10 @@ numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
   totals. A line without a stored state shows no samples, even when its
   instructions were sampled. The profiler's per-source-line CSV
   (`<file>_pc_sampling.csv`) reads the same rows, so known lines match it. Its
-  `?` row per file, for instructions without a line number, has no counterpart:
-  the source pane omits unknown lines and the model query drops their states.
-- `kNotSupported` - an older database. `GroupSamplingByHighestFrame` sums all
+  `?` row for the selected file is reported by the control-panel warning.
+  The control panel labels the stored source-line counts as workload-wide, including
+  when the selected kernel shares a line and has no ISA samples of its own.
+- `kNotSupported` or `kLoaded` with no rows - `GroupSamplingByHighestFrame` sums all
   sampled instructions with the same primary source line in the selected file,
   using the highest `frame_index` mapping per instruction, consistently with ISA
   correlation.

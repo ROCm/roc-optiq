@@ -188,9 +188,9 @@ private:
     bool m_pc_sample_states_loaded    = false;
     bool m_stalls_loaded              = false;
     bool m_instruction_samples_loaded = false;
+    bool m_source_line_stalls_loaded = false;
     // NotLoaded until the source-line state query and the unattributed-sample query
-    // succeed, or the database turns out not to store such states. The reasons of
-    // the source-line states count towards m_stalls_loaded.
+    // succeed, or the database turns out not to store such states.
     rocprofvis_controller_pc_sampling_source_line_status_t m_source_line_states_status =
         kRPVControllerPcSamplingSourceLineStatusNotLoaded;
 

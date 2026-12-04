@@ -138,6 +138,12 @@ private:
                                                           uint64_t                 kernel_id,
                                                           PcSampling&              output);
 
+    rocprofvis_dm_result_t FetchSourceLineStalls(rocprofvis_dm_database_t db,
+                                                 Future* future, uint64_t kernel_id,
+                                                 PcSampling& output);
+    rocprofvis_dm_result_t FetchStallReasonLookups(
+        rocprofvis_dm_database_t db, Future* future, uint64_t kernel_id, PcSampling& output,
+        rocprofvis_db_compute_use_case_enum_t use_case);
     rocprofvis_dm_result_t FetchStalls(rocprofvis_dm_database_t db,
                                        Future*                  future,
                                        uint64_t                 kernel_id,

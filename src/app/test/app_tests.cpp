@@ -1616,6 +1616,11 @@ void RegisterAppTests(ImGuiTestEngine* e)
         size_t warnings_mismatched = 0;
         size_t advice_shown        = 0;
         size_t advice_mismatched   = 0;
+        const bool source_was_visible = ComputeIsaViewTestPeer{*isa}.SourcePaneVisible();
+        if (!source_was_visible)
+        {
+            ctx->ItemClick("//Main Window/**/Show Source Code");
+        }
         const std::vector<const KernelInfo*> kernels =
             cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload);
         for (const KernelInfo* kernel : kernels)
@@ -1675,7 +1680,11 @@ void RegisterAppTests(ImGuiTestEngine* e)
                 if (shown_advice != expected_advice) ++advice_mismatched;
             }
 
-            if (data.source_line_states != PcSamplingSourceLineStates::kLoaded) continue;
+            if (data.source_line_states != PcSamplingSourceLineStates::kLoaded ||
+                data.source_line_sample_states.empty())
+            {
+                continue;
+            }
 
             std::unordered_map<uint64_t, uint64_t> stored_samples_by_line;
             for (const PcSampleState& state : data.source_line_sample_states)
@@ -1696,6 +1705,11 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         // Restore, THEN assert: IM_CHECK returns early on failure, and the kernel
         // selection and active tab are shared with the other compute tests.
+        const bool source_was_tested = ComputeIsaViewTestPeer{*isa}.SourcePaneVisible();
+        if (!source_was_visible && source_was_tested)
+        {
+            ctx->ItemClick("//Main Window/**/Hide Source Code");
+        }
         sel->SelectKernel(auto_kernel);
         if (!previous_tab_id.empty()) tc->SetActiveTab(previous_tab_id);
         ctx->Yield(3);
@@ -1706,6 +1720,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
                      static_cast<int>(kernels_read), static_cast<int>(rows_checked),
                      static_cast<int>(rows_sampled), static_cast<int>(warnings_shown),
                      static_cast<int>(advice_shown));
+        IM_CHECK(source_was_tested);
+        IM_CHECK(kernels_read > 0);
         IM_CHECK(kernels_unsettled == 0);
         IM_CHECK(states_not_loaded == 0);
         IM_CHECK(rows_mismatched == 0);

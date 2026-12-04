@@ -834,18 +834,16 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     {
         return 0;
     }
-    // The database's per-line states are shown as stored, so the source pane agrees
-    // with the profiler's own report. Lines are grouped from the kernel's
-    // instructions only for a database that stores none. States that were not read,
-    // or failed to load, leave the lines without values rather than showing derived
-    // numbers that differ from the stored ones.
+    // Use the profiler's per-line counts when present. A successful empty read
+    // can also mean the profiler did not write a per-line aggregation.
     GroupedSampling        derived;
     const GroupedSampling* lines = &derived;
-    if(prepared.source_line_states == PcSamplingSourceLineStates::kLoaded)
+    if(prepared.source_line_states == PcSamplingSourceLineStates::kLoaded &&
+       !data.source_line_sample_states.empty())
     {
         lines = &prepared.source_lines;
     }
-    else if(prepared.source_line_states == PcSamplingSourceLineStates::kNotSupported)
+    else if(prepared.source_line_states != PcSamplingSourceLineStates::kNotLoaded)
     {
         derived = GroupSamplingByHighestFrame(data, source_file_uuid, prepared);
     }

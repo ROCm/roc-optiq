@@ -291,6 +291,11 @@ SettingsManager::SetAssistantToken(const std::string& provider_name,
     const bool store_available = SecretStore::IsAvailable();
     const bool saved =
         !store_available || SecretStore::Set(AssistantTokenKey(provider_name), stored);
+    if(!store_available)
+    {
+        spdlog::warn("No credential store is available; keeping the assistant key "
+                     "for this session only");
+    }
     if(!saved)
     {
         spdlog::warn("Could not save the assistant key to the credential store; "
@@ -608,6 +613,11 @@ SettingsPanel::ApplyAssistantTokenEdits()
         {
             warn("Could not save the API key to the credential store. It will be "
                  "kept for this session only.");
+        }
+        else if(!m_assistant_store_available)
+        {
+            warn("No system credential store is set up, so the API key is kept for "
+                 "this session only.");
         }
     }
     else if(origin_changed && m_assistant_token_stored == 1)

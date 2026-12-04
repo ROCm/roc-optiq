@@ -1432,8 +1432,8 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
             }
             spdlog::warn(
                 "Cleared the Ask Optiq model \"{}\" on endpoint \"{}\". Earlier "
-                "builds saved that name on their own. Set the model in "
-                "Edit > Preferences > Assistant.",
+                "builds saved that name on their own. Set the model from the "
+                "Ask Optiq header.",
                 retired_default_model, provider.name);
             provider.model.clear();
             dropped_builtin_model = true;
@@ -1457,11 +1457,16 @@ void
 SettingsManager::SetActiveAssistantModel(const std::string& model)
 {
     std::vector<AssistantProvider>& providers = m_usersettings.assistant.providers;
-    if(model.empty() || m_usersettings.assistant.active >= providers.size())
+    if(m_usersettings.assistant.active >= providers.size())
     {
         return;
     }
-    providers[m_usersettings.assistant.active].model = model;
+    AssistantProvider& provider = providers[m_usersettings.assistant.active];
+    if(provider.model == model)
+    {
+        return;
+    }
+    provider.model = model;
     SaveSettingsJson();
 }
 

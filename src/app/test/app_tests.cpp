@@ -21,6 +21,7 @@
 #include <string>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <unordered_set>
 #include "rocprofvis_settings_manager.h"
@@ -380,6 +381,49 @@ struct AssistantSettingsRestore
     ~AssistantSettingsRestore()
     {
         SettingsManager::GetInstance().GetUserSettings().assistant = saved;
+    }
+};
+
+// Puts the user's settings file back if a test pressed OK and saved it, so a
+// test endpoint never outlives the run in their own settings.
+struct SettingsFileRestore
+{
+    std::filesystem::path path;
+    std::string           saved;
+    bool                  existed;
+    SettingsFileRestore()
+    : path(std::filesystem::path(get_application_config_path(false)) /
+           "settings_application.json")
+    , saved()
+    , existed(Read(path, saved))
+    {}
+    static bool Read(const std::filesystem::path& file, std::string& out)
+    {
+        std::ifstream in(file, std::ios::binary);
+        out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return in.is_open();
+    }
+    bool Changed() const
+    {
+        std::string now;
+        return Read(path, now) != existed || now != saved;
+    }
+    ~SettingsFileRestore()
+    {
+        if(!Changed())
+        {
+            return;
+        }
+        if(existed)
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << saved;
+        }
+        else
+        {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
     }
 };
 
@@ -3560,8 +3604,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(result.content.find("not open") != std::string::npos);
     };
 
-    // The model name in the Ask Optiq header, and the pill that stands in for it
-    // before an endpoint is set, open Preferences on the Assistant page.
+    // The model name in the Ask Optiq header opens the model editor. The pill
+    // that stands in for it before an endpoint is set opens Preferences.
     t           = IM_REGISTER_TEST(e, "app", "common_assistant_header_opens_settings");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AssistantPanelOpen       panel_open;
@@ -3588,13 +3632,20 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
 
+        // The name opens the model editor, with its name field focused. Closing
+        // it without typing leaves the model as it was.
+        const std::string model_before = assistant.providers[assistant.active].model;
         ctx->MouseMove("**/##assistant_context_chip", ImGuiTestOpFlags_MoveToEdgeL);
         ctx->MouseClick();
         ctx->Yield(3);
-        IM_CHECK(CancelAssistantSettings(ctx));
-        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("//$FOCUSED/##assistant_model_name"));
+        IM_CHECK(!CancelAssistantSettings(ctx));
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+        IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+        IM_CHECK(assistant.providers[assistant.active].model == model_before);
 
-        // With no endpoint, a pill in the same place leads to the same page.
+        // With no endpoint, a pill in the same place leads to the settings page.
         for(AssistantProvider& provider : assistant.providers)
         {
             provider.endpoint_url.clear();
@@ -3605,6 +3656,103 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->ItemClick("**/##assistant_setup_chip");
         ctx->Yield(3);
         IM_CHECK(CancelAssistantSettings(ctx));
+    };
+
+    // Test connection on the Assistant page checks the URL and key as typed,
+    // before OK saves them. Nothing listens on port 1, so the check fails fast
+    // and says the host did not answer.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_test_connection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AssistantSettingsRestore settings_restore;
+        AssistantSettings&       assistant =
+            SettingsManager::GetInstance().GetUserSettings().assistant;
+        if(assistant.active >= assistant.providers.size())
+        {
+            assistant.providers.push_back(MakeDefaultAssistantProvider());
+            assistant.active = assistant.providers.size() - 1;
+        }
+        const std::string unreachable = "http://127.0.0.1:1";
+        assistant.providers[assistant.active].endpoint_url = unreachable;
+
+        AssistantModelCatalog& catalog = AssistantPanel::GetInstance()->ModelCatalog();
+        auto wait_for_answer = [&]() {
+            for(int i = 0; i < 3000 && catalog.CheckFor(unreachable).state ==
+                                           AssistantEndpointState::kChecking;
+                i++)
+            {
+                ctx->Yield();
+            }
+        };
+
+        // Opening the page asks once on its own.
+        AppWindow::GetInstance()->ShowSettings(SettingsPanel::Assistant);
+        ctx->Yield(3);
+        wait_for_answer();
+        IM_CHECK(catalog.CheckFor(unreachable).state == AssistantEndpointState::kFailed);
+
+        // The button asks again rather than showing the earlier answer.
+        ctx->SetRef("//Settings");
+        IM_CHECK(ctx->ItemExists("**/Test connection"));
+        const uint64_t answered = catalog.Revision();
+        ctx->ItemClick("**/Test connection");
+        ctx->Yield(2);
+        wait_for_answer();
+        IM_CHECK(catalog.Revision() > answered);
+        const AssistantEndpointCheck check = catalog.CheckFor(unreachable);
+        IM_CHECK(check.state == AssistantEndpointState::kFailed);
+        IM_CHECK(check.message.find("No answer from " + unreachable) !=
+                 std::string::npos);
+        IM_CHECK(CancelAssistantSettings(ctx));
+    };
+
+    // OK checks a URL it is about to save. One that nothing answers keeps the
+    // dialog open on the Assistant page and saves nothing. An endpoint the
+    // dialog did not change still saves at once, reachable or not.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_ok_checks_new_endpoint");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AssistantSettingsRestore settings_restore;
+        SettingsFileRestore      file_restore;
+        // An endpoint of the test's own, so a host change on OK could only ever
+        // detach a key stored for it, never the user's.
+        AssistantSettings& assistant =
+            SettingsManager::GetInstance().GetUserSettings().assistant;
+        AssistantProvider scratch = MakeDefaultAssistantProvider();
+        scratch.name              = "ui-test-ok-check";
+        scratch.endpoint_url      = "http://127.0.0.1:1";
+        assistant.providers.push_back(scratch);
+        assistant.active = assistant.providers.size() - 1;
+
+        AppWindow::GetInstance()->ShowSettings(SettingsPanel::Assistant);
+        ctx->Yield(3);
+        ctx->SetRef("//Settings");
+        const std::string new_url = "http://127.0.0.1:2";
+        ctx->ItemInputValue("**/##assistant_url", new_url.c_str());
+        // Away from the page, so OK has to bring it back.
+        ctx->ItemClick("**/Display");
+        ctx->Yield(2);
+        IM_CHECK(!ctx->ItemExists("**/##assistant_url"));
+
+        ctx->ItemClick("**/OK");
+        for(int i = 0; i < 600 && !ctx->ItemExists("**/##assistant_url"); i++)
+        {
+            ctx->Yield();
+        }
+        IM_CHECK(ctx->ItemExists("**/##assistant_url"));
+        IM_CHECK(AssistantPanel::GetInstance()->ModelCatalog().CheckFor(new_url).state ==
+                 AssistantEndpointState::kFailed);
+        IM_CHECK(!file_restore.Changed());
+        IM_CHECK(CancelAssistantSettings(ctx));
+        ctx->Yield(2);
+
+        // The same unreachable endpoint, unchanged this time.
+        AppWindow::GetInstance()->ShowSettings(SettingsPanel::Display);
+        ctx->Yield(3);
+        ctx->SetRef("//Settings");
+        IM_CHECK(ctx->ItemExists("**/OK"));
+        ctx->ItemClick("**/OK");
+        ctx->Yield(3);
+        IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+        ctx->SetRef("Main Window");
     };
 #endif
 }

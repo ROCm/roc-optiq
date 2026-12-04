@@ -108,6 +108,24 @@ ListFrom(const std::string& url, const std::string& token = std::string())
     return catalog.Models();
 }
 
+// What one finished lookup learned about the URL and key.
+AssistantEndpointCheck
+CheckOf(const std::string& url, const std::string& token = std::string())
+{
+    AssistantModelCatalog catalog;
+    catalog.Request(url, token);
+    REQUIRE(WaitForList(catalog, url));
+    return catalog.CheckFor(url);
+}
+
+void
+ServeStatus(httplib::Server& server, const std::string& path, int status)
+{
+    server.Get(path, [status](const httplib::Request&, httplib::Response& response) {
+        response.status = status;
+    });
+}
+
 void
 ServeList(httplib::Server& server, const std::string& path, const std::string& body)
 {
@@ -656,7 +674,7 @@ TEST_CASE("A blank model is required only when the URL does not already name one
     CHECK_FALSE(
         AssistantUrlNeedsModel("  https://host.example/azure/engines/my-dep/  "));
     // An Azure-flavoured URL that is not a bare base and does not name a
-    // deployment never reads the Model field, so a blank one is allowed.
+    // deployment never reads the model name, so a blank one is allowed.
     CHECK_FALSE(AssistantUrlNeedsModel("https://host.example/service/azure/health"));
     CHECK(
         AssistantModelCaption("https://host.example/service/azure/health", "").empty());
@@ -679,11 +697,12 @@ TEST_CASE("A blank model is required only when the URL does not already name one
 
     const std::string openai_blank =
         AssistantBlankModelReason("https://api.openai.com/v1", " \t\n\v\f\r", false);
-    CHECK(openai_blank.find("header pill") != std::string::npos);
-    CHECK(openai_blank.find("arrow") == std::string::npos);
+    CHECK(openai_blank.find("No model") != std::string::npos);
+    CHECK(openai_blank.find("list") == std::string::npos);
     const std::string openai_listed =
         AssistantBlankModelReason("https://api.openai.com/v1", "", true);
-    CHECK(openai_listed.find("arrow") != std::string::npos);
+    CHECK(openai_listed.find("No model") != std::string::npos);
+    CHECK(openai_listed.find("list") != std::string::npos);
     CHECK(AssistantBlankModelReason("https://api.openai.com/v1", "listed", true).empty());
     CHECK(AssistantBlankModelReason("https://host.example/openai/deployments/my-dep", "",
                                     true)
@@ -730,7 +749,7 @@ TEST_CASE("A blank model is refused on an OpenAI URL and accepted when Azure nam
     const AssistantChatResult openai =
         openai_call.Send(ChatRequest(server.Url("/v1"), " \t\n\v\f\r"));
     CHECK_FALSE(openai.ok);
-    CHECK(openai.error.find("header pill") != std::string::npos);
+    CHECK(openai.error.find("No model") != std::string::npos);
     CHECK(openai_posts == 0);
 
     AssistantChatCall         named_call;
@@ -754,6 +773,156 @@ TEST_CASE("A blank model is refused on an OpenAI URL and accepted when Azure nam
     CHECK_FALSE(bare.ok);
     CHECK(bare.error.find("deployment") != std::string::npos);
     CHECK(bare_posts == 0);
+}
+
+TEST_CASE("The model lookup says whether the URL and key work",
+          "[assistant][models][check]")
+{
+    const std::string key = "good-key-0123";  // gitleaks:allow
+    LocalServer       server;
+    server.Http().Get("/keyed/models", [key](const httplib::Request& request,
+                                             httplib::Response&      response) {
+        if(request.get_header_value("Authorization") != "Bearer " + key)
+        {
+            response.status = 401;
+            return;
+        }
+        response.set_content(R"({"data":[{"id":"one"},{"id":"two"}]})", JSON_TYPE);
+    });
+    ServeList(server.Http(), "/single/models", R"({"data":[{"id":"only"}]})");
+    ServeList(server.Http(), "/empty/models", R"({"data":[]})");
+    ServeStatus(server.Http(), "/forbidden/models", 403);
+    ServeStatus(server.Http(), "/missing/models", 404);
+    ServeStatus(server.Http(), "/throttled/models", 429);
+    ServeStatus(server.Http(), "/down/models", 503);
+    server.Http().Get("/moved/models",
+                      [](const httplib::Request&, httplib::Response& response) {
+                          response.set_redirect("/single/models");
+                      });
+    server.Http().Get("/page/models",
+                      [](const httplib::Request&, httplib::Response& response) {
+                          response.set_content("<html></html>", "text/html");
+                      });
+    server.Start();
+
+    AssistantEndpointCheck check = CheckOf(server.Url("/keyed"), key);
+    CHECK(check.state == AssistantEndpointState::kConnected);
+    CHECK(check.message == "Connected. The endpoint lists 2 models.");
+
+    check = CheckOf(server.Url("/keyed"), "wrong-key-4567");
+    CHECK(check.state == AssistantEndpointState::kKeyRefused);
+    CHECK(check.message.find("refused the key (HTTP 401)") != std::string::npos);
+
+    check = CheckOf(server.Url("/keyed"));
+    CHECK(check.state == AssistantEndpointState::kKeyRefused);
+    CHECK(check.message.find("asks for an API key (HTTP 401)") != std::string::npos);
+
+    check = CheckOf(server.Url("/forbidden"), key);
+    CHECK(check.state == AssistantEndpointState::kKeyRefused);
+    CHECK(check.message.find("HTTP 403") != std::string::npos);
+
+    // A server that lists for anyone may still want a key for chat.
+    check = CheckOf(server.Url("/single"));
+    CHECK(check.state == AssistantEndpointState::kConnected);
+    CHECK(check.message == "Connected without a key. The endpoint lists 1 model.");
+
+    check = CheckOf(server.Url("/empty"), key);
+    CHECK(check.state == AssistantEndpointState::kConnected);
+    CHECK(check.message.find("lists no models") != std::string::npos);
+
+    // An answer that is not a list leaves the key unchecked rather than failed:
+    // chat may still be served there. Each says where it looked.
+    check = CheckOf(server.Url("/missing"), key);
+    CHECK(check.state == AssistantEndpointState::kUnverified);
+    CHECK(check.message.find(server.Url("/missing/models") + " (HTTP 404)") !=
+          std::string::npos);
+    CHECK(check.message.find("key was not checked") != std::string::npos);
+
+    check = CheckOf(server.Url("/throttled"), key);
+    CHECK(check.state == AssistantEndpointState::kUnverified);
+    CHECK(check.message.find("HTTP 429") != std::string::npos);
+    CHECK(check.message.find("key was not checked") != std::string::npos);
+
+    check = CheckOf(server.Url("/down"), key);
+    CHECK(check.state == AssistantEndpointState::kUnverified);
+    CHECK(check.message.find("HTTP 503 at " + server.Url("/down/models")) !=
+          std::string::npos);
+
+    check = CheckOf(server.Url("/page"), key);
+    CHECK(check.state == AssistantEndpointState::kUnverified);
+    CHECK(check.message.find("not with a model list") != std::string::npos);
+
+    // Chat refuses a redirect for the key's sake, so the check fails on one.
+    check = CheckOf(server.Url("/moved"), key);
+    CHECK(check.state == AssistantEndpointState::kFailed);
+    CHECK(check.message.find("redirect") != std::string::npos);
+
+    // A key pasted into the path is not repeated on screen.
+    check = CheckOf(server.Url("/" + key + "/v1"), key);
+    CHECK(check.state == AssistantEndpointState::kUnverified);
+    CHECK(check.message.find(key) == std::string::npos);
+    CHECK(check.message.find("[key]") != std::string::npos);
+}
+
+TEST_CASE("A URL the client refuses, or a host that does not answer, fails the check",
+          "[assistant][models][check]")
+{
+    // Chat will not send a key in clear text to this host, so neither does the
+    // check, and it says why instead of passing without the key.
+    AssistantEndpointCheck check =
+        CheckOf("http://127.attacker.invalid/v1", "must-not-leave");
+    CHECK(check.state == AssistantEndpointState::kFailed);
+    CHECK(check.message.find("plain http") != std::string::npos);
+
+    check = CheckOf("ftp://example.com/v1");
+    CHECK(check.state == AssistantEndpointState::kFailed);
+    CHECK(check.message.find("not a valid http(s) address") != std::string::npos);
+
+    check = CheckOf("https://user:secret@example.com/v1");
+    CHECK(check.state == AssistantEndpointState::kFailed);
+    CHECK(check.message.find("must not contain credentials") != std::string::npos);
+    CHECK(check.message.find("secret") == std::string::npos);
+
+    LocalServer gone;
+    gone.Start();
+    const std::string origin = gone.Url();
+    gone.Stop();
+    check = CheckOf(origin + "/v1");
+    CHECK(check.state == AssistantEndpointState::kFailed);
+    CHECK(check.message.find("No answer from " + origin + ": ") != std::string::npos);
+}
+
+TEST_CASE("A check belongs to the URL it asked, and says so while it runs",
+          "[assistant][models][check]")
+{
+    LocalServer server;
+    server.Http().Get("/v1/models",
+                      [](const httplib::Request&, httplib::Response& response) {
+                          std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                          response.set_content(R"({"data":[{"id":"m"}]})", JSON_TYPE);
+                      });
+    server.Start();
+
+    AssistantModelCatalog catalog;
+    const std::string     url   = server.Url("/v1");
+    const std::string     other = server.Url("/v2");
+    CHECK(catalog.CheckFor(url).state == AssistantEndpointState::kNotChecked);
+    CHECK(catalog.CheckFor(url).message.empty());
+
+    catalog.Request(url, "");
+    CHECK(catalog.CheckFor(url).state == AssistantEndpointState::kChecking);
+    CHECK_FALSE(catalog.CheckFor(url).message.empty());
+    CHECK(catalog.CheckFor(other).state == AssistantEndpointState::kNotChecked);
+
+    REQUIRE(WaitForList(catalog, url));
+    CHECK(catalog.CheckFor(url).state == AssistantEndpointState::kConnected);
+    CHECK(catalog.CheckFor(other).state == AssistantEndpointState::kNotChecked);
+
+    // Asking again forgets the answer until the new one lands.
+    catalog.Request(url, "");
+    CHECK(catalog.CheckFor(url).state == AssistantEndpointState::kChecking);
+    REQUIRE(WaitForList(catalog, url));
+    CHECK(catalog.CheckFor(url).state == AssistantEndpointState::kConnected);
 }
 
 TEST_CASE("Redacting a key in place against itself does not read freed memory",

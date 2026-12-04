@@ -67,6 +67,30 @@ private:
     // would save. `saved_settings` is true only before editing or after
     // OK/Cancel, when the stored key is known to belong to this URL.
     void RequestAssistantModels(bool saved_settings = false);
+
+    // What OK does about the assistant settings this dialog has.
+    enum class AssistantSaveStep : int
+    {
+        // Nothing new to check, or the check passed.
+        kSaveNow,
+        // The URL or key changed since the last check.
+        kCheckFirst,
+        kWaitForCheck,
+        // The check failed. The Assistant page says why.
+        kRefuse
+    };
+    // True when OK would save a URL or key this dialog changed. An unchanged
+    // endpoint, or none, needs no check, so the other pages still save while
+    // the saved endpoint is unreachable, and the URL can always be cleared.
+    bool              AssistantEditNeedsCheck() const;
+    AssistantSaveStep NextAssistantSaveStep() const;
+    // Runs when OK is pressed, and on each frame after it while a check runs.
+    // True when the dialog may save now. A failed check opens the Assistant
+    // page instead and saves nothing.
+    bool ConfirmAssistantEdits(bool clicked);
+    // The URL or key text changed, so the last check no longer speaks for
+    // them, and an OK waiting on that check no longer stands.
+    void ForgetAssistantCheck();
 #endif
     void StealChord(HotkeyActionId from, ImGuiKeyChord chord);
 
@@ -110,6 +134,15 @@ private:
     // URL when the field took focus. Leaving it on a different path clears the
     // model, so a name from the previous endpoint is not sent to the next one.
     std::string m_assistant_url_at_focus;
+    // Set when the URL or key text changes and cleared when a check is asked
+    // for, so an edit that never reached a check is not saved unchecked.
+    bool m_assistant_check_stale = false;
+    // OK was pressed and waits for the check to decide.
+    bool m_assistant_save_pending = false;
+    // OK found that the check failed, and the page says nothing was saved.
+    bool m_assistant_save_refused = false;
+    // Scrolls the Assistant page to the connection line on its next frame.
+    bool m_assistant_scroll_to_check = false;
 #endif
 };
 

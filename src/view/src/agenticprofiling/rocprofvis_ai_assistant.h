@@ -26,6 +26,10 @@ class MarkdownView;
 
 enum class Colors;
 
+// The text color for an endpoint check: success, warning or error once it has
+// an answer, dim while it runs or before it has run.
+Colors AssistantCheckColor(AssistantEndpointState state);
+
 class AssistantPanel : public RocWidget
 {
 public:
@@ -51,11 +55,12 @@ public:
     // Toolbar control for the system trace toolbar.
     static void RenderToolbarButton();
 
-    // The models the active endpoint lists. The settings dialog and the model
-    // picker in the header share it, so both offer the same names.
+    // The models the active endpoint lists. The settings dialog checks the URL
+    // and key through it, and the model editor in the header offers its names.
     AssistantModelCatalog& ModelCatalog();
-    // The widest listed name in the current face and size, for sizing either
-    // picker. Measured again only when the list, the face, or the size changes.
+    // The widest listed name in the current face and size, for sizing the
+    // model editor. Measured again only when the list, the face, or the size
+    // changes.
     float ModelNameWidth();
 
 private:
@@ -206,9 +211,13 @@ private:
     // The model, context, and token-usage pill under the title.
     void        RenderContextChip(const std::string& model, const std::string& endpoint);
     void        RenderSetupChip();
-    // The list the arrow on the pill opens when the endpoint names its models.
-    void        RenderModelMenu(const ImVec2& anchor, const std::string& model,
-                                const std::string& endpoint);
+    // The model editor under the pill: a text name, the endpoint's list when
+    // it has one or why it has none, and the way to the URL and key. A pick,
+    // a finished edit, or closing the editor saves the name.
+    void        RenderModelMenu(const ImVec2& anchor, const std::string& endpoint);
+    // Writes the editor's text into the saved model, trimmed. An empty name
+    // clears it. Unchanged text is not written again.
+    void        CommitModelDraft();
     void        RenderTranscript();
     void        RenderMessageCard(Conversation& conversation, size_t index,
                                   ChatLine& line);
@@ -361,6 +370,12 @@ private:
     std::vector<AbandonedRequest>      m_abandoned;
 
     AssistantModelCatalog m_model_catalog;
+    // The name being typed in the header's model editor. Saved when the edit
+    // finishes, so a half-typed name is not what the next request sends.
+    std::string m_model_draft;
+    // Set while the editor is drawn, so the frame after it closes can save
+    // what was typed.
+    bool m_model_editor_open = false;
     // Set once the open panel has asked for the saved endpoint's models, and
     // cleared when it closes. The settings dialog asks again whenever the
     // endpoint or key changes.

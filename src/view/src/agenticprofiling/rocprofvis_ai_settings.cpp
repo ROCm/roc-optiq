@@ -38,27 +38,16 @@ namespace View
 
 namespace
 {
-// Rows the Model field's list shows before it scrolls.
-constexpr int   ASSISTANT_MODEL_LIST_ROWS       = 12;
-constexpr float ASSISTANT_MODEL_LIST_MAX_SCREEN = 0.75f;
+// What trimming takes off either end of a pasted key: the characters
+// std::isspace matches in the C locale, as the client trims it.
+constexpr char ASSISTANT_KEY_BLANKS[] = " \t\n\v\f\r";
 
-// A model id is data, not an ImGui label: `##` inside a valid id must stay
-// visible and must not become the item's identifier.
+// True when a key field holds more than blanks. Asked in place, so the key is
+// not copied.
 bool
-ModelSelectable(const std::string& name, bool selected, size_t index, float row_width)
+HasKeyText(const std::string& text)
 {
-    ImGui::PushID(static_cast<int>(index));
-    const ImVec2 text_pos = ImGui::GetCursorScreenPos();
-    const bool picked = ImGui::Selectable("##model", selected, ImGuiSelectableFlags_None,
-                                          ImVec2(row_width, ImGui::GetTextLineHeight()));
-    ImGui::GetWindowDrawList()->AddText(text_pos, ImGui::GetColorU32(ImGuiCol_Text),
-                                        name.c_str());
-    if(ImGui::IsItemHovered() && ImGui::CalcTextSize(name.c_str()).x > row_width)
-    {
-        SetTooltipStyled("%s", name.c_str());
-    }
-    ImGui::PopID();
-    return picked;
+    return text.find_first_not_of(ASSISTANT_KEY_BLANKS) != std::string::npos;
 }
 
 // Credential-store entry for one endpoint. Every endpoint gets its own entry,
@@ -296,7 +285,7 @@ SettingsManager::SetAssistantToken(const std::string& provider_name,
 {
     // A key of nothing but whitespace is no key, and stored it would read back
     // as an entry with no separator.
-    if(token.find_first_not_of(" \t\r\n") == std::string::npos)
+    if(!HasKeyText(token))
     {
         return ClearAssistantToken(provider_name);
     }
@@ -358,10 +347,10 @@ SettingsPanel::RenderAssistantSettings()
     ImGui::Separator();
     ImGui::TextWrapped(
         "OpenAI-compatible chat endpoint. The key entered below is stored in "
-        "the OS credential store, never in the settings file.");
+        "the OS credential store, never in the settings file. The model is "
+        "picked in the Ask Optiq header.");
 
-    const float label_width =
-        ImGui::CalcTextSize("Model").x + 2.0f * style.ItemSpacing.x;
+    const float label_width = ImGui::CalcTextSize("URL").x + 2.0f * style.ItemSpacing.x;
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("URL");
@@ -374,6 +363,7 @@ SettingsPanel::RenderAssistantSettings()
                                provider.endpoint_url))
     {
         m_settings_changed = true;
+        ForgetAssistantCheck();
     }
     if(ImGui::IsItemActivated())
     {
@@ -394,10 +384,10 @@ SettingsPanel::RenderAssistantSettings()
         SetTooltipStyled(
             "Base URL, e.g. https://api.openai.com/v1. /chat/completions is "
             "appended, and a plain-http URL with no path, such as a local "
-            "Ollama, uses /v1. Model is the deployment id when the path is "
-            "/openai or ends in /azure, /azure/engines, or /openai/deployments. "
-            "A path that already contains /engines/ or /deployments/ keeps that "
-            "one.");
+            "Ollama, uses /v1. The model is set from the Ask Optiq header. "
+            "That name is the deployment id when the path is /openai or ends "
+            "in /azure, /azure/engines, or /openai/deployments. A path that "
+            "already contains /engines/ or /deployments/ keeps that one.");
     }
     // Shown under the field for as long as they apply, not in the tooltip.
     ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
@@ -417,68 +407,6 @@ SettingsPanel::RenderAssistantSettings()
     }
     ImGui::PopStyleColor();
 
-    // The field always takes a typed name. The arrow beside it appears only
-    // when this URL listed its models, and picking one just fills the field.
-    AssistantModelCatalog& catalog = AssistantPanel::GetInstance()->ModelCatalog();
-    const std::vector<std::string>& models = catalog.Models();
-    const bool  listed  = !models.empty() && catalog.Url() == provider.endpoint_url;
-    const float arrow_w = ImGui::GetFrameHeight();
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Model");
-    ImGui::SameLine(label_width);
-    ImGui::SetNextItemWidth(listed ? -(arrow_w + style.ItemInnerSpacing.x) : -1.0f);
-    if(InputTextStringWithHint("##assistant_model", "Model name", provider.model))
-    {
-        m_settings_changed = true;
-    }
-    if(ImGui::IsItemHovered())
-    {
-        SetTooltipStyled(
-            "Model name sent with an OpenAI-style request. When the URL path "
-            "is /openai or ends in /azure, /azure/engines, or /openai/deployments, "
-            "this is the deployment id, and it is unused when that path "
-            "already names one.");
-    }
-    if(listed)
-    {
-        // The list opens leftward, under the whole field, rather than under
-        // the arrow alone.
-        const float field_x = ImGui::GetItemRectMin().x;
-        ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-        const float list_w = ImGui::GetCursorScreenPos().x + arrow_w - field_x;
-        const float widest = AssistantPanel::GetInstance()->ModelNameWidth();
-        const float max_w =
-            ImGui::GetMainViewport()->WorkSize.x * ASSISTANT_MODEL_LIST_MAX_SCREEN;
-        const float popup_w =
-            std::min(max_w, std::max(list_w, widest + style.WindowPadding.x * 2.0f));
-        const float row_w = popup_w - style.WindowPadding.x * 2.0f;
-        const float list_h =
-            ImGui::GetTextLineHeightWithSpacing() * ASSISTANT_MODEL_LIST_ROWS +
-            style.WindowPadding.y * 2.0f;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(popup_w, 0.0f),
-                                            ImVec2(popup_w, list_h));
-        if(ImGui::BeginCombo("##assistant_model_list", nullptr,
-                             ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft))
-        {
-            for(size_t i = 0; i < models.size(); ++i)
-            {
-                const std::string& name     = models[i];
-                const bool         selected = name == provider.model;
-                if(ModelSelectable(name, selected, i, row_w))
-                {
-                    provider.model     = name;
-                    m_settings_changed = true;
-                }
-                if(selected)
-                {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
-        }
-    }
-
     ImGui::Dummy(ImVec2(0.0f, style.ItemSpacing.y));
     ImGui::TextUnformatted("API key");
     ImGui::Separator();
@@ -494,8 +422,7 @@ SettingsPanel::RenderAssistantSettings()
     const bool token_present = m_assistant_token_stored == 1 && !m_assistant_clear_token;
     const bool token_stale   = token_present && AssistantOriginChanged();
     const bool token_stored  = token_present && !token_stale;
-    const bool draft_empty =
-        m_assistant_token_draft.find_first_not_of(" \t\r\n") == std::string::npos;
+    const bool draft_empty   = !HasKeyText(m_assistant_token_draft);
     if(token_stale && draft_empty)
     {
         ImGui::TextWrapped(
@@ -532,6 +459,7 @@ SettingsPanel::RenderAssistantSettings()
     {
         m_assistant_clear_token = false;
         m_settings_changed      = true;
+        ForgetAssistantCheck();
     }
     if(ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -552,7 +480,54 @@ SettingsPanel::RenderAssistantSettings()
         AssistantWipeSecret(m_assistant_token_draft);
         m_assistant_clear_token = true;
         m_settings_changed      = true;
+        ForgetAssistantCheck();
         RequestAssistantModels();
+    }
+
+    // The model-list request the header makes, asked with the URL and key as
+    // this page has them. It also runs when the page opens, after either field
+    // changes, and when OK is about to save a new URL or key.
+    ImGui::Dummy(ImVec2(0.0f, style.ItemSpacing.y));
+    ImGui::TextUnformatted("Connection");
+    ImGui::Separator();
+    const AssistantEndpointCheck check =
+        AssistantPanel::GetInstance()->ModelCatalog().CheckFor(provider.endpoint_url);
+    const bool no_url = trimmed_url.empty();
+    ImGui::BeginDisabled(no_url || check.state == AssistantEndpointState::kChecking);
+    if(ImGui::Button("Test connection"))
+    {
+        RequestAssistantModels();
+    }
+    ImGui::EndDisabled();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        SetTooltipStyled("Asks the endpoint for its models with the URL and key above. "
+                         "Nothing is saved until you press OK.");
+    }
+    std::string status = check.message;
+    if(no_url)
+    {
+        status = "Enter a URL to test it.";
+    }
+    else if(status.empty())
+    {
+        status = "Not tested yet.";
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text,
+                          m_settings.GetColor(AssistantCheckColor(check.state)));
+    ImGui::TextWrapped("%s", status.c_str());
+    ImGui::PopStyleColor();
+    if(m_assistant_save_refused)
+    {
+        ImGui::TextWrapped("Nothing was saved. Correct the URL or key and press OK "
+                           "again, or press Cancel to keep the saved settings.");
+    }
+    // OK brought the page back to show why it did not save, which may be
+    // below the fold.
+    if(m_assistant_scroll_to_check)
+    {
+        ImGui::SetScrollHereY(1.0f);
+        m_assistant_scroll_to_check = false;
     }
 }
 
@@ -604,8 +579,7 @@ SettingsPanel::ApplyAssistantTokenEdits()
     const bool origin_changed = provider != nullptr && saved_provider != nullptr &&
                                 !AssistantEndpointsShareOrigin(
                                     provider->endpoint_url, saved_provider->endpoint_url);
-    const bool has_draft =
-        m_assistant_token_draft.find_first_not_of(" \t\r\n") != std::string::npos;
+    const bool has_draft = HasKeyText(m_assistant_token_draft);
     const bool refresh_models =
         provider != nullptr &&
         (AssistantPanel::GetInstance()->ModelCatalog().Url() != provider->endpoint_url ||
@@ -683,8 +657,12 @@ SettingsPanel::DiscardAssistantTokenEdits()
 {
     AssistantWipeSecret(m_assistant_token_draft);
     m_assistant_orphaned_providers.clear();
-    m_assistant_clear_token  = false;
-    m_assistant_token_stored = -1;
+    m_assistant_clear_token     = false;
+    m_assistant_token_stored    = -1;
+    m_assistant_check_stale     = false;
+    m_assistant_save_pending    = false;
+    m_assistant_save_refused    = false;
+    m_assistant_scroll_to_check = false;
 }
 
 // The endpoint being edited, which is the key its token is stored under.
@@ -722,12 +700,18 @@ SettingsPanel::ResetAssistantOptions()
     // The endpoint being edited may have another name now: ask the store again.
     m_assistant_token_stored = -1;
     m_settings_changed       = true;
+    ForgetAssistantCheck();
     RequestAssistantModels();
 }
 
 void
 SettingsPanel::RequestAssistantModels(bool saved_settings)
 {
+    // A new check speaks for the URL and key as they are now, so an earlier
+    // refusal no longer applies until it answers.
+    m_assistant_check_stale  = false;
+    m_assistant_save_refused = false;
+
     const AssistantSettings& assistant = m_usersettings.assistant;
     if(assistant.active >= assistant.providers.size())
     {
@@ -756,6 +740,136 @@ SettingsPanel::RequestAssistantModels(bool saved_settings)
     }
     AssistantPanel::GetInstance()->ModelCatalog().Request(provider.endpoint_url, token);
     AssistantWipeSecret(token);
+}
+
+void
+SettingsPanel::ForgetAssistantCheck()
+{
+    m_assistant_check_stale  = true;
+    m_assistant_save_pending = false;
+    m_assistant_save_refused = false;
+}
+
+bool
+SettingsPanel::AssistantEditNeedsCheck() const
+{
+    const AssistantSettings& assistant = m_usersettings.assistant;
+    if(assistant.active >= assistant.providers.size())
+    {
+        return false;
+    }
+    const AssistantProvider& provider = assistant.providers[assistant.active];
+    // What OK would write, which is how the saved URL was written too.
+    const std::string url = AssistantStorableUrl(provider.endpoint_url);
+    if(url.empty())
+    {
+        return false;
+    }
+    if(HasKeyText(m_assistant_token_draft))
+    {
+        return true;
+    }
+    for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
+    {
+        if(saved.name == provider.name)
+        {
+            return saved.endpoint_url != url;
+        }
+    }
+    return true;
+}
+
+SettingsPanel::AssistantSaveStep
+SettingsPanel::NextAssistantSaveStep() const
+{
+    if(!AssistantEditNeedsCheck())
+    {
+        return AssistantSaveStep::kSaveNow;
+    }
+    if(m_assistant_check_stale)
+    {
+        return AssistantSaveStep::kCheckFirst;
+    }
+    const AssistantSettings& assistant = m_usersettings.assistant;
+    const AssistantEndpointCheck check =
+        AssistantPanel::GetInstance()->ModelCatalog().CheckFor(
+            assistant.providers[assistant.active].endpoint_url);
+    // An answer that leaves the key unchecked still saves: some servers answer
+    // questions without listing models, and asking one will say.
+    AssistantSaveStep step = AssistantSaveStep::kRefuse;
+    switch(check.state)
+    {
+        case AssistantEndpointState::kConnected:
+        case AssistantEndpointState::kUnverified:
+        {
+            step = AssistantSaveStep::kSaveNow;
+            break;
+        }
+        case AssistantEndpointState::kChecking:
+        {
+            step = AssistantSaveStep::kWaitForCheck;
+            break;
+        }
+        case AssistantEndpointState::kNotChecked:
+        {
+            step = AssistantSaveStep::kCheckFirst;
+            break;
+        }
+        case AssistantEndpointState::kKeyRefused:
+        case AssistantEndpointState::kFailed:
+        {
+            step = AssistantSaveStep::kRefuse;
+            break;
+        }
+    }
+    return step;
+}
+
+bool
+SettingsPanel::ConfirmAssistantEdits(bool clicked)
+{
+    AssistantSaveStep step = NextAssistantSaveStep();
+    // A failure need not last, such as a VPN that has connected since, so a
+    // fresh OK asks once more before refusing.
+    if(clicked && step == AssistantSaveStep::kRefuse)
+    {
+        step = AssistantSaveStep::kCheckFirst;
+    }
+
+    bool save                = false;
+    m_assistant_save_pending = false;
+    switch(step)
+    {
+        case AssistantSaveStep::kSaveNow:
+        {
+            save = true;
+            break;
+        }
+        case AssistantSaveStep::kCheckFirst:
+        {
+            // A field still being typed in asks for its own check when it lets
+            // go, and a request now would check what it has so far.
+            if(!ImGui::IsAnyItemActive())
+            {
+                RequestAssistantModels();
+            }
+            m_assistant_save_pending = true;
+            break;
+        }
+        case AssistantSaveStep::kWaitForCheck:
+        {
+            m_assistant_save_pending = true;
+            break;
+        }
+        case AssistantSaveStep::kRefuse:
+        {
+            m_category                  = Assistant;
+            m_assistant_save_refused    = true;
+            m_assistant_scroll_to_check = true;
+            break;
+        }
+    }
+    return save;
 }
 
 }  // namespace View

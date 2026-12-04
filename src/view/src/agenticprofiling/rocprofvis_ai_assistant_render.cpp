@@ -24,6 +24,7 @@
 #include "icons/rocprovfis_icon_defines.h"
 #include "model/rocprofvis_summary_model.h"
 #include "rocprofvis_appwindow.h"
+#include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_data_provider.h"
 #include "rocprofvis_render_scheduler.h"
 #include "rocprofvis_settings_manager.h"
@@ -660,6 +661,12 @@ AssistantPanel::RenderDocked()
         // Reopening asks for the model list again, in case the endpoint could
         // not be reached the last time.
         m_models_requested = false;
+        // The model editor closes with the panel, keeping what was typed.
+        if(m_model_editor_open)
+        {
+            CommitModelDraft();
+            m_model_editor_open = false;
+        }
         return;
     }
 
@@ -707,7 +714,7 @@ AssistantPanel::RenderHeaderCard()
 
     const AssistantProvider* provider = settings.GetActiveAssistantProvider();
     const bool configured = provider != nullptr && !provider->endpoint_url.empty();
-    // A blank Model field reads "No model", unless the URL already names an
+    // A blank model name reads "No model", unless the URL already names an
     // Azure deployment, in which case that id is what the request calls.
     std::string model;
     if(configured)
@@ -824,8 +831,9 @@ AssistantPanel::RenderHeaderCard()
     {
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextWarning));
-        ImGui::TextWrapped("Set the URL, model, and key from the Not configured pill, "
-                           "or in Edit > Preferences > Assistant.");
+        ImGui::TextWrapped("Set the URL and key from the Not configured pill, or in "
+                           "Edit > Preferences > Assistant. The model is set from "
+                           "the header pill once a URL is saved.");
         ImGui::PopStyleColor();
     }
 
@@ -951,7 +959,7 @@ AssistantPanel::RenderSetupChip()
     if(hovered)
     {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        SetTooltipStyled("Open the Assistant settings to set the URL, model, and key.");
+        SetTooltipStyled("Open the Assistant settings to set the URL and key.");
     }
     if(pressed)
     {
@@ -962,9 +970,8 @@ AssistantPanel::RenderSetupChip()
 /*
  * The pill under the title: the model, a ring for how full the kept history is,
  * the conversation's size against that budget, and - once the endpoint has
- * reported any - the tokens this conversation has used. The model name opens
- * its settings. The arrow beside it, when the endpoint lists models, opens
- * that list.
+ * reported any - the tokens this conversation has used. The model name, and
+ * the arrow beside it when the endpoint lists models, open the model editor.
  */
 void
 AssistantPanel::RenderContextChip(const std::string& model, const std::string& endpoint)
@@ -1005,11 +1012,13 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
                           ImGui::CalcTextSize(out_label).x;
     const float pads = ASSISTANT_CONTEXT_CHIP_PAD_X * 2.0f;
 
-    // An arrow after the name means the pill opens the endpoint's model list.
-    // Dimmed while an answer is on its way, which keeps a turn on one model.
+    // An arrow after the name means the endpoint listed models. The name
+    // itself opens the editor either way, so a server that lists nothing can
+    // still be given a typed name. Dimmed during an answer, which stays on
+    // one model.
     const bool listed =
         !m_model_catalog.Models().empty() && m_model_catalog.Url() == endpoint;
-    const bool  can_pick = listed && !Busy();
+    const bool  can_edit = !Busy();
     const float arrow_w  = text_h * ASSISTANT_MODEL_ARROW_SCALE;
     const float picker_w = listed ? ASSISTANT_MODEL_ARROW_GAP + arrow_w : 0.0f;
 
@@ -1041,10 +1050,10 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     const bool pressed = ImGui::InvisibleButton(
         "##assistant_context_chip", ImVec2(width, chip_h + ASSISTANT_CONTEXT_CHIP_BELOW));
     const bool hovered = ImGui::IsItemHovered();
-    // The name opens Assistant settings. The arrow, drawn only when this
-    // endpoint listed models, opens that list. The rest of the pill reports
-    // and has its own hover card. Enter or Space on the focused pill has no
-    // pointer over the name, but it is still an activation of the name.
+    // The name, and the arrow when this endpoint listed models, open the
+    // model editor. The rest of the pill reports and has its own hover card.
+    // Enter or Space on the focused pill has no pointer over the name, but
+    // it is still an activation of the name.
     const float name_right =
         origin.x + ASSISTANT_CONTEXT_CHIP_PAD_X + ImGui::CalcTextSize(label.c_str()).x;
     const float name_hit_right =
@@ -1053,18 +1062,16 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     const bool  over_name  = hovered && mouse_x < name_hit_right;
     const bool  over_arrow = listed && hovered && mouse_x >= name_right &&
                              mouse_x <= name_right + picker_w;
-    if(over_name || (can_pick && over_arrow))
+    if(can_edit && (over_name || over_arrow))
     {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     const bool mouse_click = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-    if(pressed && can_pick && over_arrow && mouse_click)
+    const bool on_model    = (over_name || over_arrow) && mouse_click;
+    // A key activation has no pointer over the name, and is still the name.
+    if(pressed && can_edit && (on_model || !mouse_click))
     {
         ImGui::OpenPopup(ASSISTANT_MODEL_POPUP);
-    }
-    else if(pressed && (over_name || !mouse_click))
-    {
-        OpenAssistantSettings();
     }
 
     ImDrawList*  draw     = ImGui::GetWindowDrawList();
@@ -1102,7 +1109,7 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
         const float bottom = center_y + arrow_w * 0.25f;
         draw->AddTriangleFilled(ImVec2(x, top), ImVec2(x + arrow_w, top),
                                 ImVec2(x + arrow_w * 0.5f, bottom),
-                                can_pick ? main : dim);
+                                can_edit ? main : dim);
         x += arrow_w;
     }
     rule();
@@ -1149,7 +1156,7 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
         RenderContextTooltip(conversation, load, fill, model, endpoint);
         EndTooltipStyled();
     }
-    RenderModelMenu(ImVec2(chip_min.x, chip_max.y + ASSISTANT_CONTEXT_CHIP_BELOW), model,
+    RenderModelMenu(ImVec2(chip_min.x, chip_max.y + ASSISTANT_CONTEXT_CHIP_BELOW),
                     endpoint);
 }
 
@@ -1174,64 +1181,186 @@ AssistantPanel::ModelNameWidth()
     return cache.width;
 }
 
-// The model list under the pill, with the model in use checked. A pick is
-// saved like any setting, and the next request goes to it.
 void
-AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& model,
-                                const std::string& endpoint)
+AssistantPanel::CommitModelDraft()
+{
+    m_model_draft                     = Core::String::trim_copy(m_model_draft);
+    SettingsManager&         settings = SettingsManager::GetInstance();
+    const AssistantProvider* provider = settings.GetActiveAssistantProvider();
+    // Opening and closing the editor is not an edit, even when the saved name
+    // still carries whitespace from a paste.
+    if(provider != nullptr && Core::String::trim_copy(provider->model) != m_model_draft)
+    {
+        settings.SetActiveAssistantModel(m_model_draft);
+    }
+}
+
+// The model editor under the pill. The name is always typed here. When the
+// endpoint listed models, they sit under the field and a pick fills it; when
+// it did not, the line under the field says why.
+void
+AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoint)
 {
     if(!ImGui::IsPopupOpen(ASSISTANT_MODEL_POPUP))
     {
+        // A click elsewhere closes the editor without a frame in which its
+        // field reports the edit, so the name is kept here.
+        if(m_model_editor_open)
+        {
+            CommitModelDraft();
+            m_model_editor_open = false;
+        }
         return;
     }
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float       max_h =
-        ImGui::GetTextLineHeightWithSpacing() * ASSISTANT_MODEL_MENU_ROWS +
-        style.WindowPadding.y * 2.0f;
+    // An answer already pinned its model, so the editor closes rather than
+    // look as if it could change that answer.
+    if(Busy())
+    {
+        if(ImGui::BeginPopup(ASSISTANT_MODEL_POPUP))
+        {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        return;
+    }
+
+    SettingsManager&  settings = SettingsManager::GetInstance();
+    const ImGuiStyle& style    = ImGui::GetStyle();
+    const bool        listed =
+        !m_model_catalog.Models().empty() && m_model_catalog.Url() == endpoint;
     const float text_w = ModelNameWidth();
     const float max_w =
         ImGui::GetMainViewport()->WorkSize.x * ASSISTANT_MODEL_MENU_MAX_SCREEN;
     const float popup_w =
         std::min(max_w, std::max(ASSISTANT_MODEL_MENU_MIN_WIDTH,
                                  text_w + style.WindowPadding.x * 2.0f));
+    const float max_h = ImGui::GetMainViewport()->WorkSize.y;
     ImGui::SetNextWindowPos(anchor, ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(popup_w, 0.0f), ImVec2(popup_w, max_h));
     PushContextMenuStyles();
-    if(ImGui::BeginPopup(ASSISTANT_MODEL_POPUP, ImGuiWindowFlags_HorizontalScrollbar))
+    if(ImGui::BeginPopup(ASSISTANT_MODEL_POPUP))
     {
-        if(m_model_catalog.Url() != endpoint || m_model_catalog.Models().empty())
+        m_model_editor_open               = true;
+        const AssistantProvider* provider = settings.GetActiveAssistantProvider();
+        const std::string stored = provider != nullptr ? provider->model : std::string();
+        if(ImGui::IsWindowAppearing())
+        {
+            m_model_draft = stored;
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        const bool entered =
+            InputTextStringWithHint("##assistant_model_name", "Model name",
+                                    m_model_draft, ImGuiInputTextFlags_EnterReturnsTrue);
+        if(entered || ImGui::IsItemDeactivatedAfterEdit())
+        {
+            CommitModelDraft();
+        }
+        if(ImGui::IsItemHovered())
+        {
+            SetTooltipStyled(
+                "Name sent with an OpenAI-style request. For a URL path of "
+                "/openai, or one ending in /azure, /azure/engines, or "
+                "/openai/deployments, this is the deployment id.");
+        }
+        if(entered)
         {
             ImGui::CloseCurrentPopup();
         }
-        // The names are drawn over the rows, not as their labels, so the row
-        // width alone sets how far the menu scrolls: the menu's full width, or
-        // the widest name when that is wider.
-        const float row_w = std::max(text_w, ImGui::GetContentRegionAvail().x);
-        for(size_t i = 0;
-            m_model_catalog.Url() == endpoint && i < m_model_catalog.Models().size(); ++i)
+
+        if(listed)
         {
-            const std::string& name     = m_model_catalog.Models()[i];
-            const bool         selected = name == model;
-            ImGui::PushID(static_cast<int>(i));
-            const ImVec2 text_pos = ImGui::GetCursorScreenPos();
-            const bool   picked =
-                ImGui::Selectable("##model", selected, ImGuiSelectableFlags_None,
-                                  ImVec2(row_w, ImGui::GetTextLineHeight()));
-            ImGui::GetWindowDrawList()->AddText(
-                text_pos, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
-            if(picked && !selected)
+            ImGui::Separator();
+            const size_t row_cap    = static_cast<size_t>(ASSISTANT_MODEL_MENU_ROWS);
+            const size_t shown_rows = std::min(m_model_catalog.Models().size(), row_cap);
+            float        list_h =
+                ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(shown_rows);
+            if(text_w > popup_w - style.WindowPadding.x * 2.0f)
             {
-                SettingsManager::GetInstance().SetActiveAssistantModel(name);
+                list_h += style.ScrollbarSize;
             }
-            if(selected)
+            ImGui::BeginChild("##assistant_model_rows", ImVec2(0.0f, list_h),
+                              ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+            // The names are drawn over the rows, not as their labels, so the
+            // row width alone sets how far the menu scrolls.
+            const float row_w = std::max(text_w, ImGui::GetContentRegionAvail().x);
+            for(size_t i = 0; i < m_model_catalog.Models().size(); ++i)
             {
-                ImGui::SetItemDefaultFocus();
+                const std::string& name     = m_model_catalog.Models()[i];
+                const bool         selected = name == stored;
+                ImGui::PushID(static_cast<int>(i));
+                const ImVec2 text_pos = ImGui::GetCursorScreenPos();
+                const bool   picked =
+                    ImGui::Selectable("##model", selected, ImGuiSelectableFlags_None,
+                                      ImVec2(row_w, ImGui::GetTextLineHeight()));
+                ImGui::GetWindowDrawList()->AddText(
+                    text_pos, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
+                // A row in a child window does not close the popup on its own.
+                if(picked)
+                {
+                    m_model_draft = name;
+                    settings.SetActiveAssistantModel(name);
+                    ImGui::CloseCurrentPopup();
+                }
+                if(selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+                ImGui::PopID();
             }
-            ImGui::PopID();
+            ImGui::EndChild();
+        }
+        else
+        {
+            const AssistantEndpointCheck check = m_model_catalog.CheckFor(endpoint);
+            if(!check.message.empty())
+            {
+                const Colors color = AssistantCheckColor(check.state);
+                ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(color));
+                ImGui::TextWrapped("%s", check.message.c_str());
+                ImGui::PopStyleColor();
+            }
+        }
+
+        ImGui::Separator();
+        if(ImGui::Selectable("Edit URL and key..."))
+        {
+            OpenAssistantSettings();
         }
         ImGui::EndPopup();
     }
     PopContextMenuStyles();
+}
+
+Colors
+AssistantCheckColor(AssistantEndpointState state)
+{
+    Colors color = Colors::kTextDim;
+    switch(state)
+    {
+        case AssistantEndpointState::kConnected:
+        {
+            color = Colors::kTextSuccess;
+            break;
+        }
+        case AssistantEndpointState::kUnverified:
+        {
+            color = Colors::kTextWarning;
+            break;
+        }
+        case AssistantEndpointState::kKeyRefused:
+        case AssistantEndpointState::kFailed:
+        {
+            color = Colors::kTextError;
+            break;
+        }
+        case AssistantEndpointState::kNotChecked:
+        case AssistantEndpointState::kChecking:
+        {
+            break;
+        }
+    }
+    return color;
 }
 
 // The pill's hover card: which endpoint answers, the history against its
@@ -1255,7 +1384,8 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
     ImGui::TextUnformatted(model.c_str());
     ImGui::PushStyleColor(ImGuiCol_Text, dim);
     ImGui::TextWrapped("%s", DisplayEndpoint(endpoint).c_str());
-    ImGui::TextUnformatted("Click the model name to change these.");
+    ImGui::TextUnformatted("Click the model name to set it.");
+    ImGui::TextWrapped("The URL and key are in Edit > Preferences > Assistant.");
     ImGui::PopStyleColor();
 
     ImGui::Spacing();

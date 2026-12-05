@@ -245,6 +245,8 @@ private:
 
     std::string m_no_data_text;
     std::string m_export_notification_id;
+    // Guards the export dialog callback if the table is destroyed while open.
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 
     EventManager::SubscriptionToken m_new_table_data_token;
     EventManager::SubscriptionToken m_format_changed_token;

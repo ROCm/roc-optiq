@@ -8,9 +8,9 @@ project(${TARGET_NAME})
 
 # Define the version numbers
 set(PROJECT_VERSION_MAJOR 1)
-set(PROJECT_VERSION_MINOR 2)
+set(PROJECT_VERSION_MINOR 3)
 set(PROJECT_VERSION_PATCH 0)
-set(PROJECT_VERSION_BUILD 2)
+set(PROJECT_VERSION_BUILD 0)
 
 # Name and path of the icon font header
 set(ICON_HEADER ${CMAKE_SOURCE_DIR}/src/view/src/icons/rocprofvis_icon_data.h)
@@ -49,9 +49,9 @@ endif()
 # release builds exclude their UI and dependent sources (for remote, also the
 # libssh2/mbedtls stack and its submodules). Remove an option and unwrap its
 # guards when the feature graduates.
-option(ROCPROFVIS_ENABLE_PROFILER "Build with in-app profiler launch support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
-option(ROCPROFVIS_ENABLE_REMOTE "Build with remote/SSH support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
-option(ROCPROFVIS_ENABLE_AGENTIC_PROFILING "Build with the Ask Optiq assistant (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
+option(ROCPROFVIS_ENABLE_PROFILER "Build with in-app profiler launch support (Tech Preview)" ON)
+option(ROCPROFVIS_ENABLE_REMOTE "Build with remote/SSH support (Tech Preview)" ON)
+option(ROCPROFVIS_ENABLE_AGENTIC_PROFILING "Build with the Ask Optiq assistant (Tech Preview)" ON)
 option(ROCPROFVIS_ENABLE_SCRIPTING "Build with embedded Python analysis scripts (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 # Only meaningful with scripting: downloads a pinned CPython and ships it with
 # the app. OFF builds against this machine's Python, which then only runs here.
@@ -63,7 +63,7 @@ cmake_dependent_option(ROCPROFVIS_ENABLE_VENDOR_PYTHON
 # traces. OFF compiles the compute tools out, and Ask Optiq turns a compute tab
 # away.
 cmake_dependent_option(ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-    "Let the Ask Optiq assistant read compute traces (in development)" ON
+    "Let the Ask Optiq assistant read compute traces (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT}
     "ROCPROFVIS_ENABLE_AGENTIC_PROFILING" OFF)
 
 # The two flags are independent: profiler launch builds without remote (the

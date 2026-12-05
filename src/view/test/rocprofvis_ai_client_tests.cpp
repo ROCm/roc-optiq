@@ -186,6 +186,127 @@ TEST_CASE("A reply too large to read is not asked for twice", "[assistant][chat]
     CHECK(posts == 1);
 }
 
+// The 400 a reasoning model's chat route gives for tools beside the effort it
+// fills in, in the gateway's words. Nothing in it is a model name.
+constexpr char TOOLS_BESIDE_REASONING_REFUSAL[] =
+    R"({"error":{"message":"Function tools with reasoning_effort are not )"
+    R"(supported for this model in /v1/chat/completions. To use function )"
+    R"(tools, use /v1/responses or set reasoning_effort to 'none'."}})";
+
+TEST_CASE("Tools refused beside a reasoning effort are asked for again, once per route",
+          "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> refused{ 0 };
+    std::atomic<int> without_effort{ 0 };
+    std::atomic<int> effort_none{ 0 };
+    server.Http().Post("/v1/chat/completions", [&](const httplib::Request& request,
+                                                   httplib::Response&      response) {
+        const bool tools  = request.body.find("tool_choice") != std::string::npos;
+        const bool effort = request.body.find("reasoning_effort") != std::string::npos;
+        if(tools && !effort)
+        {
+            ++refused;
+            response.status = 400;
+            response.set_content(TOOLS_BESIDE_REASONING_REFUSAL, JSON_TYPE);
+            return;
+        }
+        if(effort && request.body.find("\"none\"") != std::string::npos)
+        {
+            ++effort_none;
+        }
+        else if(!effort)
+        {
+            ++without_effort;
+        }
+        response.set_content(Completion("answered"), JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest tool_round = ChatRequest(server.Url("/v1"), "gpt-6-luna");
+    tool_round.enable_tools         = true;
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(tool_round);
+    CHECK(first.ok);
+    CHECK(first.reply == "answered");
+    CHECK(refused == 1);
+    CHECK(effort_none == 1);
+
+    // The next tool round of the session goes out with none from the start.
+    AssistantChatCall second_call;
+    CHECK(second_call.Send(tool_round).ok);
+    CHECK(refused == 1);
+    CHECK(effort_none == 2);
+
+    // The write-up has no tools, so the model keeps its own effort there.
+    AssistantChatRequest write_up = tool_round;
+    write_up.enable_tools         = false;
+    AssistantChatCall write_up_call;
+    CHECK(write_up_call.Send(write_up).ok);
+    CHECK(without_effort == 1);
+
+    // Another model behind the same URL is asked as usual first.
+    AssistantChatRequest other_model = tool_round;
+    other_model.model                = "gpt-5.6-luna";
+    AssistantChatCall other_call;
+    CHECK(other_call.Send(other_model).ok);
+    CHECK(refused == 2);
+}
+
+TEST_CASE("An ordinary 400 for a tool round is not asked for again", "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> posts{ 0 };
+    server.Http().Post("/v1/chat/completions",
+                       [&posts](const httplib::Request&, httplib::Response& response) {
+                           ++posts;
+                           response.status = 400;
+                           response.set_content(
+                               R"({"error":{"message":"The model does not exist."}})",
+                               JSON_TYPE);
+                       });
+    server.Start();
+
+    AssistantChatRequest tool_round = ChatRequest(server.Url("/v1"), "missing");
+    tool_round.enable_tools         = true;
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(tool_round);
+    CHECK_FALSE(result.ok);
+    CHECK(posts == 1);
+}
+
+TEST_CASE("A route that refuses none as well is not remembered", "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> refused{ 0 };
+    std::atomic<int> none_refused{ 0 };
+    server.Http().Post("/v1/chat/completions", [&](const httplib::Request& request,
+                                                   httplib::Response&      response) {
+        response.status = 400;
+        if(request.body.find("reasoning_effort") == std::string::npos)
+        {
+            ++refused;
+            response.set_content(TOOLS_BESIDE_REASONING_REFUSAL, JSON_TYPE);
+            return;
+        }
+        ++none_refused;
+        response.set_content(
+            R"({"error":{"message":"Unsupported value: 'none' for reasoning_effort."}})",
+            JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest tool_round = ChatRequest(server.Url("/v1"), "model");
+    tool_round.enable_tools         = true;
+    AssistantChatCall first_call;
+    CHECK_FALSE(first_call.Send(tool_round).ok);
+    AssistantChatCall second_call;
+    CHECK_FALSE(second_call.Send(tool_round).ok);
+    // Each request asked without the field first, and then once with none.
+    CHECK(refused == 2);
+    CHECK(none_refused == 2);
+}
+
 TEST_CASE("A long provider error is cut on a character boundary", "[assistant][chat]")
 {
     // The error reads "The endpoint returned HTTP 400: " and then the message,

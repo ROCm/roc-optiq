@@ -3064,11 +3064,19 @@ Rules that are easy to get wrong here:
   `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
   place, rather than being sniffed at each use.
-- **`temperature` and `reasoning_effort` are never sent.** Reasoning
-  models reject a non-default temperature, and each model's own default
-  effort is what we want. Keeping the body free of model-specific
-  parameters is what lets any chat model be configured without the
-  client knowing anything about it.
+- **`temperature` is never sent, and `reasoning_effort` only when a
+  route asks for it.** Reasoning models reject a non-default
+  temperature, and each model's own default effort is what we want.
+  Some reasoning models fill in an effort when the request names none,
+  and their chat route then refuses function tools with a 400 that
+  names `reasoning_effort` and tools. That request is sent once more
+  with `reasoning_effort` set to `none`, and once that works the route
+  and model send it from the first try for the rest of the session
+  (`RefusesToolsBesideReasoning`, `RouteNeedsToolsWithoutReasoning`).
+  The write-up round has no tools, so it keeps the model's own effort.
+  It is recognised by what the error says, not by model name, which is
+  what lets any chat model be configured without the client knowing
+  anything about it.
 - **Tools only ever run from `Update()`.** They toggle panel
   visibility and rebuild layout, so running them from `Render()` would
   mutate widgets halfway through the frame that draws them.

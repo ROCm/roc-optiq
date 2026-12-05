@@ -137,6 +137,39 @@ Completion(const std::string& reply)
            R"("},"finish_reason":"stop"}]})";
 }
 
+// The 401 an API-management gateway gives a request whose subscription key it
+// did not find, a bearer key included.
+void
+AskForSubscriptionKey(httplib::Response& response)
+{
+    response.status = 401;
+    response.set_header("WWW-Authenticate",
+                        R"(AzureApiManagementKey realm="https://gateway.example/",)"
+                        R"(name="Ocp-Apim-Subscription-Key",type="header")");
+    response.set_content(R"({"statusCode":401,)"
+                         R"("message":"Access denied due to missing subscription key."})",
+                         JSON_TYPE);
+}
+
+// True when the request carries the gateway's key the way the gateway reads it.
+// Counts the requests that brought a bearer key instead.
+bool
+GatewayKeyed(const httplib::Request& request, httplib::Response& response,
+             std::atomic<int>& bearer_requests)
+{
+    if(request.has_header("Authorization"))
+    {
+        ++bearer_requests;
+    }
+    if(request.get_header_value("Ocp-Apim-Subscription-Key") != "secret" ||
+       request.has_header("Authorization"))
+    {
+        AskForSubscriptionKey(response);
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 TEST_CASE("Assistant endpoint credential ownership is scheme host and port",
@@ -363,28 +396,26 @@ TEST_CASE("A plain-http URL with no path is listed and chatted with under /v1",
     CHECK(root.reply == "from root");
 }
 
-TEST_CASE("An Azure-style URL lists the gateway's /v1 models with the subscription key",
+TEST_CASE("An Azure-style URL offers no list, since its route takes a deployment id",
           "[assistant][models]")
 {
-    LocalServer server;
+    // A gateway's host-wide list also names models from its other routes, and
+    // picking one of those would only fail at the deployment path.
+    std::atomic<int> hits(0);
+    LocalServer      server;
     server.Http().Get(
-        "/v1/models", [](const httplib::Request& request, httplib::Response& response) {
-            const bool keyed =
-                request.get_header_value("Ocp-Apim-Subscription-Key") == "secret" &&
-                !request.has_header("Authorization");
-            if(!keyed)
-            {
-                response.status = 401;
-                return;
-            }
+        "/v1/models", [&hits](const httplib::Request&, httplib::Response& response) {
+            ++hits;
             response.set_content(R"({"data":[{"id":"listed-model"}]})", JSON_TYPE);
         });
     server.Start();
 
-    // A pasted key brings whitespace along, which no header may carry.
-    CHECK(ListFrom(server.Url("/azure"), " secret\n") ==
-          std::vector<std::string>{ "listed-model" });
-    CHECK(ListFrom(server.Url("/azure")).empty());
+    for(const char* path : { "/azure", "/openai", "/openai/deployments/my-dep" })
+    {
+        INFO(path);
+        CHECK(ListFrom(server.Url(path), "secret").empty());
+    }
+    CHECK(hits == 0);
 }
 
 TEST_CASE("An OpenAI-style URL lists beside its chat route with a bearer key",
@@ -406,6 +437,144 @@ TEST_CASE("An OpenAI-style URL lists beside its chat route with a bearer key",
           std::vector<std::string>{ "openai/gpt-4o" });
     CHECK(ListFrom(server.Url("/api/v1/chat/completions"), "secret") ==
           std::vector<std::string>{ "openai/gpt-4o" });
+}
+
+TEST_CASE("An OpenAI-style route behind a gateway that asks for its subscription key "
+          "is listed and chatted with",
+          "[assistant][chat][models]")
+{
+    // Each request is refused at most once, for its bearer key. The list goes
+    // first, as it does when the panel opens, so the chat request already
+    // sends the key the way the gateway reads it.
+    std::atomic<int> bearer_requests{ 0 };
+    LocalServer      server;
+    server.Http().Get(
+        "/gateway/v1/models",
+        [&bearer_requests](const httplib::Request& request, httplib::Response& response) {
+            if(GatewayKeyed(request, response, bearer_requests))
+            {
+                response.set_content(R"({"data":[{"id":"Gateway-Model"}]})", JSON_TYPE);
+            }
+        });
+    server.Http().Post(
+        "/gateway/v1/chat/completions",
+        [&bearer_requests](const httplib::Request& request, httplib::Response& response) {
+            if(GatewayKeyed(request, response, bearer_requests) &&
+               request.body.find("Gateway-Model") != std::string::npos)
+            {
+                response.set_content(Completion("gateway ok"), JSON_TYPE);
+            }
+        });
+    server.Start();
+
+    const std::string url = server.Url("/gateway/v1");
+    CHECK(ListFrom(url, "secret") == std::vector<std::string>{ "Gateway-Model" });
+    CHECK(bearer_requests == 1);
+
+    AssistantChatRequest request = ChatRequest(url + "/", "Gateway-Model");
+    request.api_token            = "secret";
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(request);
+    CHECK(result.ok);
+    CHECK(result.reply == "gateway ok");
+    CHECK(bearer_requests == 1);
+}
+
+TEST_CASE("A chat request answers a gateway's subscription key challenge on its own",
+          "[assistant][chat]")
+{
+    std::atomic<int> posts{ 0 };
+    std::atomic<int> bearer_requests{ 0 };
+    LocalServer      server;
+    server.Http().Post("/unlisted/v1/chat/completions",
+                       [&posts, &bearer_requests](const httplib::Request& request,
+                                                  httplib::Response&      response) {
+                           ++posts;
+                           if(GatewayKeyed(request, response, bearer_requests))
+                           {
+                               response.set_content(Completion("answered"), JSON_TYPE);
+                           }
+                       });
+    server.Start();
+
+    AssistantChatRequest request = ChatRequest(server.Url("/unlisted/v1"), "model");
+    request.api_token            = "secret";
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(request);
+    CHECK(first.ok);
+    CHECK(first.reply == "answered");
+    CHECK(posts == 2);
+
+    // Later rounds of the turn come from new calls, and go straight in.
+    AssistantChatCall         second_call;
+    const AssistantChatResult second = second_call.Send(request);
+    CHECK(second.ok);
+    CHECK(posts == 3);
+    CHECK(bearer_requests == 1);
+}
+
+TEST_CASE("Only a gateway's header challenge moves the key to another header",
+          "[assistant][chat][key]")
+{
+    std::atomic<int> plain_posts{ 0 };
+    std::atomic<int> query_posts{ 0 };
+    std::atomic<int> keyless_posts{ 0 };
+    std::atomic<int> moved_keys{ 0 };
+    LocalServer      server;
+    server.Http().Post("/plain/chat/completions", [&plain_posts, &moved_keys](
+                                                      const httplib::Request& request,
+                                                      httplib::Response&      response) {
+        ++plain_posts;
+        if(request.has_header("Ocp-Apim-Subscription-Key"))
+        {
+            ++moved_keys;
+        }
+        response.status = 401;
+        response.set_header("WWW-Authenticate", R"(Bearer realm="api")");
+        response.set_content(R"({"error":{"message":"bad key"}})", JSON_TYPE);
+    });
+    // A key in the query string would land in logs and error text.
+    server.Http().Post("/query/chat/completions", [&query_posts, &moved_keys](
+                                                      const httplib::Request& request,
+                                                      httplib::Response&      response) {
+        ++query_posts;
+        if(request.has_header("Ocp-Apim-Subscription-Key"))
+        {
+            ++moved_keys;
+        }
+        response.status = 401;
+        response.set_header("WWW-Authenticate",
+                            R"(AzureApiManagementKey realm="https://gateway.example/",)"
+                            R"(name="subscription-key",type="query")");
+    });
+    server.Http().Post(
+        "/keyless/chat/completions",
+        [&keyless_posts](const httplib::Request&, httplib::Response& response) {
+            ++keyless_posts;
+            AskForSubscriptionKey(response);
+        });
+    server.Start();
+
+    for(const char* path : { "/plain", "/query" })
+    {
+        INFO(path);
+        AssistantChatRequest request = ChatRequest(server.Url(path), "model");
+        request.api_token            = "secret";
+        AssistantChatCall         call;
+        const AssistantChatResult result = call.Send(request);
+        CHECK_FALSE(result.ok);
+        CHECK(result.error.find("HTTP 401") != std::string::npos);
+    }
+    CHECK(plain_posts == 1);
+    CHECK(query_posts == 1);
+    CHECK(moved_keys == 0);
+
+    // With no key there is nothing to send in the header the gateway named.
+    AssistantChatCall         keyless_call;
+    const AssistantChatResult keyless =
+        keyless_call.Send(ChatRequest(server.Url("/keyless"), "model"));
+    CHECK_FALSE(keyless.ok);
+    CHECK(keyless_posts == 1);
 }
 
 TEST_CASE("A listed name that quotes the key is not offered", "[assistant][models]")
@@ -560,36 +729,25 @@ TEST_CASE("Default ports and fragments keep the same origin while malformed URLs
 }
 
 TEST_CASE("An Azure /openai base URL routes deployments and subscription keys as Azure",
-          "[assistant][chat][models]")
+          "[assistant][chat]")
 {
     LocalServer server;
-    server.Http().Get(
-        "/v1/models", [](const httplib::Request& request, httplib::Response& response) {
-            if(request.get_header_value("Ocp-Apim-Subscription-Key") != "secret")
+    server.Http().Post(
+        "/openai/deployments/my-deploy/chat/completions",
+        [](const httplib::Request& request, httplib::Response& response) {
+            if(request.get_header_value("Ocp-Apim-Subscription-Key") != "secret" ||
+               request.has_header("Authorization") || !request.has_param("apiVersion"))
             {
                 response.status = 401;
                 return;
             }
-            response.set_content(R"({"data":[{"id":"my-deploy"}]})", JSON_TYPE);
+            response.set_content(Completion("azure ok"), JSON_TYPE);
         });
-    server.Http().Post("/openai/deployments/my-deploy/chat/completions",
-                       [](const httplib::Request& request, httplib::Response& response) {
-                           if(request.get_header_value("Ocp-Apim-Subscription-Key") !=
-                                  "secret" ||
-                              !request.has_param("apiVersion"))
-                           {
-                               response.status = 401;
-                               return;
-                           }
-                           response.set_content(Completion("azure ok"), JSON_TYPE);
-                       });
     server.Start();
 
-    CHECK(ListFrom(server.Url("/openai"), "secret") ==
-          std::vector<std::string>{ "my-deploy" });
-
+    // A pasted key brings whitespace along, which no header may carry.
     AssistantChatRequest request = ChatRequest(server.Url("/openai/"), "my-deploy");
-    request.api_token            = "secret";
+    request.api_token            = " secret\n";
     AssistantChatCall         call;
     const AssistantChatResult result = call.Send(request);
     CHECK(result.ok);

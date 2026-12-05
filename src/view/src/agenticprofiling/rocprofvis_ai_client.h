@@ -120,8 +120,11 @@ void AssistantRedactKey(const std::string& api_token, std::string& text);
  * Authorization: Bearer. An Azure-style base - Azure OpenAI itself, or an
  * API-management gateway in front of it - additionally takes the deployment
  * from the model name into the path when the path does not already name one,
- * and sends the key as Ocp-Apim-Subscription-Key. TLS is in-process through
- * cpp-httplib so the GUI never shells out to curl.
+ * and sends the key as Ocp-Apim-Subscription-Key. An API-management gateway in
+ * front of an OpenAI-style route reads only that header too: its 401 says so
+ * in WWW-Authenticate, the request goes once more with the key there, and
+ * later requests from that URL, the model list's included, send it that way.
+ * TLS is in-process through cpp-httplib so the GUI never shells out to curl.
  *
  * Send() blocks on a worker thread until the endpoint answers, which is minutes
  * if the server is wedged. Cancel() closes the socket out from under it, so the
@@ -164,11 +167,12 @@ private:
  * never waits on the network.
  *
  * An OpenAI-compatible server lists its models beside the chat route, at
- * {base}/models. An Azure-style URL usually points at a gateway in front of
- * the deployments, and a gateway lists the names they take at the host's
- * /v1/models. The key goes only where the chat request would send it, in the
- * same header, and redirects are refused for the same reason. A host that
- * lists nothing leaves the list empty; nothing about chat depends on it.
+ * {base}/models. An Azure-style URL gets no list: its route takes a deployment
+ * id in the path and lists nothing beside it, and a gateway's host-wide list
+ * also names models from its other routes, which that path cannot reach. The
+ * key goes only where the chat request would send it, in the same header, and
+ * redirects are refused for the same reason. A host that lists nothing leaves
+ * the list empty; nothing about chat depends on it.
  */
 class AssistantModelCatalog
 {

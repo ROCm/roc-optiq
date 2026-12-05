@@ -66,6 +66,7 @@ constexpr int  ASSISTANT_HTTP_TIMEOUT_SECONDS      = 300;
 constexpr int  ASSISTANT_HTTP_OK                   = 200;
 constexpr int  ASSISTANT_FIRST_REDIRECT_STATUS     = 300;
 constexpr int  ASSISTANT_FIRST_ERROR_STATUS        = 400;
+constexpr int  ASSISTANT_HTTP_UNAUTHORIZED         = 401;
 constexpr int  ASSISTANT_HTTP_NOT_FOUND            = 404;
 constexpr int  ASSISTANT_HTTP_TOO_MANY_REQUESTS    = 429;
 constexpr int  ASSISTANT_HTTP_BAD_GATEWAY          = 502;
@@ -74,7 +75,6 @@ constexpr int  ASSISTANT_HTTP_GATEWAY_TIMEOUT      = 504;
 constexpr char ASSISTANT_JSON_CONTENT_TYPE[]       = "application/json";
 constexpr char ASSISTANT_CHAT_COMPLETIONS_SUFFIX[] = "/chat/completions";
 constexpr char ASSISTANT_MODELS_SUFFIX[]           = "/models";
-constexpr char ASSISTANT_GATEWAY_MODELS_PATH[]     = "/v1/models";
 constexpr char ASSISTANT_SELF_HOSTED_API_PATH[]    = "/v1";
 
 // A model list is one small GET, so a host that is slow to give one is not
@@ -111,6 +111,13 @@ constexpr char ASSISTANT_OPENAI_AUTH_PREFIX[] = "Bearer ";
 // subscription key and the deployment is named in the path.
 constexpr char ASSISTANT_AZURE_AUTH_HEADER[]      = "Ocp-Apim-Subscription-Key";
 constexpr char ASSISTANT_AZURE_OPENAI_API_VERSION[] = "2024-09-01-preview";
+
+// A gateway that found no subscription key names the header it reads in its
+// 401: WWW-Authenticate: AzureApiManagementKey realm="...",
+// name="Ocp-Apim-Subscription-Key",type="header". Compared lower-cased.
+constexpr char ASSISTANT_AUTH_CHALLENGE_HEADER[] = "WWW-Authenticate";
+constexpr char ASSISTANT_GATEWAY_KEY_SCHEME[]    = "azureapimanagementkey";
+constexpr char ASSISTANT_GATEWAY_KEY_IN_HEADER[] = "type=\"header\"";
 
 // max_completion_tokens also covers reasoning tokens, which are billed but
 // never returned, so it has to pay for the thinking as well as the prose. Too
@@ -1232,9 +1239,118 @@ ResolveEndpoint(const AssistantChatRequest& request, ResolvedEndpoint& endpoint_
     return AssistantBlankModelReason(base_url, request.model, false);
 }
 
-// The auth header this endpoint shape expects, or none when no key is set.
+// Which header carries the key. Stock OpenAI reads a bearer token. Azure, and
+// an API-management gateway in front of any route, read a subscription key.
+enum class KeyHeader
+{
+    kBearer,
+    kSubscription
+};
+
+// Endpoints whose gateway asked for the key as a subscription key, kept for
+// the session. The model list and the chat request run on different workers.
+struct subscription_key_endpoints_t
+{
+    std::mutex               mutex;
+    std::vector<std::string> scopes;
+};
+
+subscription_key_endpoints_t&
+SubscriptionKeyEndpoints()
+{
+    static subscription_key_endpoints_t endpoints;
+    return endpoints;
+}
+
+// What an endpoint is remembered under: the configured URL's origin and path,
+// without the query, fragment, or trailing slash, so the model list and the
+// chat request built from that URL share it. Empty for a URL with no origin.
+std::string
+SubscriptionKeyScope(const std::string& endpoint_url)
+{
+    const std::string origin = AssistantUrlOrigin(endpoint_url);
+    if(origin.empty())
+    {
+        return std::string();
+    }
+    const std::string trimmed = Core::String::trim_copy(endpoint_url);
+    const std::string base    = trimmed.substr(0, trimmed.find_first_of("?#"));
+    // A non-empty origin means the scheme separator is there.
+    const size_t path_start = base.find('/', base.find("://") + 3);
+    std::string  scope      = origin;
+    if(path_start != std::string::npos)
+    {
+        scope += base.substr(path_start);
+    }
+    while(!scope.empty() && scope.back() == '/')
+    {
+        scope.pop_back();
+    }
+    return scope;
+}
+
+bool
+TakesSubscriptionKey(const std::string& scope)
+{
+    subscription_key_endpoints_t& endpoints = SubscriptionKeyEndpoints();
+    std::lock_guard<std::mutex>   lock(endpoints.mutex);
+    return !scope.empty() && std::find(endpoints.scopes.begin(), endpoints.scopes.end(),
+                                       scope) != endpoints.scopes.end();
+}
+
+void
+RememberSubscriptionKey(const std::string& scope)
+{
+    subscription_key_endpoints_t& endpoints = SubscriptionKeyEndpoints();
+    std::lock_guard<std::mutex>   lock(endpoints.mutex);
+    if(!scope.empty() && std::find(endpoints.scopes.begin(), endpoints.scopes.end(),
+                                   scope) == endpoints.scopes.end())
+    {
+        endpoints.scopes.push_back(scope);
+    }
+}
+
+// Azure always reads a subscription key. Any other endpoint does once its
+// gateway has asked for one.
+KeyHeader
+KeyHeaderFor(EndpointFlavour flavour, const std::string& scope)
+{
+    return (flavour == EndpointFlavour::kAzure || TakesSubscriptionKey(scope))
+               ? KeyHeader::kSubscription
+               : KeyHeader::kBearer;
+}
+
+// True when a 401 is a gateway asking for the key in Ocp-Apim-Subscription-Key.
+// No other header, and never the query string, is one the key moves to.
+bool
+AsksForSubscriptionKey(const httplib::Response& response)
+{
+    if(response.status != ASSISTANT_HTTP_UNAUTHORIZED)
+    {
+        return false;
+    }
+    const std::string name =
+        "name=\"" + Core::String::to_lower_copy(ASSISTANT_AZURE_AUTH_HEADER) + "\"";
+    const size_t challenges =
+        response.get_header_value_count(ASSISTANT_AUTH_CHALLENGE_HEADER);
+    for(size_t i = 0; i < challenges; ++i)
+    {
+        const std::string challenge = Core::String::to_lower_copy(
+            response.get_header_value(ASSISTANT_AUTH_CHALLENGE_HEADER, "", i));
+        if(challenge.compare(0, std::strlen(ASSISTANT_GATEWAY_KEY_SCHEME),
+                             ASSISTANT_GATEWAY_KEY_SCHEME) == 0 &&
+           challenge.find(name) != std::string::npos &&
+           challenge.find(ASSISTANT_GATEWAY_KEY_IN_HEADER) != std::string::npos)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The header that carries the key, or none when no key is set.
 httplib::Headers
-AuthHeaders(const std::string& api_token, EndpointFlavour flavour)
+AuthHeaders(const std::string& api_token, KeyHeader key_header)
 {
     httplib::Headers headers;
     // Without the whitespace a paste brings along: httplib refuses a header
@@ -1242,7 +1358,7 @@ AuthHeaders(const std::string& api_token, EndpointFlavour flavour)
     std::string token = Core::String::trim_copy(api_token);
     if(!token.empty())
     {
-        if(flavour == EndpointFlavour::kAzure)
+        if(key_header == KeyHeader::kSubscription)
         {
             headers.emplace(ASSISTANT_AZURE_AUTH_HEADER, token);
         }
@@ -1301,24 +1417,19 @@ InterpretResponse(const httplib::Response& response, bool allow_tool_calls,
     }
 }
 
-// Where the endpoint lists its models. An OpenAI-style list sits beside the
-// chat route. An Azure-style URL is usually a gateway, which lists the names
-// its deployments take at the host's /v1/models.
+// Where the endpoint lists its models: beside the chat route, as an
+// OpenAI-style server does. Empty for an Azure-style URL, whose route takes a
+// deployment id in its path and lists nothing beside it. A gateway's host-wide
+// list names models from its other routes too, which that path cannot reach.
 std::string
 ModelCatalogUrl(std::string base_url, EndpointFlavour flavour)
 {
-    const std::string query = TakeQuery(base_url);
     if(flavour == EndpointFlavour::kAzure)
     {
-        std::string origin;
-        std::string path;
-        if(!SplitUrl(base_url, origin, path))
-        {
-            return std::string();
-        }
-        return origin + ASSISTANT_GATEWAY_MODELS_PATH + query;
+        return std::string();
     }
 
+    const std::string query = TakeQuery(base_url);
     AddSelfHostedApiPath(base_url);
     if(HasCompletionsSuffix(base_url))
     {
@@ -1509,9 +1620,11 @@ FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    std::string      token = Core::String::trim_copy(api_token);
-    httplib::Headers headers =
-        OriginMayCarryToken(origin) ? AuthHeaders(token, flavour) : httplib::Headers();
+    std::string       token      = Core::String::trim_copy(api_token);
+    const std::string scope      = SubscriptionKeyScope(base_url);
+    const KeyHeader   key_header = KeyHeaderFor(flavour, scope);
+    httplib::Headers  headers =
+        OriginMayCarryToken(origin) ? AuthHeaders(token, key_header) : httplib::Headers();
     struct secret_cleanup_t
     {
         std::string&      token;
@@ -1533,18 +1646,29 @@ FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
         ReleaseModelCatalogClient(request);
         return std::vector<std::string>();
     }
-    std::string           body;
-    const httplib::Result response =
-        client.Get(path, headers, [&body, &request](const char* data, size_t length) {
-            if(request->cancelled ||
-               std::chrono::steady_clock::now() >= request->deadline ||
-               body.size() + length > ASSISTANT_CATALOG_MAX_BYTES)
-            {
-                return false;
-            }
-            body.append(data, length);
-            return true;
-        });
+    std::string                    body;
+    const httplib::ContentReceiver receive = [&body, &request](const char* data,
+                                                               size_t      length) {
+        if(request->cancelled || std::chrono::steady_clock::now() >= request->deadline ||
+           body.size() + length > ASSISTANT_CATALOG_MAX_BYTES)
+        {
+            return false;
+        }
+        body.append(data, length);
+        return true;
+    };
+    httplib::Result response = client.Get(path, headers, receive);
+    // The same host gets the same key, in the header its gateway named.
+    if(key_header == KeyHeader::kBearer && !headers.empty() && response &&
+       AsksForSubscriptionKey(*response) && !request->cancelled)
+    {
+        spdlog::info("Assistant endpoint {} asked for a subscription key", loggable);
+        RememberSubscriptionKey(scope);
+        WipeAuthHeaders(headers);
+        headers = AuthHeaders(token, KeyHeader::kSubscription);
+        body.clear();
+        response = client.Get(path, headers, receive);
+    }
     ReleaseModelCatalogClient(request);
     if(request->cancelled)
     {
@@ -1783,7 +1907,9 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    httplib::Headers  headers = AuthHeaders(request.api_token, endpoint.flavour);
+    const std::string scope      = SubscriptionKeyScope(request.endpoint_url);
+    const KeyHeader   key_header = KeyHeaderFor(endpoint.flavour, scope);
+    httplib::Headers  headers    = AuthHeaders(request.api_token, key_header);
     const std::string body =
         BuildRequestBody(request, endpoint.flavour).toString();
     const std::string loggable = LoggableUrl(endpoint.url);
@@ -1794,8 +1920,7 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
         WipeAuthHeaders(headers);
         return result;
     }
-    const std::chrono::steady_clock::time_point started =
-        std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     // A cancel that lands before the request is under way finds no socket to
     // close, so the body write checks for one and gives up.
     const httplib::UploadProgress unless_cancelled = [this](size_t, size_t) {
@@ -1803,6 +1928,20 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     };
     httplib::Result response = client.Post(endpoint.path, headers, body,
                                            ASSISTANT_JSON_CONTENT_TYPE, unless_cancelled);
+    // A gateway in front of an OpenAI-style route can read only its
+    // subscription key. The same host gets the same key once more, in the
+    // header it named, and later requests from this URL send it that way.
+    if(key_header == KeyHeader::kBearer && !headers.empty() && response &&
+       AsksForSubscriptionKey(*response) && !Cancelled())
+    {
+        spdlog::info("Assistant endpoint {} asked for a subscription key", loggable);
+        RememberSubscriptionKey(scope);
+        WipeAuthHeaders(headers);
+        headers  = AuthHeaders(request.api_token, KeyHeader::kSubscription);
+        started  = std::chrono::steady_clock::now();
+        response = client.Post(endpoint.path, headers, body, ASSISTANT_JSON_CONTENT_TYPE,
+                               unless_cancelled);
+    }
     // The client stays adopted across the retry so Cancel() can stop that too.
     const int wait_seconds = RetryWaitSeconds(response, started);
     if(wait_seconds > 0 && !Cancelled())

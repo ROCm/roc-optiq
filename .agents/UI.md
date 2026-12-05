@@ -2696,10 +2696,12 @@ Layered, transport at the bottom and the panel at the top:
   parser (including a "harmony" inline tool-call fallback). Knows
   nothing about traces. Also `AssistantModelCatalog`, the endpoint's
   model list fetched on a worker thread: `{base}/models` beside the chat
-  route, or the host's `/v1/models` for an Azure-style gateway, with the
-  key in the chat request's own header and redirects refused. A
-  plain-http loopback URL with no path is a self-hosted server and gets
-  `/v1` for both chat and the list.
+  route, with the key in the chat request's own header and redirects
+  refused. An Azure-style URL gets no list. Its route takes a deployment
+  id in the path and lists nothing beside it, and a gateway's host-wide
+  `/v1/models` also names models from its other routes, which that path
+  answers with "not found" or a 500. A plain-http loopback URL with no
+  path is a self-hosted server and gets `/v1` for both chat and the list.
 - `rocprofvis_ai_tool_schema.{h,cpp}` - `BuildAssistantToolsJson`, the
   description of the tool set the model receives. Builds JSON out of
   string literals and touches no view state, which is what makes it
@@ -3058,7 +3060,15 @@ Rules that are easy to get wrong here:
   A longer path that merely ends in `/openai`, such as Gemini's
   `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
-  place, rather than being sniffed at each use.
+  place, rather than being sniffed at each use. The one exception is the
+  key header on an OpenAI-style route behind Azure API Management, such
+  as a gateway's OpenAI-compatible route that serves every model it
+  lists by name. It ignores a bearer key and answers 401
+  with `WWW-Authenticate: AzureApiManagementKey ...
+  name="Ocp-Apim-Subscription-Key",type="header"`. The client sends the
+  key once more in that header, never in the query, and remembers the
+  URL for the session, so later chat rounds and model lists send it that
+  way first.
 - **`temperature` and `reasoning_effort` are never sent.** Reasoning
   models reject a non-default temperature, and each model's own default
   effort is what we want. Keeping the body free of model-specific
@@ -3145,10 +3155,11 @@ Rules that are easy to get wrong here:
   `AssistantModelCatalog` and polls it in `Update()`, requesting a render
   while a lookup runs, since the app draws on demand. The header asks for
   models each time the panel opens and after a URL or key change is saved.
-  Clicking the model name opens a text field. Azure deployment ids usually
-  do not appear in a model list, and some servers do not answer it, so the
-  field stays free text. When this URL did list models, they are drawn
-  under the field and the arrow beside the name opens the same editor. A
+  Clicking the model name opens a text field. An Azure-style URL gets no
+  list, since its deployment ids are not listed beside its route, and some
+  servers do not answer it, so the field stays free text. When this URL
+  did list models, they are drawn under the field and the arrow beside
+  the name opens the same editor. A
   pick, Enter, or closing the editor saves the name through
   `SettingsManager::SetActiveAssistantModel`,
   and the editor is refused mid-turn so one answer stays on one model.

@@ -140,7 +140,8 @@ constexpr const char* ASSISTANT_CEILING_COMPUTE_NAMES[] = {
     "VALU FP16", "MFMA FP16", "MFMA BF16", "VALU FP32", "MFMA FP32",
     "VALU I32",  "VALU FP64", "MFMA FP64", "VALU I64",
 };
-constexpr const char* ASSISTANT_CEILING_BANDWIDTH_NAMES[] = { "HBM", "L2", "L1", "LDS" };
+constexpr const char* ASSISTANT_CEILING_BANDWIDTH_NAMES[] = { "HBM", "L2", "L1",
+                                                               "LDS", "L0" };
 static_assert(sizeof(ASSISTANT_CEILING_COMPUTE_NAMES) /
                       sizeof(ASSISTANT_CEILING_COMPUTE_NAMES[0]) ==
                   __KRPVControllerRooflineCeilingComputeTypeLast,
@@ -183,6 +184,7 @@ IntensityName(rocprofvis_controller_roofline_kernel_intensity_type_t type)
         case kRPVControllerRooflineKernelIntensityTypeL2: return "L2";
         case kRPVControllerRooflineKernelIntensityTypeL1: return "L1";
         case kRPVControllerRooflineKernelIntensityTypeLDS: return "LDS";
+        case kRPVControllerRooflineKernelIntensityTypeL0: return "L0";
     }
     return "unknown";
 }
@@ -462,7 +464,7 @@ AppendKernelIntensities(std::ostringstream& out, const KernelInfo& kernel)
 
     out << "kernel_intensities:\n";
     for(uint32_t i = kRPVControllerRooflineKernelIntensityTypeHBM;
-        i <= kRPVControllerRooflineKernelIntensityTypeLDS; ++i)
+        i < __kRPVControllerRooflineKernelIntensityTypeLast; ++i)
     {
         const rocprofvis_controller_roofline_kernel_intensity_type_t type =
             static_cast<rocprofvis_controller_roofline_kernel_intensity_type_t>(i);

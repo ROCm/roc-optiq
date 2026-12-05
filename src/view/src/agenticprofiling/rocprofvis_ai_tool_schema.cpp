@@ -833,7 +833,7 @@ MakeAssistantComputeToolsJson()
     AddComputeScopeParams(roofline_params, true);
     AddTool(tools, 4, "kernel_roofline",
             "The workload's roofline ceilings - peak bandwidth per memory level "
-            "(HBM, L2, L1, LDS) and peak compute per instruction type (MFMA and "
+            "(HBM, L2, L1, LDS, L0) and peak compute per instruction type (MFMA and "
             "VALU at each precision) - and, when a kernel is named, that kernel's "
             "arithmetic intensity and achieved performance at each memory level.\n"
             "This is how you settle memory-bound versus compute-bound: a kernel "

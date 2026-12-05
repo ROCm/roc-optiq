@@ -298,9 +298,8 @@ RemoteProfilerSession::TakeSession()
        (m_phase == Phase::Done || m_phase == Phase::Idle ||
         (m_phase == Phase::Failed && !IsReleasingSession())))
     {
-        // Only an unrecoverable failure ends the session with the run; a
-        // profiler error or a cancel leaves it reusable.
-        m_session->CheckRunResult();
+        // Only a transport failure ends the session with the run; a profiler
+        // error or a cancel on a live link leaves it reusable.
         if(m_session->IsAuthenticated() &&
            m_session->IsReusable())
         {

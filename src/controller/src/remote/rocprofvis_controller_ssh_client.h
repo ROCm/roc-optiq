@@ -165,8 +165,9 @@ namespace Controller
         static void SaveFailure(SshConnection * connection, const std::string& err, int rc);
         // Close or free a channel on a non-blocking session. libssh2 only
         // finishes either once the remote's close has arrived, so with wait set
-        // they keep reading, each wait bounded by WaitSocket; without it they
-        // try once, as for a dead connection.
+        // they keep reading, each wait bounded by WaitSocket; without it, or
+        // once the connection is known to be dead, they try once. A wait that
+        // gives up marks the connection unreusable.
         static void CloseChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait);
         static void FreeChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait);
         static bool IsCancelRequested(SshConnection * connection, Future* future);

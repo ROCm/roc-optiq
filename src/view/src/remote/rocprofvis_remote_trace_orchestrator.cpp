@@ -158,12 +158,6 @@ std::unique_ptr<SshSession>
 RemoteTraceOrchestrator::TakeSession()
 {
     std::unique_ptr<SshSession> session;
-    // A cancelled phase never reported its final status, which may be an
-    // unrecoverable failure.
-    if(!m_running && m_session && m_session->IsIdle())
-    {
-        m_session->CheckRunResult();
-    }
     if(!m_running && CanReuseSession())
     {
         session         = std::move(m_session);

@@ -61,8 +61,13 @@ public:
     // As SaveError, but latches kRPVControllerSshFailedUnrecoverable: the connection
     // itself failed, not just the operation.
     void SaveUnrecoverableError(const std::string& err);
-    // False once SaveUnrecoverableError() has been called (until Reset()).
-    // Unlike the status, later progress or output does not overwrite it.
+    // Records a transport failure without touching the status or error, for
+    // failures found while an operation is already ending, such as a cancel.
+    void MarkUnreusable();
+    // Re-arms reusability for a freshly initialised libssh2 session.
+    void MarkReusable();
+    // False once the transport has failed, for the rest of the libssh2
+    // session's life. Neither status updates nor Reset() clear it.
     bool IsReusable();
     void SetFileStat(std::string name, uint64_t size, uint64_t time, uint64_t downloaded);
     void SetDownloaded(uint64_t size);

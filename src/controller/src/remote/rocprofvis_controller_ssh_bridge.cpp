@@ -57,6 +57,18 @@ void SshBridge::SaveUnrecoverableError(const std::string& err)
     m_ssh_status = kRPVControllerSshFailedUnrecoverable;
 }
 
+void SshBridge::MarkUnreusable()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_reusable = false;
+}
+
+void SshBridge::MarkReusable()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_reusable = true;
+}
+
 bool SshBridge::IsReusable()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -194,6 +206,10 @@ rocprofvis_result_t SshBridge::GetUInt64(
             // waiters are woken by SubmitPromptResponses/SubmitHostKeyDecision/
             // Cancel, not by this read.
             *value = m_ssh_status.load();
+            return kRocProfVisResultSuccess;
+
+        case kRPVControllerRemoteConnectionReusable:
+            *value = m_reusable ? 1 : 0;
             return kRocProfVisResultSuccess;
 
         case kRPVControllerRemoteUserPromptType:
@@ -407,7 +423,6 @@ void SshBridge::Reset()
     std::lock_guard<std::mutex> lk(m_mutex);
     m_pending = std::monostate{};
     m_cancelled = false;
-    m_reusable = true;
     m_prompt_responses.reset();
     m_hostkey_decision.reset();
     // Clear any latched terminal status so a reused connection starts clean.

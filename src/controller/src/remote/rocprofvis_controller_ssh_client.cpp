@@ -556,6 +556,7 @@ namespace Controller
             connection->Disconnect();
             return SshClient::Result::SessionError;
         }
+        connection->GetSshBridge()->MarkReusable();
 
         if (IsCancelRequested(connection, future))
         {
@@ -1332,9 +1333,20 @@ namespace Controller
             std::filesystem::remove(meta_path, ec);
         }
 
-        libssh2_channel_send_eof(channel);
-        libssh2_channel_wait_eof(channel);
-        libssh2_channel_wait_closed(channel);
+        // A timeout here means the link died, even when the transfer was cancelled.
+        int close_rc = libssh2_channel_send_eof(channel);
+        if (!IsConnectionError(close_rc))
+        {
+            close_rc = libssh2_channel_wait_eof(channel);
+        }
+        if (!IsConnectionError(close_rc))
+        {
+            close_rc = libssh2_channel_wait_closed(channel);
+        }
+        if (IsConnectionError(close_rc))
+        {
+            connection->GetSshBridge()->MarkUnreusable();
+        }
         FreeChannel(connection, channel, true);
 
         if (cancelled)
@@ -1584,10 +1596,26 @@ namespace Controller
 
     int SshClient::RetryWhileBlocked(SshConnection * connection, const std::function<int()>& call, bool wait)
     {
-        int rc = call();
-        while (rc == LIBSSH2_ERROR_EAGAIN && wait && WaitSocket(connection))
+        // On a dead link, a blocking session would sit out its timeout on every call.
+        bool const keep_waiting = wait && connection->GetSshBridge()->IsReusable();
+        if (!keep_waiting)
         {
+            libssh2_session_set_blocking(connection->GetSession(), 0);
+        }
+        int rc = call();
+        while (rc == LIBSSH2_ERROR_EAGAIN && keep_waiting)
+        {
+            if (!WaitSocket(connection))
+            {
+                // No answer within a bounded wait: the link is presumed dead.
+                connection->GetSshBridge()->MarkUnreusable();
+                break;
+            }
             rc = call();
+        }
+        if (IsConnectionError(rc))
+        {
+            connection->GetSshBridge()->MarkUnreusable();
         }
         return rc;
     }

@@ -37,7 +37,6 @@ namespace View
     , m_active_operation(SshOperation::None)
     , m_active_operation_id(0)
     , m_last_result(kRocProfVisResultSuccess)
-    , m_last_status(kRPVControllerSshIdle)
     , m_auth_request_built(false)
     , m_authenticated(false)
     {
@@ -126,9 +125,6 @@ namespace View
                 // the old blocking path's post-loop FinalizeExecution().
                 FinalizeExecution();
             }
-            // Kept so the session's owners can tell an unrecoverable failure
-            // from a failed operation once the phase has ended.
-            m_last_status = static_cast<rocprofvis_controller_remote_status_t>(remote_status);
             // The monitor will remove this op (it waits on then frees the
             // future). Clear our in-flight markers so the next phase can start;
             // the monitor-owned future and operation id are no longer ours to
@@ -880,15 +876,13 @@ namespace View
                m_connection_config.UserTrimmed() == connection.UserTrimmed();
     }
 
-    void SshSession::CheckRunResult()
+    bool SshSession::IsReusable() const
     {
-        uint64_t remote_status = kRPVControllerSshIdle;
-        if (m_connection &&
-            rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteStatus, 0, &remote_status) ==
-                kRocProfVisResultSuccess)
-        {
-            m_last_status = static_cast<rocprofvis_controller_remote_status_t>(remote_status);
-        }
+        uint64_t reusable = 0;
+        return m_connection &&
+               rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteConnectionReusable, 0, &reusable) ==
+                   kRocProfVisResultSuccess &&
+               reusable != 0;
     }
 
     bool SshSession::IsIdle() const

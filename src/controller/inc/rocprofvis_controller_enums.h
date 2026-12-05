@@ -782,6 +782,10 @@ typedef enum rocprofvis_controller_remote_properties_t : uint32_t
     kRPVControllerRemoteFileAttrs,
     // Absolute path of the browsed directory, resolved server-side (SFTP realpath)
     kRPVControllerRemoteResolvedPath,
+    // 1 while the connection's transport can carry another operation, 0 once it
+    // has failed. Independent of kRPVControllerRemoteStatus, so an operation that
+    // ended as cancelled can still report that its connection died.
+    kRPVControllerRemoteConnectionReusable,
     __kRPVControllerRemotePropertiesLast
 }rocprofvis_controller_remote_properties_t;
 

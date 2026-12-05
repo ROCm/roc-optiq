@@ -78,17 +78,12 @@ namespace View
         // before starting another phase after one.
         bool IsIdle() const;
         /*
-         * False when the last phase, or the last run recorded through
-         * CheckRunResult(), failed unrecoverably, so the session cannot be
-         * reused. Any other failure was the operation's alone.
+         * False once the connection's transport has failed, however the last
+         * operation on it ended. Read live from the controller, so it also
+         * covers jobs that ran outside this session's phases, such as a remote
+         * profiler run. Only meaningful once IsIdle().
          */
-        bool IsReusable() const { return m_last_status != kRPVControllerSshFailedUnrecoverable; }
-        /*
-         * Records the final status of a job that ran on GetConnectionHandle()
-         * outside this session's phases, such as a remote profiler run. Call
-         * once that job has finished with the connection.
-         */
-        void CheckRunResult();
+        bool IsReusable() const;
         /*
          * The connection this session was created for. Connect and authenticate
          * use it rather than the RemoteUri, whose connection can change later.
@@ -180,8 +175,6 @@ namespace View
         SshOperation        m_active_operation;
         uint64_t            m_active_operation_id;
         rocprofvis_result_t m_last_result;
-        // Final status of the last phase or recorded run.
-        rocprofvis_controller_remote_status_t m_last_status;
         // Tracks whether an auth prompt/host-key request has already been built
         // for the current AuthRequest. The remote status is now level-triggered
         // (it persists while a request is pending), so this guards against

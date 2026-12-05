@@ -73,6 +73,8 @@ private:
 
     void DrawBox(ImVec2 start_position, ChartItem& flame, float duration,
                  ImDrawList* draw_list, bool use_highlight_color);
+    void SelectOnly(ChartItem& chart_item);
+    void RevealEventDetails();
 
     void ExtractPointsFromData() override;
     bool ExtractChildInfo(ChartItem& item);
@@ -100,6 +102,7 @@ private:
     float                                  m_max_level;
     // Used to enforce one click handling per render cycle.
     bool                            m_deferred_click_handled;
+    bool                            m_double_click_handled;
     bool                            m_has_drawn_tool_tip;
     std::vector<ChartItem>          m_selected_chart_items;
     EventManager::SubscriptionToken m_timeline_event_selection_changed_token;

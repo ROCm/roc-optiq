@@ -105,6 +105,21 @@ public:
     void SetViewableRangeNS(double start_ns, double end_ns);
     void MoveToPosition(double start_ns, double end_ns, double y_position, bool center);
     void ZoomToTimeRangeSelection();
+
+    // Zooms so the selected events, or else the time range, fill most of the view.
+    void FocusSelection();
+    // Sets the time range to the selected events' span and selects their tracks.
+    void ConvertSelectionToArea();
+    // Widens the time range to the whole trace and keeps the selected tracks. When
+    // there is no time range, or it already spans the trace, every displayed track
+    // is selected too.
+    void SelectAll();
+    // Selects the event after (or before) the last selected one on its track. Only
+    // the events loaded for the current view are searched.
+    void SelectAdjacentEvent(bool forward);
+    // Clears the selected events, tracks and time range. Measurement mode steps
+    // out of the measurement instead, and an area drag in progress is cancelled.
+    void ClearSelection();
     void RenderGraphPoints();
     void RenderHeader();
     void RenderHistogram(float total_height, float graph_origin_x);
@@ -118,6 +133,9 @@ public:
     void           RenderSplitter();
     void           RenderGraphView();
     void           HandleTopSurfaceTouch();
+    // Runs every frame, hovered or not, so a drag released outside the timeline
+    // still finishes.
+    void           UpdatePointerDrags();
     void           HandleHistogramTouch();
     void           HandleNewTrackData(std::shared_ptr<RocEvent> e);
     void           CalculateGridInterval();
@@ -239,10 +257,31 @@ private:
     void RenderReorderingTrack(TrackItem* track_item, ImVec2 container_size);
 
     void                            ClearTimeRangeSelection();
+    void                            ClearAllSelections();
     void                            CopySelectedEventNames();
     void                            CopySelectedEventDetails();
     void                            ZoomToTimeSpan(double start_ns, double end_ns);
     void                            ZoomToMeasurement();
+    void                            RevealTrack(uint64_t track_id);
+    void                            RevealEventDetails();
+
+    // Sets the time range in absolute timestamps, keeping the drawn region in step.
+    void SetTimeRangeSelection(double start_ns, double end_ns);
+    // Redraws the region from the committed time range unless a drag owns it.
+    void SyncHighlightedRegion();
+    // Like ZoomToTimeSpan, but leaves a margin around the span, and zooms around a
+    // zero-length span relative to the current view.
+    void FocusTimeSpan(double start_ns, double end_ns);
+    // Pans the least distance that shows the span with a margin, keeping the zoom.
+    void PanSpanIntoView(double start_ns, double end_ns);
+
+    // Content-space y (scroll included) of a screen y, clamped to the track lanes.
+    float ContentYAt(float screen_y, float lanes_top_y) const;
+    void  BeginAreaDrag(float graph_min_x, float lanes_top_y, bool with_tracks,
+                        bool additive);
+    void  FinishAreaDrag();
+    void  SelectTracksInRange(float top_y, float bottom_y, bool additive);
+    void  RenderAreaDragOutline(ImDrawList* draw_list, ImVec2 window_position);
 
     TrackLayout                     BuildTrackLayout();
     EventManager::SubscriptionToken m_scroll_to_track_token;
@@ -252,6 +291,7 @@ private:
     EventManager::SubscriptionToken m_set_view_range_token;
     EventManager::SubscriptionToken m_timeline_time_range_changed_token;
     EventManager::SubscriptionToken m_track_visibility_token;
+    EventManager::SubscriptionToken m_focus_range_token;
 
     int                                 m_dragged_sticky_id;
     uint64_t                            m_reordering_track_id;  // INVALID_TRACK_ID when idle
@@ -303,7 +343,33 @@ private:
 
     bool m_dragging_selection_start;
     bool m_dragging_selection_end;
-    bool m_is_selecting_region;
+
+    // Where the current left press began in the graph area.
+    enum class PressTarget
+    {
+        kNone,
+        kLanes,
+        kRuler
+    };
+    PressTarget m_press_target;
+
+    // A drag that sets the time range on release. A drag on the lanes also
+    // selects the tracks it covers; one on the ruler leaves the tracks alone.
+    struct AreaDrag
+    {
+        bool active      = false;
+        bool with_tracks = false;
+        bool additive    = false;  // Add the covered tracks instead of replacing.
+        // Content-space y, so scrolling mid-drag extends the covered tracks.
+        float start_y   = 0.0f;
+        float current_y = 0.0f;
+    };
+    AreaDrag m_area_drag;
+
+    // Frame of a lane click no layer claimed yet; -1 when there is none. Layers
+    // claim clicks during the frame they land, so the target is known a frame later.
+    int m_empty_click_frame;
+
     MeasurementRulerDragTarget m_dragging_measurement_ruler;
     MeasurementLabelRect       m_measure_label_start;
     MeasurementLabelRect       m_measure_label_end;

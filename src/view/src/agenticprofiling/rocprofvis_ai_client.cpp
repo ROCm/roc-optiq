@@ -155,8 +155,17 @@ constexpr char ASSISTANT_KEY_BLANKS[] = " \t\n\v\f\r";
 constexpr char ASSISTANT_BAD_URL_ERROR[] =
     "The assistant URL is not a valid http(s) address.";
 constexpr char ASSISTANT_MISSING_DEPLOYMENT_ERROR[] =
-    "This Azure URL names the deployment in the path. Put the deployment id in "
-    "the Model field.";
+    "This Azure URL takes the deployment id in its path. Click No model in the Ask "
+    "Optiq header and enter the deployment id.";
+constexpr char ASSISTANT_MISSING_MODEL_ERROR[] =
+    "Set the model: click No model in the Ask Optiq header and enter its name.";
+constexpr char ASSISTANT_MISSING_MODEL_LISTED_ERROR[] =
+    "Set the model: click No model in the Ask Optiq header and pick one from the "
+    "list.";
+// The two path segments AppendAzureDeployment treats as "this URL already
+// names its deployment", so the model name is not read.
+constexpr char ASSISTANT_DEPLOYMENTS_SEGMENT[] = "/deployments/";
+constexpr char ASSISTANT_ENGINES_SEGMENT[]     = "/engines/";
 constexpr char ASSISTANT_INSECURE_URL_ERROR[] =
     "The assistant URL is plain http, which would put the API key on the wire "
     "in clear text. Use an https URL for this endpoint.";
@@ -204,7 +213,7 @@ FlavourFromUrl(const std::string& url)
         path.pop_back();
     }
     const bool azure = path.find("/azure") != std::string::npos ||
-                       path.find("/engines/") != std::string::npos ||
+                       path.find(ASSISTANT_ENGINES_SEGMENT) != std::string::npos ||
                        path.find("/openai/deployments") != std::string::npos ||
                        path == "/openai" || path == "/openai/chat/completions";
     return azure ? EndpointFlavour::kAzure : EndpointFlavour::kOpenAi;
@@ -257,8 +266,8 @@ bool
 AppendAzureDeployment(std::string& base_url, const std::string& model)
 {
     // A base that already names the deployment only needs the route appended.
-    if(base_url.find("/engines/") != std::string::npos ||
-       base_url.find("/deployments/") != std::string::npos)
+    if(base_url.find(ASSISTANT_ENGINES_SEGMENT) != std::string::npos ||
+       base_url.find(ASSISTANT_DEPLOYMENTS_SEGMENT) != std::string::npos)
     {
         return true;
     }
@@ -312,6 +321,69 @@ TakeQuery(std::string& base_url)
     return query;
 }
 
+// The base ChatCompletionsUrl hands to AppendAzureDeployment: trimmed, query
+// and trailing slashes removed, and a deploymentless /chat/completions taken
+// off an Azure URL. Shared so "does this URL need a model?" cannot drift from
+// what is posted.
+struct prepared_assistant_url_t
+{
+    EndpointFlavour flavour = EndpointFlavour::kOpenAi;
+    std::string     base;
+};
+
+prepared_assistant_url_t
+PrepareAssistantUrl(const std::string& url)
+{
+    prepared_assistant_url_t prepared;
+    prepared.base    = Core::String::trim_copy(url);
+    prepared.flavour = FlavourFromUrl(prepared.base);
+    TakeQuery(prepared.base);
+    if(prepared.flavour == EndpointFlavour::kAzure)
+    {
+        StripDeploymentlessCompletions(prepared.base);
+    }
+    return prepared;
+}
+
+// The path segment after the first deployments or engines marker. Empty when
+// neither is present or the segment itself is empty. A fragment riding on the
+// segment is not part of the id.
+std::string
+DeploymentIdInPath(const std::string& base)
+{
+    const size_t deployments = base.find(ASSISTANT_DEPLOYMENTS_SEGMENT);
+    const size_t engines     = base.find(ASSISTANT_ENGINES_SEGMENT);
+    const char*  marker      = nullptr;
+    size_t       at          = std::string::npos;
+    if(deployments != std::string::npos &&
+       (engines == std::string::npos || deployments < engines))
+    {
+        marker = ASSISTANT_DEPLOYMENTS_SEGMENT;
+        at     = deployments;
+    }
+    else if(engines != std::string::npos)
+    {
+        marker = ASSISTANT_ENGINES_SEGMENT;
+        at     = engines;
+    }
+    if(marker == nullptr)
+    {
+        return std::string();
+    }
+
+    const size_t start = at + std::strlen(marker);
+    size_t       end   = base.find_first_of("/?#", start);
+    if(end == std::string::npos)
+    {
+        end = base.size();
+    }
+    if(end == start)
+    {
+        return std::string();
+    }
+    return base.substr(start, end - start);
+}
+
 bool
 OriginIsLoopback(const std::string& origin);
 
@@ -333,7 +405,7 @@ AddSelfHostedApiPath(std::string& base_url)
 
 // Turns the configured base into the chat-completions URL. Any query string
 // comes off first so the path suffix is not buried inside it. Empty return
-// means an Azure base needs a deployment and the Model field was blank.
+// means an Azure base needs a deployment and the model name was blank.
 std::string
 ChatCompletionsUrl(std::string base_url, const std::string& model,
                    EndpointFlavour flavour)
@@ -1215,7 +1287,10 @@ ResolveEndpoint(const AssistantChatRequest& request, ResolvedEndpoint& endpoint_
     {
         return ASSISTANT_INSECURE_URL_ERROR;
     }
-    return std::string();
+    // After the URL is known to be usable, so a bad address is reported before
+    // a blank model. Azure bases that still need a deployment id have already
+    // returned above: ChatCompletionsUrl comes back empty for those.
+    return AssistantBlankModelReason(base_url, request.model, false);
 }
 
 // The auth header this endpoint shape expects, or none when no key is set.
@@ -1313,7 +1388,7 @@ ModelCatalogUrl(std::string base_url, EndpointFlavour flavour)
     return base_url + ASSISTANT_MODELS_SUFFIX + query;
 }
 
-// A name the Model field can show and a request can carry: bounded, and free
+// A name the model editor can show and a request can carry: bounded, and free
 // of control characters, which would break the request line or the JSON body.
 bool
 IsModelName(const std::string& name)
@@ -1610,6 +1685,63 @@ AssistantUrlIsCleartext(const std::string& url)
 {
     const std::string origin = AssistantUrlOrigin(url);
     return origin.compare(0, 7, "http://") == 0 && !OriginIsLoopback(origin);
+}
+
+bool
+AssistantUrlNeedsModel(const std::string& url)
+{
+    const prepared_assistant_url_t prepared = PrepareAssistantUrl(url);
+    if(prepared.flavour != EndpointFlavour::kAzure)
+    {
+        return true;
+    }
+    // AppendAzureDeployment reports false only when this base still has to
+    // take a deployment id from the model name.
+    std::string base = prepared.base;
+    return !AppendAzureDeployment(base, std::string());
+}
+
+std::string
+AssistantNamedDeployment(const std::string& url)
+{
+    const prepared_assistant_url_t prepared = PrepareAssistantUrl(url);
+    if(prepared.flavour != EndpointFlavour::kAzure)
+    {
+        return std::string();
+    }
+    std::string base = prepared.base;
+    if(!AppendAzureDeployment(base, std::string()))
+    {
+        return std::string();
+    }
+    return DeploymentIdInPath(prepared.base);
+}
+
+std::string
+AssistantModelCaption(const std::string& url, const std::string& model)
+{
+    const std::string trimmed = Core::String::trim_copy(model);
+    if(!trimmed.empty())
+    {
+        return trimmed;
+    }
+    return AssistantNamedDeployment(url);
+}
+
+std::string
+AssistantBlankModelReason(const std::string& url, const std::string& model,
+                          bool models_listed)
+{
+    if(!Core::String::trim_copy(model).empty() || !AssistantUrlNeedsModel(url))
+    {
+        return std::string();
+    }
+    if(PrepareAssistantUrl(url).flavour == EndpointFlavour::kAzure)
+    {
+        return ASSISTANT_MISSING_DEPLOYMENT_ERROR;
+    }
+    return models_listed ? ASSISTANT_MISSING_MODEL_LISTED_ERROR
+                         : ASSISTANT_MISSING_MODEL_ERROR;
 }
 
 void

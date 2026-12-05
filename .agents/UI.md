@@ -2912,11 +2912,13 @@ Integration points:
   `Update()` once a frame, reserves `DockedWidth()` on the right of the
   main view, and renders it with `RenderDocked()`. The View menu binds
   `VisiblePtr()`; the `TraceView` toolbar calls `RenderToolbarButton()`.
-- The model name in the header pill opens Preferences on the Assistant
-  page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`). With no
-  endpoint set, a `Not configured` pill takes its place and does the
-  same. When the endpoint lists models, the arrow beside the name opens
-  that list.
+- The model name in the header pill opens the model editor: a text
+  name, the endpoint's list under it when one came back, and
+  `Edit URL and key...`, which opens Preferences on the
+  Assistant page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`).
+  With no endpoint set, a `Not configured` pill takes the name's place
+  and opens that page directly. An empty model reads `No model`, or the
+  deployment id when the URL already names one.
 - `TraceView` and `AnalysisView` expose the plain accessors
   `OptiqActions` needs (`ResetView`, `SelectAnalysisTab`,
   `ListBookmarks`, and friends). Reuse those rather than reaching into
@@ -3044,9 +3046,20 @@ Rules that are easy to get wrong here:
   itself, a play-by-play of each tool call) plus the required closing
   `Checked:` line, which gives tool attribution in one line instead of
   narration throughout.
-- **The settings page is URL, model, and API key.** There is no
-  shipped endpoint URL. The default model is `ASSISTANT_DEFAULT_MODEL`
-  (`gpt-5.6-luna`). Nothing about the endpoint shape is persisted:
+- **The settings page is URL and API key.** The model is set from the
+  Ask Optiq header, not from Preferences. OK saves the draft without
+  waiting on the network; connection errors appear when a question is
+  sent. There is no shipped endpoint URL or model. A turn will not
+  start with a blank model if the URL needs one: stock OpenAI sends
+  the name in the body, and a bare Azure base copies it into the path
+  as the deployment id. A path that already contains
+  `/deployments/<id>` or `/engines/<id>` does not read the name, and
+  the header pill shows that id instead of `No model` when the saved
+  model is blank. Saving a different endpoint clears the model, so a
+  name from the previous endpoint is not sent. Older settings may still
+  hold `gpt-5.6-luna`, which earlier builds wrote in on their own; that name
+  is dropped once on load, and choosing it again afterwards keeps it.
+  Nothing about the endpoint shape is persisted:
   `AssistantProvider` holds only name, URL, and model, and the client
   works the rest out from the URL.
 - **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI
@@ -3054,12 +3067,14 @@ Rules that are easy to get wrong here:
   `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
   bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
   segment in the URL or by a path that is `/openai` alone, take the
-  deployment from the Model field into the path, send
+  deployment from the model name into the path, send
   `Ocp-Apim-Subscription-Key`, omit `model` from the body, and use
   `max_tokens` at a lower cap - that is all their API version accepts,
   and it counts visible output only. `/azure` posts
   to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
   `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
+  A path that already contains `/engines/<id>` or `/deployments/<id>`
+  keeps that id and does not read the model name.
   A longer path that merely ends in `/openai`, such as Gemini's
   `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
@@ -3140,10 +3155,9 @@ Rules that are easy to get wrong here:
   out only while the endpoint's URL still has that origin. A key saved
   before keys were bound is bound at its first read, and not handed out
   while the store refuses that write: left unbound, it would follow an
-  edited URL. In Preferences, a draft URL receives the stored key only
-  while it has the saved URL's origin, and accepting another origin
-  clears the old key before saving the new URL; if that clear fails, the
-  URL change is rejected.
+  edited URL. Preferences uses a draft that is not used for any network
+  request. Accepting another origin clears the old key before saving the
+  new URL; if that clear fails, the URL change is rejected.
 - **Nothing the model reads, and nothing it sends back, may carry the
   key.** `AssistantRedactKey` blanks the turn's key in the question
   before it is shown or kept (`SendCurrentInput`), in every tool reply
@@ -3155,21 +3169,22 @@ Rules that are easy to get wrong here:
   user's own message, which is what unlocks notes, bookmarks and tab
   switches, so `PrintableStep` removes the `##` that would hide part of
   a button label.
-- **One model list, two pickers.** The panel owns the
+- **One model editor, on the header pill.** The panel owns the
   `AssistantModelCatalog` and polls it in `Update()`, requesting a render
   while a lookup runs, since the app draws on demand. The header asks for
-  the saved endpoint each time the panel opens; the settings page asks when
-  the dialog opens, after Cancel, and after the URL or key changes.
-  Preferences keeps the Model field a text field and adds an arrow only
-  when this URL listed models; the arrow on the header pill opens the
-  same list, saved through `SettingsManager::SetActiveAssistantModel`,
-  and is dimmed mid-turn so one answer stays on one model. The model
-  name itself still opens Preferences. Both lists take their width from
-  `AssistantPanel::ModelNameWidth()`, which measures the names again only
-  when the catalog's `Revision()`, the font face, or the size changes, so
-  neither picker measures the list every frame. A turn pins its endpoint,
-  model, and key before any summary warmup, so Preferences edits cannot
-  move later rounds of that answer to another host.
+  models each time the panel opens and after a URL or key change is saved.
+  Clicking the model name opens a text field. Azure deployment ids usually
+  do not appear in a model list, and some servers do not answer it, so the
+  field stays free text. When this URL did list models, they are drawn
+  under the field and the arrow beside the name opens the same editor. A
+  pick, Enter, or closing the editor saves the name through
+  `SettingsManager::SetActiveAssistantModel`,
+  and the editor is refused mid-turn so one answer stays on one model.
+  The list's width comes from `AssistantPanel::ModelNameWidth()`, which
+  measures the names again only when the catalog's `Revision()`, the font
+  face, or the size changes. A turn pins its endpoint, model, and key
+  before any summary warmup, so a later edit cannot move the rest of that
+  answer to another host.
 
 ## 13. Remote / SSH and Profiler Launch UI
 

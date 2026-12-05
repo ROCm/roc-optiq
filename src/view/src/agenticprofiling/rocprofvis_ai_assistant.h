@@ -51,12 +51,8 @@ public:
     // Toolbar control for the system trace toolbar.
     static void RenderToolbarButton();
 
-    // The models the active endpoint lists. The settings dialog and the model
-    // picker in the header share it, so both offer the same names.
-    AssistantModelCatalog& ModelCatalog();
-    // The widest listed name in the current face and size, for sizing either
-    // picker. Measured again only when the list, the face, or the size changes.
-    float ModelNameWidth();
+    // Ask for models again the next time we render the saved endpoint.
+    void RefreshModelCatalog();
 
 private:
     friend struct AssistantPanelTestPeer;
@@ -206,9 +202,15 @@ private:
     // The model, context, and token-usage pill under the title.
     void        RenderContextChip(const std::string& model, const std::string& endpoint);
     void        RenderSetupChip();
-    // The list the arrow on the pill opens when the endpoint names its models.
-    void        RenderModelMenu(const ImVec2& anchor, const std::string& model,
-                                const std::string& endpoint);
+    // The model editor under the pill: a text name, the endpoint's list when
+    // it has one, and the way to the URL and key. A pick, a finished edit, or
+    // closing the editor saves the name.
+    void        RenderModelMenu(const ImVec2& anchor, const std::string& endpoint);
+    // Writes the editor's text into the saved model, trimmed. An empty name
+    // clears it. Unchanged text is not written again.
+    void        CommitModelDraft();
+    // The widest listed name, measured again when the list or font changes.
+    float       ModelNameWidth();
     void        RenderTranscript();
     void        RenderMessageCard(Conversation& conversation, size_t index,
                                   ChatLine& line);
@@ -361,9 +363,14 @@ private:
     std::vector<AbandonedRequest>      m_abandoned;
 
     AssistantModelCatalog m_model_catalog;
-    // Set once the open panel has asked for the saved endpoint's models, and
-    // cleared when it closes. The settings dialog asks again whenever the
-    // endpoint or key changes.
+    // The name being typed in the header's model editor. Saved when the edit
+    // finishes, so a half-typed name is not what the next request sends.
+    std::string m_model_draft;
+    // Set while the editor is drawn, so the frame after it closes can save
+    // what was typed.
+    bool m_model_editor_open = false;
+    // Set once the open panel has asked for the saved endpoint's models.
+    // Cleared when the panel closes or the saved endpoint or key changes.
     bool            m_models_requested;
     ModelWidthCache m_model_width_cache;
 };

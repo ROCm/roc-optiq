@@ -26,9 +26,9 @@
 
 #include "spdlog/spdlog.h"
 
-#include <algorithm>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace RocProfVis
@@ -38,27 +38,16 @@ namespace View
 
 namespace
 {
-// Rows the Model field's list shows before it scrolls.
-constexpr int   ASSISTANT_MODEL_LIST_ROWS       = 12;
-constexpr float ASSISTANT_MODEL_LIST_MAX_SCREEN = 0.75f;
+// What trimming takes off either end of a pasted key: the characters
+// std::isspace matches in the C locale, as the client trims it.
+constexpr char ASSISTANT_KEY_BLANKS[] = " \t\n\v\f\r";
 
-// A model id is data, not an ImGui label: `##` inside a valid id must stay
-// visible and must not become the item's identifier.
+// True when a key field holds more than blanks. Asked in place, so the key is
+// not copied.
 bool
-ModelSelectable(const std::string& name, bool selected, size_t index, float row_width)
+HasKeyText(const std::string& text)
 {
-    ImGui::PushID(static_cast<int>(index));
-    const ImVec2 text_pos = ImGui::GetCursorScreenPos();
-    const bool picked = ImGui::Selectable("##model", selected, ImGuiSelectableFlags_None,
-                                          ImVec2(row_width, ImGui::GetTextLineHeight()));
-    ImGui::GetWindowDrawList()->AddText(text_pos, ImGui::GetColorU32(ImGuiCol_Text),
-                                        name.c_str());
-    if(ImGui::IsItemHovered() && ImGui::CalcTextSize(name.c_str()).x > row_width)
-    {
-        SetTooltipStyled("%s", name.c_str());
-    }
-    ImGui::PopID();
-    return picked;
+    return text.find_first_not_of(ASSISTANT_KEY_BLANKS) != std::string::npos;
 }
 
 // Credential-store entry for one endpoint. Every endpoint gets its own entry,
@@ -90,6 +79,24 @@ ForgetSessionToken(std::map<std::string, std::string>& session_tokens,
         AssistantWipeSecret(session->second);
         session_tokens.erase(session);
     }
+}
+
+// Scheme, host, and path, without a query, fragment, or trailing slash.
+// Editing api-version is not a different endpoint, so the model stays.
+std::string
+AssistantModelScope(const std::string& url)
+{
+    std::string  scope = Core::String::trim_copy(url);
+    const size_t cut   = scope.find_first_of("?#");
+    if(cut != std::string::npos)
+    {
+        scope.resize(cut);
+    }
+    while(!scope.empty() && scope.back() == '/')
+    {
+        scope.pop_back();
+    }
+    return scope;
 }
 
 // The origin the named endpoint points at now. Empty when there is no such
@@ -278,7 +285,7 @@ SettingsManager::SetAssistantToken(const std::string& provider_name,
 {
     // A key of nothing but whitespace is no key, and stored it would read back
     // as an entry with no separator.
-    if(token.find_first_not_of(" \t\r\n") == std::string::npos)
+    if(!HasKeyText(token))
     {
         return ClearAssistantToken(provider_name);
     }
@@ -323,7 +330,7 @@ SettingsPanel::RenderAssistantSettings()
 {
     ImGuiStyle& style = ImGui::GetStyle();
 
-    AssistantSettings& assistant = m_usersettings.assistant;
+    AssistantSettings& assistant = m_assistant_draft;
     if(assistant.providers.empty())
     {
         assistant.providers.push_back(MakeDefaultAssistantProvider());
@@ -340,33 +347,26 @@ SettingsPanel::RenderAssistantSettings()
     ImGui::Separator();
     ImGui::TextWrapped(
         "OpenAI-compatible chat endpoint. The key entered below is stored in "
-        "the OS credential store, never in the settings file.");
+        "the OS credential store, never in the settings file. The model is "
+        "picked in the Ask Optiq header.");
 
-    const float label_width =
-        ImGui::CalcTextSize("Model").x + 2.0f * style.ItemSpacing.x;
+    const float label_width = ImGui::CalcTextSize("URL").x + 2.0f * style.ItemSpacing.x;
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("URL");
     ImGui::SameLine(label_width);
     ImGui::SetNextItemWidth(-1.0f);
-    if(InputTextStringWithHint("##assistant_url", "https://<host>/<path>",
-                               provider.endpoint_url))
-    {
-        m_settings_changed = true;
-    }
-    if(ImGui::IsItemDeactivatedAfterEdit())
-    {
-        RequestAssistantModels();
-    }
+    InputTextStringWithHint("##assistant_url", "https://<host>/<path>",
+                            provider.endpoint_url);
     if(ImGui::IsItemHovered())
     {
         SetTooltipStyled(
             "Base URL, e.g. https://api.openai.com/v1. /chat/completions is "
             "appended, and a plain-http URL with no path, such as a local "
-            "Ollama, uses /v1. Model is the deployment id when the path is "
-            "/openai or ends in /azure, /azure/engines, or /openai/deployments. "
-            "A path that already contains /engines/ or /deployments/ keeps that "
-            "one.");
+            "Ollama, uses /v1. The model is set from the Ask Optiq header. "
+            "That name is the deployment id when the path is /openai or ends "
+            "in /azure, /azure/engines, or /openai/deployments. A path that "
+            "already contains /engines/ or /deployments/ keeps that one.");
     }
     // Shown under the field for as long as they apply, not in the tooltip.
     ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
@@ -386,70 +386,6 @@ SettingsPanel::RenderAssistantSettings()
     }
     ImGui::PopStyleColor();
 
-    // The field always takes a typed name. The arrow beside it appears only
-    // when this URL listed its models, and picking one just fills the field.
-    AssistantModelCatalog& catalog = AssistantPanel::GetInstance()->ModelCatalog();
-    const std::vector<std::string>& models = catalog.Models();
-    const bool  listed  = !models.empty() && catalog.Url() == provider.endpoint_url;
-    const float arrow_w = ImGui::GetFrameHeight();
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Model");
-    ImGui::SameLine(label_width);
-    ImGui::SetNextItemWidth(listed ? -(arrow_w + style.ItemInnerSpacing.x) : -1.0f);
-    if(InputTextStringWithHint("##assistant_model", ASSISTANT_DEFAULT_MODEL,
-                               provider.model))
-    {
-        m_settings_changed = true;
-    }
-    if(ImGui::IsItemHovered())
-    {
-        SetTooltipStyled(
-            "Model name sent with an OpenAI-style request. When the URL path "
-            "is /openai or ends in /azure, /azure/engines, or /openai/deployments, "
-            "this is the deployment id, and it is unused when that path "
-            "already names one. Default is %s.",
-            ASSISTANT_DEFAULT_MODEL);
-    }
-    if(listed)
-    {
-        // The list opens leftward, under the whole field, rather than under
-        // the arrow alone.
-        const float field_x = ImGui::GetItemRectMin().x;
-        ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-        const float list_w = ImGui::GetCursorScreenPos().x + arrow_w - field_x;
-        const float widest = AssistantPanel::GetInstance()->ModelNameWidth();
-        const float max_w =
-            ImGui::GetMainViewport()->WorkSize.x * ASSISTANT_MODEL_LIST_MAX_SCREEN;
-        const float popup_w =
-            std::min(max_w, std::max(list_w, widest + style.WindowPadding.x * 2.0f));
-        const float row_w = popup_w - style.WindowPadding.x * 2.0f;
-        const float list_h =
-            ImGui::GetTextLineHeightWithSpacing() * ASSISTANT_MODEL_LIST_ROWS +
-            style.WindowPadding.y * 2.0f;
-        ImGui::SetNextWindowSizeConstraints(ImVec2(popup_w, 0.0f),
-                                            ImVec2(popup_w, list_h));
-        if(ImGui::BeginCombo("##assistant_model_list", nullptr,
-                             ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft))
-        {
-            for(size_t i = 0; i < models.size(); ++i)
-            {
-                const std::string& name     = models[i];
-                const bool         selected = name == provider.model;
-                if(ModelSelectable(name, selected, i, row_w))
-                {
-                    provider.model     = name;
-                    m_settings_changed = true;
-                }
-                if(selected)
-                {
-                    ImGui::SetItemDefaultFocus();
-                }
-            }
-            ImGui::EndCombo();
-        }
-    }
-
     ImGui::Dummy(ImVec2(0.0f, style.ItemSpacing.y));
     ImGui::TextUnformatted("API key");
     ImGui::Separator();
@@ -465,8 +401,7 @@ SettingsPanel::RenderAssistantSettings()
     const bool token_present = m_assistant_token_stored == 1 && !m_assistant_clear_token;
     const bool token_stale   = token_present && AssistantOriginChanged();
     const bool token_stored  = token_present && !token_stale;
-    const bool draft_empty =
-        m_assistant_token_draft.find_first_not_of(" \t\r\n") == std::string::npos;
+    const bool draft_empty  = !HasKeyText(m_assistant_token_draft);
     if(token_stale && draft_empty)
     {
         ImGui::TextWrapped(
@@ -502,11 +437,6 @@ SettingsPanel::RenderAssistantSettings()
                                m_assistant_token_draft, token_flags))
     {
         m_assistant_clear_token = false;
-        m_settings_changed      = true;
-    }
-    if(ImGui::IsItemDeactivatedAfterEdit())
-    {
-        RequestAssistantModels();
     }
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
     ImFont* icon_font = m_fonts.GetFont(FontType::kIcon);
@@ -522,15 +452,13 @@ SettingsPanel::RenderAssistantSettings()
     {
         AssistantWipeSecret(m_assistant_token_draft);
         m_assistant_clear_token = true;
-        m_settings_changed      = true;
-        RequestAssistantModels();
     }
 }
 
 // Called from OK, so nothing typed on this page reaches the credential store
 // until the user accepts the dialog.
 void
-SettingsPanel::ApplyAssistantTokenEdits()
+SettingsPanel::ApplyAssistantEdits()
 {
     // Endpoints dropped by Reset go first: their keys have nothing pointing at
     // them once the configuration is gone.
@@ -545,6 +473,7 @@ SettingsPanel::ApplyAssistantTokenEdits()
     const auto warn = [](const char* message) {
         NotificationManager::GetInstance().Show(message, NotificationLevel::Warning);
     };
+    m_usersettings.assistant    = std::move(m_assistant_draft);
     AssistantProvider* provider = nullptr;
     if(m_usersettings.assistant.active < m_usersettings.assistant.providers.size())
     {
@@ -562,31 +491,41 @@ SettingsPanel::ApplyAssistantTokenEdits()
                  "plain text. Put the key in the Key field.");
         }
     }
-    const std::string provider_name = ActiveAssistantProviderName();
     const AssistantProvider* saved_provider = nullptr;
-    for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
+    if(provider != nullptr)
     {
-        if(saved.name == provider_name)
+        for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
         {
-            saved_provider = &saved;
-            break;
+            if(saved.name == provider->name)
+            {
+                saved_provider = &saved;
+                break;
+            }
         }
     }
-    const bool origin_changed = provider != nullptr && saved_provider != nullptr &&
+    const bool url_changed = provider != nullptr &&
+                             (saved_provider == nullptr ||
+                              provider->endpoint_url != saved_provider->endpoint_url);
+    const bool origin_changed = url_changed && saved_provider != nullptr &&
                                 !AssistantEndpointsShareOrigin(
                                     provider->endpoint_url, saved_provider->endpoint_url);
-    const bool has_draft =
-        m_assistant_token_draft.find_first_not_of(" \t\r\n") != std::string::npos;
+    if(url_changed && saved_provider != nullptr &&
+       AssistantModelScope(provider->endpoint_url) !=
+           AssistantModelScope(saved_provider->endpoint_url))
+    {
+        provider->model.clear();
+    }
+
+    const bool has_draft = HasKeyText(m_assistant_token_draft);
     const bool refresh_models =
         provider != nullptr &&
-        (AssistantPanel::GetInstance()->ModelCatalog().Url() != provider->endpoint_url ||
-         has_draft || m_assistant_clear_token || origin_changed ||
+        (url_changed || has_draft || m_assistant_clear_token ||
          !m_assistant_orphaned_providers.empty());
 
     // A provider name is its credential-store key. When its origin changes,
     // remove the old origin's key before accepting the new URL. If removal
     // fails, keep the old endpoint rather than risk posting that key elsewhere.
-    if(origin_changed && !m_settings.ClearAssistantToken(provider_name))
+    if(origin_changed && !m_settings.ClearAssistantToken(provider->name))
     {
         *provider = *saved_provider;
         const std::string message =
@@ -594,17 +533,17 @@ SettingsPanel::ApplyAssistantTokenEdits()
         spdlog::warn(message);
         NotificationManager::GetInstance().Show(message, NotificationLevel::Error);
     }
-    else if(m_assistant_clear_token)
+    else if(provider != nullptr && m_assistant_clear_token)
     {
         // A host change has already cleared it above.
         if(!origin_changed)
         {
-            erase_failed |= !m_settings.ClearAssistantToken(provider_name);
+            erase_failed |= !m_settings.ClearAssistantToken(provider->name);
         }
     }
-    else if(has_draft)
+    else if(provider != nullptr && has_draft)
     {
-        if(!m_settings.SetAssistantToken(provider_name, m_assistant_token_draft))
+        if(!m_settings.SetAssistantToken(provider->name, m_assistant_token_draft))
         {
             warn("Could not save the API key to the credential store. It will be "
                  "kept for this session only.");
@@ -620,19 +559,18 @@ SettingsPanel::ApplyAssistantTokenEdits()
         warn("Could not remove the API key from the credential store. It may "
              "still be stored on this machine.");
     }
-    DiscardAssistantTokenEdits();
     if(refresh_models)
     {
-        RequestAssistantModels(true);
+        AssistantPanel::GetInstance()->RefreshModelCatalog();
     }
 }
 
 // True when OK will treat the edited URL as another host and remove the stored
-// key: the same test ApplyAssistantTokenEdits makes, on the URL OK will keep.
+// key: the same test ApplyAssistantEdits makes, on the URL OK will keep.
 bool
 SettingsPanel::AssistantOriginChanged() const
 {
-    const AssistantSettings& assistant = m_usersettings.assistant;
+    const AssistantSettings& assistant = m_assistant_draft;
     if(assistant.active >= assistant.providers.size())
     {
         return false;
@@ -642,32 +580,22 @@ SettingsPanel::AssistantOriginChanged() const
     {
         if(saved.name == provider.name)
         {
-            return !AssistantEndpointsShareOrigin(
-                AssistantStorableUrl(provider.endpoint_url), saved.endpoint_url);
+            const std::string url = AssistantStorableUrl(provider.endpoint_url);
+            return url != saved.endpoint_url &&
+                   !AssistantEndpointsShareOrigin(url, saved.endpoint_url);
         }
     }
     return false;
 }
 
 void
-SettingsPanel::DiscardAssistantTokenEdits()
+SettingsPanel::DiscardAssistantEdits()
 {
     AssistantWipeSecret(m_assistant_token_draft);
+    m_assistant_draft = AssistantSettings();
     m_assistant_orphaned_providers.clear();
     m_assistant_clear_token  = false;
     m_assistant_token_stored = -1;
-}
-
-// The endpoint being edited, which is the key its token is stored under.
-std::string
-SettingsPanel::ActiveAssistantProviderName() const
-{
-    const AssistantSettings& assistant = m_usersettings.assistant;
-    if(assistant.active >= assistant.providers.size())
-    {
-        return std::string();
-    }
-    return assistant.providers[assistant.active].name;
 }
 
 // Endpoints that disappear here are remembered so OK can delete their keys too,
@@ -676,7 +604,7 @@ void
 SettingsPanel::ResetAssistantOptions()
 {
     const AssistantProvider default_provider = MakeDefaultAssistantProvider();
-    for(const AssistantProvider& provider : m_usersettings.assistant.providers)
+    for(const AssistantProvider& provider : m_assistant_draft.providers)
     {
         if(provider.name != default_provider.name)
         {
@@ -684,49 +612,14 @@ SettingsPanel::ResetAssistantOptions()
         }
     }
 
-    m_usersettings.assistant.providers.clear();
-    m_usersettings.assistant.providers.push_back(default_provider);
-    m_usersettings.assistant.active = 0;
+    m_assistant_draft.providers.clear();
+    m_assistant_draft.providers.push_back(default_provider);
+    m_assistant_draft.active = 0;
     AssistantWipeSecret(m_assistant_token_draft);
     // The default endpoint has nothing configured now, so its key should go too.
     m_assistant_clear_token = true;
     // The endpoint being edited may have another name now: ask the store again.
     m_assistant_token_stored = -1;
-    m_settings_changed       = true;
-    RequestAssistantModels();
-}
-
-void
-SettingsPanel::RequestAssistantModels(bool saved_settings)
-{
-    const AssistantSettings& assistant = m_usersettings.assistant;
-    if(assistant.active >= assistant.providers.size())
-    {
-        return;
-    }
-    const AssistantProvider& provider = assistant.providers[assistant.active];
-
-    // A typed key belongs to this draft URL. A stored key is safe only while
-    // the URL still matches its saved provider, or after OK/Cancel has made
-    // the settings current. This prevents a draft URL from receiving the old
-    // endpoint's credential.
-    std::string token             = m_assistant_token_draft;
-    bool        same_saved_origin = false;
-    for(const AssistantProvider& saved : m_usersettings_initial.assistant.providers)
-    {
-        if(saved.name == provider.name &&
-           AssistantEndpointsShareOrigin(saved.endpoint_url, provider.endpoint_url))
-        {
-            same_saved_origin = true;
-            break;
-        }
-    }
-    if(token.empty() && !m_assistant_clear_token && (saved_settings || same_saved_origin))
-    {
-        m_settings.GetAssistantToken(provider.name, token);
-    }
-    AssistantPanel::GetInstance()->ModelCatalog().Request(provider.endpoint_url, token);
-    AssistantWipeSecret(token);
 }
 
 }  // namespace View

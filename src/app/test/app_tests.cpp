@@ -3560,16 +3560,16 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(result.content.find("not open") != std::string::npos);
     };
 
-    // The model name in the Ask Optiq header, and the pill that stands in for it
-    // before an endpoint is set, open Preferences on the Assistant page.
-    t           = IM_REGISTER_TEST(e, "app", "common_assistant_header_opens_settings");
+    // The model name in the Ask Optiq header opens the model editor. The pill
+    // that stands in for it before an endpoint is set opens Preferences.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_header_model_editor");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AssistantPanelOpen       panel_open;
         AssistantSettingsRestore settings_restore;
         ctx->Yield(3);
         ctx->SetRef("Main Window");
 
-        // A placeholder URL draws the model name. Cancel does not save, and
+        // A placeholder URL draws the context pill. Cancel does not save, and
         // AssistantSettingsRestore puts the previous endpoint back.
         AssistantSettings& assistant =
             SettingsManager::GetInstance().GetUserSettings().assistant;
@@ -3578,7 +3578,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
             assistant.providers.push_back(MakeDefaultAssistantProvider());
             assistant.active = assistant.providers.size() - 1;
         }
-        assistant.providers[assistant.active].endpoint_url = "http://127.0.0.1:1";
+        const std::string endpoint = "http://127.0.0.1:1";
+        assistant.providers[assistant.active].endpoint_url = endpoint;
         ctx->Yield(3);
 
         // The right end shows the context size, or token counts once the
@@ -3588,13 +3589,34 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
 
+        // The name opens the model editor, with its name field focused. Closing
+        // it without typing leaves the model as it was.
+        const std::string model_before = assistant.providers[assistant.active].model;
         ctx->MouseMove("**/##assistant_context_chip", ImGuiTestOpFlags_MoveToEdgeL);
         ctx->MouseClick();
         ctx->Yield(3);
-        IM_CHECK(CancelAssistantSettings(ctx));
-        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("//$FOCUSED/##assistant_model_name"));
+        IM_CHECK(!CancelAssistantSettings(ctx));
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+        IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+        IM_CHECK(assistant.providers[assistant.active].model == model_before);
 
-        // With no endpoint, a pill in the same place leads to the same page.
+        // The header can also be activated without a mouse. The settings link
+        // still opens Preferences, where URL edits remain drafts until OK.
+        ctx->ItemNavActivate("**/##assistant_context_chip");
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("//$FOCUSED/##assistant_model_name"));
+        ctx->ItemClick("//$FOCUSED/Edit URL and key...");
+        ctx->Yield(3);
+        ctx->SetRef("//Settings");
+        IM_CHECK(!ctx->ItemExists("**/Test connection"));
+        ctx->ItemInputValue("**/##assistant_url", "not an endpoint");
+        IM_CHECK(assistant.providers[assistant.active].endpoint_url == endpoint);
+        IM_CHECK(CancelAssistantSettings(ctx));
+        IM_CHECK(assistant.providers[assistant.active].model == model_before);
+
+        // With no endpoint, a pill in the same place leads to the settings page.
         for(AssistantProvider& provider : assistant.providers)
         {
             provider.endpoint_url.clear();

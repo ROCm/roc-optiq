@@ -74,27 +74,24 @@ typedef struct LogViewerSettings
 // key and model are presented is worked out from the URL by the client, so
 // nothing about the endpoint shape is stored here.
 constexpr const char* ASSISTANT_DEFAULT_PROVIDER_NAME = "Default";
-constexpr const char* ASSISTANT_DEFAULT_MODEL         = "gpt-5.6-luna";
 
 // One saved endpoint. Name is the credential-store key, not a display label.
+// The model starts empty: there is no model this build may name on its own.
 typedef struct AssistantProvider
 {
     std::string name = ASSISTANT_DEFAULT_PROVIDER_NAME;
     std::string endpoint_url;
-    std::string model = ASSISTANT_DEFAULT_MODEL;
+    std::string model;
 } AssistantProvider;
 
-// Fills in an empty name or model, so a half-written settings file still runs.
+// Fills in an empty name, so a half-written settings file still has a
+// credential-store key. The model is left empty.
 inline void
 ApplyAssistantEndpointDefaults(AssistantProvider& provider)
 {
     if(provider.name.empty())
     {
         provider.name = ASSISTANT_DEFAULT_PROVIDER_NAME;
-    }
-    if(provider.model.empty())
-    {
-        provider.model = ASSISTANT_DEFAULT_MODEL;
     }
 }
 
@@ -392,6 +389,11 @@ constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_MODEL        = "model";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_PROVIDERS    = "providers";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_ACTIVE       = "active";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_NAME         = "name";
+// Set once a file has been saved by a build that no longer writes a model
+// name of its own. While it is absent, a model equal to the old built-in
+// default is cleared on load; choosing that name afterwards keeps it.
+constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL =
+    "cleared_builtin_model";
 // OS credential-store key for the assistant API token. Never written to JSON.
 constexpr const char* ASSISTANT_TOKEN_SECRET_KEY = "assistant-api-token";
 
@@ -475,8 +477,9 @@ public:
 
     // The route the assistant should use, or nullptr when none is configured.
     const AssistantProvider* GetActiveAssistantProvider() const;
-    // Points the active route at another model and saves, for the model picker
-    // in the assistant panel. The URL and key stay as they are.
+    // Points the active route at another model and saves, unless that is the
+    // model it already has. An empty name clears it. The URL and key stay as
+    // they are.
     void SetActiveAssistantModel(const std::string& model);
 
     // Assistant API token, one per provider. Stored in the OS credential vault
@@ -540,8 +543,9 @@ private:
     void DeserializeProfilerRecentTargets(std::string const& connection_id,
                                           std::string const& profiler_id, jt::Json& json);
     void SerializeAssistantSettings(jt::Json& json);
-    // True when a saved URL held something AssistantStorableUrl drops, which
-    // the file then still holds.
+    // True when the file should be rewritten: a saved URL held something
+    // AssistantStorableUrl drops, or the model name earlier builds wrote in
+    // on their own was cleared.
     bool DeserializeAssistantSettings(jt::Json& json);
     // The endpoint name is the credential-store key, so it has to be unique.
     void MakeAssistantProviderNamesUnique();

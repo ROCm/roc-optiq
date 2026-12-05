@@ -5,6 +5,8 @@
 
 #include "rocprofvis_widget.h"
 
+#include <optional>
+
 namespace RocProfVis
 {
 namespace View
@@ -34,6 +36,8 @@ public:
 
     std::vector<FlexItem> items;
     float                 gap = DEFAULT_GAP;
+    // Space between wrapped rows, on top of the item spacing; gap when unset.
+    std::optional<float> row_gap;
 
     // True: transparent items with a separator between siblings (one outer card).
     // False (default): each item paints its own card.

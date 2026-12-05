@@ -25,6 +25,8 @@ namespace View
 constexpr uint64_t TABLE_DEFAULT_SORT_COLUMN = 1;
 // Middle dot between the row and track counts of a card summary.
 constexpr const char* SUMMARY_SEPARATOR = " \xC2\xB7 ";
+constexpr const char* EVENT_DETAILS_TAB_LABEL = "Event Details";
+constexpr const char* EVENT_DETAILS_TAB_ID    = "event_details";
 
 // The compare panes and Ask Optiq both read the event and sample tables, so a
 // shared client id would give them one request slot.
@@ -94,8 +96,8 @@ AnalysisView::AnalysisView(DataProvider&                       dp,
     m_tab_container->AddTab(tab_item);
 
     // Add EventsView tab
-    tab_item.m_label     = "Event Details";
-    tab_item.m_id        = "event_details";
+    tab_item.m_label     = EVENT_DETAILS_TAB_LABEL;
+    tab_item.m_id        = EVENT_DETAILS_TAB_ID;
     tab_item.m_can_close = false;
     tab_item.m_widget    = m_events_view;
     m_tab_container->AddTab(tab_item);
@@ -424,6 +426,15 @@ AnalysisView::HandleTimelineSelectionChanged(std::shared_ptr<RocEvent> e)
                     m_events_view->HandleEventSelectionChanged(
                         selection_changed_event->GetEventID(),
                         selection_changed_event->EventSelected());
+
+                    // The tab does not come forward on a selection, so its label
+                    // is what tells the user there is something to look at.
+                    const size_t count = m_events_view->GetEventCount();
+                    m_tab_container->SetTabLabel(
+                        count == 0 ? std::string(EVENT_DETAILS_TAB_LABEL)
+                                   : std::string(EVENT_DETAILS_TAB_LABEL) + " (" +
+                                         std::to_string(count) + ")",
+                        EVENT_DETAILS_TAB_ID);
                 }
             }
         }

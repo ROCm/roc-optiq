@@ -42,9 +42,11 @@ public:
 
     // The tab strip along the bottom: Event Table, Sample Table, Event Details,
     // Track Details, Top Events, Annotations, and Script when scripting is
-    // built in. Matched on the visible label. A selected tab comes forward when
-    // the strip next draws, so ActiveTab() names the previous one until then;
-    // SelectTab reports the label it matched instead.
+    // built in. Matched on the visible label, which for Event Details carries the
+    // number of selected events ("Event Details (2)"), so a name may match it in
+    // part. A selected tab comes forward when the strip next draws, so ActiveTab()
+    // names the previous one until then; SelectTab reports the label it matched
+    // instead.
     std::vector<std::string> ListTabs();
     bool SelectTab(const std::string& name, std::string& selected_label);
     std::string              ActiveTab();

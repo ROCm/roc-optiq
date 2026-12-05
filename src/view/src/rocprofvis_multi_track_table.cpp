@@ -683,6 +683,18 @@ MultiTrackTable::IndexColumns()
 }
 
 void
+MultiTrackTable::RowSelected(const ImGuiMouseButton mouse_button)
+{
+    // Sample rows are counter values, which have no event details to open.
+    if(mouse_button == ImGuiMouseButton_Left &&
+       m_request_table_type == kRPVControllerTableTypeEvents)
+    {
+        SelectedRowSelectEvent();
+    }
+    InfiniteScrollTable::RowSelected(mouse_button);
+}
+
+void
 MultiTrackTable::FetchSelectionData()
 {
     std::vector<uint64_t> tracks;

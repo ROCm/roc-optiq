@@ -127,7 +127,16 @@ MessageDialog::Show(const std::string& title, const std::string& message,
 void
 MessageDialog::Render()
 {
-    if(m_should_open)
+    // Another modal closed this one; show it again once that modal is gone.
+    if(m_is_open && !ImGui::IsPopupOpen(m_title.c_str(), ImGuiPopupFlags_None))
+    {
+        m_is_open     = false;
+        m_should_open = true;
+    }
+
+    // Opening over another popup would close it, so wait until none is open.
+    if(m_should_open &&
+       !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
     {
         ImGui::OpenPopup(m_title.c_str());
         m_should_open = false;

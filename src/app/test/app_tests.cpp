@@ -286,6 +286,21 @@ void CtrlClick(ImGuiTestContext* ctx, ImGuiID id)
     ctx->KeyUp(ImGuiMod_Ctrl);
 }
 
+// Message dialogs reopen after PopupCloseAll, so click their Close buttons.
+void CloseMessageDialogs(ImGuiTestContext* ctx)
+{
+    constexpr int MAX_DIALOGS = 8;
+    ImGuiContext& g           = *ctx->UiContext;
+    for(int i = 0; i < MAX_DIALOGS; i++)
+    {
+        ctx->Yield(2);
+        if(g.OpenPopupStack.Size == 0 || g.OpenPopupStack.back().Window == nullptr) break;
+        const ImGuiID close_id = ImHashStr("Close", 0, g.OpenPopupStack.back().Window->ID);
+        if(!ctx->ItemExists(close_id)) break;
+        ctx->ItemClick(close_id);
+    }
+}
+
 // Restores show_summary when it goes out of scope. The Summary tests set it
 // true to drive their load path; without this, that state would leak into
 // later tests and cover the timeline.
@@ -2497,8 +2512,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // later tests. tab_guard restores the tab set on scope exit.
         std::error_code ec;
         fs::remove(rpv_path, ec);
-        ctx->PopupCloseAll();
-        ctx->Yield(2);
+        CloseMessageDialogs(ctx);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_measurement_clear_button");
@@ -3115,12 +3129,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         fs::remove(rpv_path, ec);
 
-        // The failed Open queued an error dialog, which does not actually open until
-        // the next Render. Yield so it opens, then close it, otherwise it leaks into
-        // later tests and blocks their input.
-        ctx->Yield(2);
-        ctx->PopupCloseAll();
-        ctx->Yield(2);
+        // Close the queued error dialog so it doesn't block later tests.
+        CloseMessageDialogs(ctx);
 
         IM_CHECK(result == Project::OpenResult::Failed);
         IM_CHECK(message.find(expected_path) != std::string::npos);
@@ -3156,9 +3166,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         fs::remove(rpv_path, ec);
 
         // Close the queued error dialog so it doesn't block later tests.
-        ctx->Yield(2);
-        ctx->PopupCloseAll();
-        ctx->Yield(2);
+        CloseMessageDialogs(ctx);
 
         IM_CHECK(result == Project::OpenResult::Failed);
         IM_CHECK(message.find("invalid or corrupted") != std::string::npos);
@@ -3266,6 +3274,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         // A stray modal swallows hover for the windows beneath it, which would make
         // the canvas click a no-op. Close any open popup before clicking the timeline.
+        CloseMessageDialogs(ctx);
         ctx->PopupCloseAll();
         ctx->Yield(2);
 

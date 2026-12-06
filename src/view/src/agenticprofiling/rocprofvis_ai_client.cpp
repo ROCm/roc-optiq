@@ -856,7 +856,8 @@ ParseChatCompletion(jt::Json& root, bool allow_tool_calls, AssistantChatResult& 
         }
         if(result.reply.empty() && result.tool_calls.empty())
         {
-            result.reply = JsonString(message, "reasoning");
+            result.reply                = JsonString(message, "reasoning");
+            result.reply_from_reasoning = !result.reply.empty();
         }
     }
 

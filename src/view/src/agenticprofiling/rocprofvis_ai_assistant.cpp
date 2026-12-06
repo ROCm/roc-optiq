@@ -775,6 +775,14 @@ AssistantPanel::PollNextStepsRequest()
         spdlog::warn("Assistant follow-up request failed: {}", result.error);
         return;
     }
+    // The model's thinking is not a list, and a list cut off at the output limit
+    // ends on half a follow-up, so neither is turned into buttons.
+    if(result.reply_from_reasoning || result.finish_reason == "length")
+    {
+        spdlog::warn("Assistant follow-up request gave no usable list ({})",
+                     result.reply_from_reasoning ? "reasoning only" : "cut off");
+        return;
+    }
     spdlog::debug("Assistant follow-ups:\n{}", result.reply);
     conversation.next_steps = ParseAssistantNextSteps(result.reply, MAX_NEXT_STEPS);
     if(!conversation.next_steps.empty() && m_transcript_at_bottom &&

@@ -317,6 +317,38 @@ TEST_CASE("An inline harmony call is a tool call, and to= in prose is not",
     CHECK(answered.reply == prose);
 }
 
+TEST_CASE("A reply read from reasoning says so, and one with content does not",
+          "[assistant][chat]")
+{
+    LocalServer server;
+    server.Http().Post(
+        "/thinking/chat/completions", [](const httplib::Request&, httplib::Response& response) {
+            response.set_content(
+                R"({"choices":[{"message":{"role":"assistant","content":"",)"
+                R"("reasoning":"Weighing which kernel to name"},"finish_reason":"length"}]})",
+                JSON_TYPE);
+        });
+    server.Http().Post("/answer/chat/completions",
+                       [](const httplib::Request&, httplib::Response& response) {
+                           response.set_content(Completion("Which queue idles?"), JSON_TYPE);
+                       });
+    server.Start();
+
+    AssistantChatCall         thinking_call;
+    const AssistantChatResult thinking =
+        thinking_call.Send(ChatRequest(server.Url("/thinking"), "model"));
+    REQUIRE(thinking.ok);
+    CHECK(thinking.reply_from_reasoning);
+    CHECK(thinking.reply == "Weighing which kernel to name");
+
+    AssistantChatCall         answer_call;
+    const AssistantChatResult answered =
+        answer_call.Send(ChatRequest(server.Url("/answer"), "model"));
+    REQUIRE(answered.ok);
+    CHECK_FALSE(answered.reply_from_reasoning);
+    CHECK(answered.reply == "Which queue idles?");
+}
+
 TEST_CASE("The model list is the data ids, sorted, without repeats or unusable names",
           "[assistant][models]")
 {

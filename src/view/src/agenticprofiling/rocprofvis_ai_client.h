@@ -65,6 +65,10 @@ struct AssistantChatResult
     std::string                    error;
     std::string                    finish_reason;
     std::vector<AssistantToolCall> tool_calls;
+    // Set when the message carried no content and reply holds the model's
+    // reasoning instead: something to show rather than an empty answer, but not
+    // text written to be the answer.
+    bool reply_from_reasoning = false;
     // Set when the body carried a usage object. Endpoints that omit it leave
     // this false, and the panel shows only its own estimate of the context.
     bool has_usage         = false;

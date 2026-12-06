@@ -296,10 +296,13 @@ private:
         size_t overhead_tokens       = 0;
     };
     ContextLoad MeasureContext() const;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+    // Hover card for the context pill. Release builds do not show it.
     void        RenderContextTooltip(const Conversation& conversation,
                                      const ContextLoad& load, float fill,
                                      const std::string& model,
                                      const std::string& endpoint) const;
+#endif
 
     static AssistantPanel* s_instance;
 

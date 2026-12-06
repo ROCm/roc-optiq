@@ -49,7 +49,7 @@ on:
       crypto_backend:
         description: 'Crypto backend for libssh2 (mbedTLS or OpenSSL)'
         type: string
-        default: 'mbedTLS'
+        default: 'OpenSSL'
       cmake_args:
         description: 'Extra CMake flags, space separated (e.g. -DROCPROFVIS_ENABLE_EXPERIMENTAL=ON)'
         type: string
@@ -67,7 +67,7 @@ on:
       crypto_backend:
         description: 'Crypto backend for libssh2 (mbedTLS or OpenSSL)'
         type: string
-        default: 'mbedTLS'
+        default: 'OpenSSL'
       cmake_args:
         description: 'Extra CMake flags, space separated (e.g. -DROCPROFVIS_ENABLE_EXPERIMENTAL=ON)'
         type: string

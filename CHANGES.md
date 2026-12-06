@@ -2,11 +2,49 @@
 
 Documentation for ROCm Optiq is available at [https://rocm.docs.amd.com/projects/roc-optiq/en/latest/](https://rocm.docs.amd.com/projects/roc-optiq/en/latest/)
 
-## ROCm Optiq 1.3.0 (unreleased)
+## ROCm Optiq 1.3.0
+
+### Added
+
+#### Tech Preview
+
+Profiler launch, remote operations, and Ask Optiq graduate to Tech Preview and are enabled in distributed binary builds.
+
+- **Profiler launch**: Launch rocprofv3, rocprof-sys, or rocprof-compute locally or over SSH and open the resulting trace.
+- **Remote operations**: Browse and open remote traces over SSH, choose the local cache location, and cancel downloads.
+- **Ask Optiq**: Analyze and navigate system traces using an OpenAI-compatible endpoint. Replies support Markdown, selectable text, per-trace conversations, model discovery, and token usage.
+- **Ask Optiq linked runs**: Link two system traces and compare their summaries.
+
+#### Features and improvements
+
+- Added configurable track decorator strips colored by track type or process.
+- Added file name and path copy actions to project tabs.
+- Added wave occupancy and active thread percentages to ISA View.
+- Added support for the L0 cache AI point on roofline plots.
+- Added scope bars and grouped arrows to the memory chart.
+- Improved timeline rendering by skipping off-screen samples and hidden flame-chart levels.
+- Added an umbrella CMake option for in-development features: `ROCPROFVIS_ENABLE_EXPERIMENTAL`.
+- Added video tutorials.
+
+##### Experimental (not yet released)
+
+These features are in progress and available for preview only (build from source). Enable them at build time with the noted build flags. The described behavior and UI are subject to change.
+
+- **Ask Optiq for compute traces**: Analyze workloads, metrics, rooflines, and PC sampling. Build flag: `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`.
+- **Python analysis**: Improved script-offer safety and approval handling. Build flag: `ROCPROFVIS_ENABLE_SCRIPTING`.
+- **Profiler Hub**: Added a multi-node and rocpd v2 trace backend. Build flag: `ROCPROFVIS_ENABLE_PROFILER_HUB`.
 
 ### Resolved issues
 
 - Updated third-party libraries for security fixes: mbedTLS 3.6.7, SQLite 3.54.1, and libssh2 and zlib to upstream commits past their latest releases (1.11.1 and 1.3.2), which do not yet include the fixes.
+- Fixed negative time formatting.
+- Fixed duplicate events and samples at fetch boundaries.
+- Fixed hangs and crashes caused by database open failures, unsupported schemas, failed trace loads, and zero thread counts.
+- Fixed invalid `.rpv` compare entries aborting the application.
+- Fixed empty filtered tables displaying incorrectly.
+- Fixed unknown saved hotkeys and hotkey restoration after cancelling Preferences.
+- Fixed ISA View source correlation for inlined code.
+- Fixed several profiler launch, remote download, and Ask Optiq reliability issues.
 
 ## ROCm Optiq 1.2.0
 
@@ -57,7 +95,7 @@ Documentation for ROCm Optiq is available at [https://rocm.docs.amd.com/projects
 
 These features are in progress and available for preview only (build from source). Enable them at build time with the noted build flags. The described behavior and UI are subject to change.
 
-- **Ask Optiq**: Message text is selectable, and a message or selection can be copied. The conversation can be copied or exported as Markdown. Replies render Markdown, including tables, nested and task lists, links, quotes, and code blocks, and stay selectable. A link opens only after confirmation, and only when it is http(s). Tool output prints whole-nanosecond timestamps, so a value passed back to navigation still lands on a short kernel. `trace_overview` reports each track's record count, leaves HIP stream tracks out of the total (they repeat the queue's kernels and copies), and marks the activity profile as a histogram estimate. Each open trace keeps its own conversation, and an answer in progress stays with the trace it was asked about when you switch tabs. Two open system traces can be linked as baseline and target runs with the **Link runs** button in the panel header; the assistant can then read the linked trace and compare the two runs' summaries. Compare tabs are not supported. The model is chosen in the panel header: click the model name to type one, or pick one from the endpoint's list when it has one. There is no default model; until one is set the header shows **No model**, unless an Azure URL already names its deployment. **Preferences > Assistant** holds the URL and key. A plain-http loopback URL with no path, such as a local Ollama at `http://localhost:11434`, is used under `/v1`. Build flags: `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` (plus `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`, on by default, for compute traces) and `ROCPROFVIS_ENABLE_SCRIPTING`.
+- **Ask Optiq**: Message text is selectable, and a message or selection can be copied. The conversation can be copied or exported as Markdown. Tool output prints whole-nanosecond timestamps, so a value passed back to navigation still lands on a short kernel. `trace_overview` reports each track's record count, leaves HIP stream tracks out of the total (they repeat the queue's kernels and copies), and marks the activity profile as a histogram estimate. Build flags: `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`, `ROCPROFVIS_ENABLE_SCRIPTING`.
 - **Python analysis**: `optiq.table().fetch()` returns numeric cells as numbers (empty cells as `None`, and a bad numeric cell raises `ValueError`). When scripting is enabled, the build vendors CPython and packages that runtime in the Windows installer. Build flag: `ROCPROFVIS_ENABLE_SCRIPTING`.
 - **Profiler launch**: **Launch Profiler** and **Advanced Options** use the same frameless, draggable dialogs as the rest of the app. Command-line arguments and environment variables are on the main page. Closing the launcher hides it and keeps a running or finished capture, including **View Last Run**. **File > Open Remote...** opens a trace from a remote host, and SSH downloads are compressed. Build flags: `ROCPROFVIS_ENABLE_PROFILER` (plus `ROCPROFVIS_ENABLE_REMOTE` for the SSH workflow).
 

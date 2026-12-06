@@ -1184,5 +1184,30 @@ AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column)
     }
 }
 
+void
+RenderTechPreview()
+{
+    SettingsManager& settings = SettingsManager::GetInstance();
+
+    constexpr const char* LABEL   = "Tech Preview";
+    constexpr const char* TOOLTIP = "Tech Preview Feature.\n"
+                                    "Functionality may change.";
+
+    const ImGuiStyle& style     = ImGui::GetStyle();
+
+    ImGui::BeginGroup();
+    const ImU32 color = settings.GetColor(Colors::kTextDim);
+    ImGui::AlignTextToFramePadding();
+    PanelIcon(ICON_INFORMATION, Colors::kTextDim, &settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", LABEL);
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        SetTooltipStyled("%s", TOOLTIP);
+    }
+}
+
 }   // namespace View
 }   // namespace RocProfVis

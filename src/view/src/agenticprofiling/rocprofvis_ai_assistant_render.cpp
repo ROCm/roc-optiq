@@ -1047,9 +1047,8 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
         ImGuiButtonFlags_EnableNav);
     const bool hovered = ImGui::IsItemHovered();
     // The name, and the arrow when this endpoint listed models, open the
-    // model editor. The rest of the pill reports and has its own hover card.
-    // Enter or Space on the focused pill has no pointer over the name, but
-    // it is still an activation of the name.
+    // model editor. Enter or Space on the focused pill has no pointer over
+    // the name, but it is still an activation of the name.
     const float name_right =
         origin.x + ASSISTANT_CONTEXT_CHIP_PAD_X + ImGui::CalcTextSize(label.c_str()).x;
     const float name_hit_right =
@@ -1146,12 +1145,16 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     }
     ImGui::PopFont();
 
+    // Endpoint, history budget, and token counts. Release builds leave the
+    // pill silent; the figures on the pill itself stay.
+#ifdef ROCPROFVIS_DEVELOPER_MODE
     if(hovered && !ImGui::IsPopupOpen(ASSISTANT_MODEL_POPUP))
     {
         BeginTooltipStyled();
         RenderContextTooltip(conversation, load, fill, model, endpoint);
         EndTooltipStyled();
     }
+#endif
     RenderModelMenu(ImVec2(chip_min.x, chip_max.y + ASSISTANT_CONTEXT_CHIP_BELOW),
                     endpoint);
 }
@@ -1251,6 +1254,7 @@ AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoin
         {
             CommitModelDraft();
         }
+#ifdef ROCPROFVIS_DEVELOPER_MODE
         if(ImGui::IsItemHovered())
         {
             SetTooltipStyled(
@@ -1258,6 +1262,7 @@ AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoin
                 "/openai, or one ending in /azure, /azure/engines, or "
                 "/openai/deployments, this is the deployment id.");
         }
+#endif
         if(entered)
         {
             ImGui::CloseCurrentPopup();
@@ -1318,6 +1323,7 @@ AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoin
     PopContextMenuStyles();
 }
 
+#ifdef ROCPROFVIS_DEVELOPER_MODE
 // The pill's hover card: which endpoint answers, the history against its
 // budget, what rides along on every request, and the reported token counts.
 void
@@ -1451,6 +1457,7 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
 
     ImGui::PopTextWrapPos();
 }
+#endif
 
 void
 AssistantPanel::RenderTranscript()

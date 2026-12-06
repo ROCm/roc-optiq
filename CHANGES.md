@@ -20,6 +20,7 @@ Profiler launch, remote operations, and Ask Optiq graduate to Tech Preview and a
 - Added configurable track decorator strips colored by track type or process.
 - Added file name and path copy actions to project tabs.
 - Added wave occupancy and active thread percentages to ISA View.
+- Added support for the L0 cache AI point on roofline plots.
 - Added scope bars and grouped arrows to the memory chart.
 - Improved timeline rendering by skipping off-screen samples and hidden flame-chart levels.
 - Added an umbrella CMake option for in-development features: `ROCPROFVIS_ENABLE_EXPERIMENTAL`.

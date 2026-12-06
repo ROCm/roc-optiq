@@ -218,8 +218,7 @@ private:
     // Selectable, and plain unless this is a reply left in its formatted view.
     uint32_t MessageFlags(const ChatLine& line) const;
     void     RenderComposer();
-    // Explain this view on an empty chat, the follow-ups after a turn, or the
-    // slots holding their place while they are written.
+    // Explain this view on an empty chat, or the follow-ups after a turn.
     void RenderSuggestedActions();
     void RenderSplitter();
     // The panel width drawn: the dragged width, within what the window can spare.
@@ -313,9 +312,9 @@ private:
     static AssistantPanel* s_instance;
 
     bool  m_visible;
-    // Whether the transcript showed its newest line last frame. The buttons that
-    // replace the placeholder slots can be taller, which shrinks the transcript
-    // under a reader who was following the newest line.
+    // Whether the transcript showed its newest line last frame. The follow-up
+    // buttons arrive after the answer and shrink the transcript under a reader
+    // who was following the newest line.
     bool  m_transcript_at_bottom;
     float m_dock_width;
     Phase m_phase;
@@ -374,11 +373,9 @@ private:
     // How many follow-ups one answer gets.
     static constexpr size_t MAX_NEXT_STEPS = 3;
     // The follow-up request, apart from m_call so it never makes the panel
-    // Busy, and when it went out, so the placeholder slots start their first
-    // sweep on an empty track.
-    std::shared_ptr<AssistantChatCall>    m_steps_call;
-    std::future<AssistantChatResult>      m_steps_pending;
-    std::chrono::steady_clock::time_point m_steps_started;
+    // Busy.
+    std::shared_ptr<AssistantChatCall> m_steps_call;
+    std::future<AssistantChatResult>   m_steps_pending;
     // The trace whose conversation those follow-ups are for. Empty unless the
     // request is out.
     std::string m_steps_project_id;

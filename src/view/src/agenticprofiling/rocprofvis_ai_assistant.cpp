@@ -720,7 +720,6 @@ AssistantPanel::StartNextStepsRequest(const std::string& answer)
     m_steps_project_id = m_turn_project_id;
 
     spdlog::info("Assistant follow-up request");
-    m_steps_started = std::chrono::steady_clock::now();
     // The worker owns the request's copy of the key and wipes it after the reply.
     m_steps_call    = std::make_shared<AssistantChatCall>();
     m_steps_pending =

@@ -172,7 +172,6 @@ at runtime (see `src/app/src/rocprofvis_cli_parser.h`).
 |   \-- view/             # << This is the UI. Read sections 6-14. >>
 |       +-- inc/          # rocprofvis_view_module.h (entry: init/render/destroy)
 |       +-- src/          # All UI classes
-|       |   +-- animations/ # Reusable animations (see 7.16)
 |       |   +-- compute/  # Compute-only views
 |       |   +-- icons/    # Icon font glyph constants & ranges
 |       |   +-- model/    # UI-side data models (cached projections)
@@ -900,26 +899,6 @@ the new one. A press that began before the offer drew is ignored for the
 same reason, however long it was held. Save writes the text as it was
 when Save was pressed, so an offer that lands while the dialog is open
 is not saved under the name the user picked for their own script.
-
-### 7.16 `src/view/src/animations/` - reusable animations
-
-Animations get a folder of their own beside `widgets/`, one file pair
-each. An animation here is a free function drawn inline like a widget
-helper. `RenderLoadingSlots` sets the pattern: the caller passes the
-time since its wait began rather than the animation reading a global
-clock, so it always starts on its first frame, and the animation calls
-`RenderScheduler::RequestRender()` itself so frames keep coming while it
-is on screen. The bouncing-dots spinner predates the folder and stays in
-`rocprofvis_gui_helpers.h` (7.6).
-
-- `RenderLoadingSlots(slot_count, elapsed_seconds, settings)` -
-  `rocprofvis_loading_slots.{h,cpp}`. Holds the place of rows still on
-  their way: a column of button-sized slots, each a miniature timeline
-  track that a playhead sweeps across, laying event blocks down behind
-  it, with each slot a beat behind the one above. Drawn under the same
-  `FramePadding` as the buttons it stands in for, it takes the room they
-  take on one line each. Ask Optiq shows it while the follow-up buttons
-  are written; a label that wraps makes its button taller than its slot.
 
 ## 8. Track Item Hierarchy
 
@@ -2901,9 +2880,9 @@ panel shows as a status line.
   singleton like `LogViewer`. Owns the per-trace conversations, the
   docked column, and the turn loop. The composer shows **Explain this
   view** on an empty chat. Once an answer is on screen it shows up to
-  three stacked follow-up buttons, and `RenderLoadingSlots` holds their
-  place while the follow-up request writes them. Clicking a step sends
-  that text as the next user message.
+  three stacked follow-up buttons when the follow-up request returns,
+  with nothing in their place while it runs. Clicking a step sends that
+  text as the next user message.
 
 Integration points:
 
@@ -2943,7 +2922,7 @@ Rules that are easy to get wrong here:
   `AssistantChatCall` (`m_steps_call`). It goes to the endpoint, model
   and key the turn pinned, so `HandleHttpResult` starts it before
   `ResetTurn()` wipes them. It never makes the panel
-  `Busy()`, so the composer stays usable while the slots animate. It
+  `Busy()`, so the composer stays usable while it runs. It
   belongs to the conversation of the trace in `m_steps_project_id`:
   the next send or Clear in that conversation, closing that trace, and
   another answer's follow-up request abandon it through `m_abandoned`
@@ -3814,7 +3793,6 @@ adding **anything** new, check this list and reuse if at all possible.
 | Show a transient toast                        | `NotificationManager::GetInstance().Show(message, level)`                                      |
 | Show progress for a long-running task         | `NotificationManager::GetInstance().ShowPersistent(id, msg, level)` + `UpdateProgress(id, ...)`|
 | Show a spinner while loading                  | `RenderLoadingIndicator(color, ...)` and gate behind `LoadingTimer`                            |
-| Hold the place of buttons still loading       | `RenderLoadingSlots(count, elapsed_seconds)` from `animations/`                                |
 | Render a glyph button                         | `IconButton(ICON_FOO, fonts.GetFont(FontType::kIcon), ...)`                                    |
 | Render an X close button                      | `XButton(id, tooltip, settings)`                                                               |
 | Render a heading                              | `SectionTitle(text, large, settings)`                                                          |
@@ -4325,10 +4303,6 @@ All under `agenticprofiling/`, compiled only with
 - `DebugWindow` (dev only) -> `rocprofvis_debug_window.h`.
 - `LogViewer` -> `rocprofvis_log_viewer.h`.
 - `ScriptEditor` -> `rocprofvis_script_editor.h` (scripting flag).
-
-### Animations (`src/view/src/animations/`)
-
-- `RenderLoadingSlots` -> `rocprofvis_loading_slots.h`.
 
 ### Tree types and constants
 

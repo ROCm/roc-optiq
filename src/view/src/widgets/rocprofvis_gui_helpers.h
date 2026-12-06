@@ -309,6 +309,9 @@ EndCellContextMenu();
 void
 AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column);
 
+void
+TechPreview();
+
 #ifdef ROCPROFVIS_ENABLE_INTERNAL_BANNER
 void
 DrawInternalBuildBanner(const char* text = "Internal Build");

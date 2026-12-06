@@ -60,6 +60,8 @@ void FittedDimText(std::string const& text, float width)
 }
 }  // namespace
 
+constexpr const char* LAUNCHER_TITLE = "Launch Profiler (Tech Preview)";
+
 ProfilerLauncherDialog::ProfilerLauncherDialog(AppWindow* app_window)
     : m_app_window(app_window)
     , m_profile_orchestrator(app_window)
@@ -171,7 +173,7 @@ void ProfilerLauncherDialog::Render()
     {
         m_show_window = true;
         m_should_open = false;
-        ImGui::SetWindowFocus("Launch Profiler");
+        ImGui::SetWindowFocus(LAUNCHER_TITLE);
     }
 
     if (!m_show_window)
@@ -210,7 +212,7 @@ void ProfilerLauncherDialog::Render()
                         m_settings.GetDefaultStyle().WindowRounding);
 
     bool window_open = true;
-    if(ImGui::Begin("Launch Profiler", &window_open,
+    if(ImGui::Begin(LAUNCHER_TITLE, &window_open,
                     m_bring_to_front_on_focus
                         ? WINDOW_FLAGS
                         : WINDOW_FLAGS | ImGuiWindowFlags_NoBringToFrontOnFocus))

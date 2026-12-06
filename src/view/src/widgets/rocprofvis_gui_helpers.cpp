@@ -1185,7 +1185,7 @@ AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column)
 }
 
 void
-TechPreview()
+RenderTechPreview()
 {
     SettingsManager& settings = SettingsManager::GetInstance();
 

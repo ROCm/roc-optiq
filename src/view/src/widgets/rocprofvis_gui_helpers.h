@@ -309,8 +309,9 @@ EndCellContextMenu();
 void
 AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column);
 
+// Render the technical preview indicator
 void
-TechPreview();
+RenderTechPreview();
 
 #ifdef ROCPROFVIS_ENABLE_INTERNAL_BANNER
 void

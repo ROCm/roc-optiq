@@ -746,7 +746,7 @@ AssistantPanel::RenderHeaderCard()
     ImGui::PopFont();
     const bool title_hovered = ImGui::IsItemHovered();
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-    TechPreview();
+    RenderTechPreview();
 
     const float link_width =
         ImGui::CalcTextSize("Link runs").x + 2.0f * ASSISTANT_HEADER_BUTTON_PADDING.x;

@@ -698,7 +698,7 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
         ImGui::SameLine();
     }
 
-    TechPreview();
+    RenderTechPreview();
 
     // Leave the cursor ready for the right-aligned visibility button.
     const float notice_right = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;

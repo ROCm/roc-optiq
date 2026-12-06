@@ -60,7 +60,7 @@ void FittedDimText(std::string const& text, float width)
 }
 }  // namespace
 
-constexpr const char* LAUNCHER_TITLE = "Launch Profiler (Tech Preview)";
+constexpr const char* LAUNCHER_TITLE = "Launch Profiler";
 
 ProfilerLauncherDialog::ProfilerLauncherDialog(AppWindow* app_window)
     : m_app_window(app_window)
@@ -422,6 +422,9 @@ ProfilerLauncherDialog::RenderStatusBar()
                                       state == kRPVProfilerStateCancelled;
     const bool        show_view_run = has_run_view && !m_output_text.empty();
     const std::string trace_path    = m_profile_orchestrator.GetTracePath();
+    const float       row_width     = ImGui::GetContentRegionAvail().x;
+    // SameLine below offsets from the start of the row. Measure that width
+    // before the badge, since GetContentRegionAvail() shrinks once it is drawn.
     if(!m_show_run_view)
     {
         StatusPill(is_running      ? "Profiling"
@@ -431,10 +434,12 @@ ProfilerLauncherDialog::RenderStatusBar()
                    m_settings.GetColor(is_running || download_busy ? Colors::kAccent
                                        : can_launch                ? Colors::kTextSuccess
                                                                    : Colors::kTextError));
+        ImGui::SameLine(0.0f, m_settings.GetDefaultStyle().ItemSpacing.x);
     }
+    RenderTechPreview();
 
     ImGui::SameLine(
-        ImGui::GetContentRegionAvail().x -
+        row_width -
         ImGui::CalcTextSize("Back to ConfigurationOpen TraceLaunch Profiler").x -
         6.0f * m_settings.GetDefaultStyle().FramePadding.x -
         2.0f * m_settings.GetDefaultStyle().ItemSpacing.x);

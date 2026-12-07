@@ -136,6 +136,7 @@ DataProvider::FreeRequests()
     cleanup_work.requests        = std::move(m_requests);
     m_requests.clear();
     m_pc_sampling_replacements.clear();
+    m_metrics_replacements.clear();
 
     CleanupDetachedResources(std::move(cleanup_work));
 }
@@ -169,6 +170,7 @@ DataProvider::DetachCleanupWork()
 
     m_requests.clear();
     m_pc_sampling_replacements.clear();
+    m_metrics_replacements.clear();
     m_trace_controller = nullptr;
     m_trace_timeline   = nullptr;
     m_model.Clear();
@@ -2728,6 +2730,7 @@ DataProvider::CancelRequest(uint64_t request_id)
     // Discard any queued replacement so it is not submitted after the active
     // future completes — otherwise a stale selection can be re-launched.
     m_pc_sampling_replacements.erase(request_id);
+    m_metrics_replacements.erase(request_id);
 
     auto it = m_requests.find(request_id);
     if(it != m_requests.end())
@@ -2803,6 +2806,24 @@ DataProvider::HandleRequests()
                                 pending.m_kernel_id, pending.m_source_file_uuid,
                                 pending.m_generation, pending.m_request_token,
                                 kRocProfVisResultUnknownError);
+                        }
+                    }
+                }
+                else if(erased_type == RequestType::kFetchMetrics)
+                {
+                    auto replacement = m_metrics_replacements.find(erased_id);
+                    if(replacement != m_metrics_replacements.end())
+                    {
+                        MetricsRequestParams pending = std::move(replacement->second);
+                        m_metrics_replacements.erase(replacement);
+                        if(!FetchMetrics(pending))
+                        {
+                            m_metrics_fetch_succeeded[pending.m_client_id] = false;
+                            if(m_metrics_fetch_callback)
+                            {
+                                m_metrics_fetch_callback(m_model.GetTraceFilePath(),
+                                                         pending.m_client_id, false);
+                            }
                         }
                     }
                 }
@@ -5010,7 +5031,13 @@ DataProvider::FetchMetrics(const MetricsRequestParams& metrics_params)
     }
     else
     {
-        spdlog::debug("Request for metrics is already pending");
+        // The in-flight request answers a selection the client has moved away
+        // from, so cancel it and run this one when it clears.
+        rocprofvis_controller_future_cancel(it->second.request_future);
+        m_metrics_replacements.insert_or_assign(request_id, metrics_params);
+        spdlog::debug("Metrics request for client {} queued as replacement",
+                      metrics_params.m_client_id);
+        return true;
     }
     return false;
 }
@@ -6102,6 +6129,18 @@ DataProvider::ProcessMetricsRequest(RequestInfo& req)
     }
     std::shared_ptr<MetricsRequestParams> request_params =
         std::dynamic_pointer_cast<MetricsRequestParams>(req.custom_params);
+    if(m_metrics_replacements.count(req.request_id))
+    {
+        // Its values belong to a selection the client has left; the replacement
+        // reports instead.
+        spdlog::debug("Discarding superseded metrics request {}", req.request_id);
+        if(req.request_obj_handle)
+        {
+            rocprofvis_controller_metrics_container_free(req.request_obj_handle);
+            req.request_obj_handle = nullptr;
+        }
+        return;
+    }
     if(request_params)
     {
         m_metrics_fetch_succeeded[request_params->m_client_id] =

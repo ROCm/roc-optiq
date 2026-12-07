@@ -1778,6 +1778,58 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(peer.IsDisplayPie());
     };
 
+    t = IM_REGISTER_TEST(e, "app", "compute_metrics_fetch_while_pending_runs_latest");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+        const uint32_t    workload = sel->GetSelectedWorkload();
+        DataProvider*     provider = cv->GetDataProvider();
+        ComputeDataModel& model    = provider->ComputeModel();
+        std::vector<const KernelInfo*> kernels = model.GetKernelInfoList(workload);
+        const WorkloadInfo*            info    = model.GetWorkload(workload);
+        if (kernels.size() < 2 || info == nullptr)
+        {
+            ctx->LogWarning("SKIP: workload has fewer than two kernels to switch between");
+            return;
+        }
+        std::vector<MetricsRequestParams::MetricID> metric_ids;
+        for (const AvailableMetrics::Category* category : info->available_metrics.ordered_categories)
+            for (const AvailableMetrics::Table* table : category->ordered_tables)
+                metric_ids.push_back({ category->id, table->id, std::nullopt });
+        if (metric_ids.empty())
+        {
+            ctx->LogWarning("SKIP: workload has no metric tables");
+            return;
+        }
+        const uint32_t first  = kernels[0]->id;
+        const uint32_t second = kernels[1]->id;
+
+        // A client the widgets do not use. The provider polls its requests once a
+        // frame, so the second fetch always finds the first still in flight, as it
+        // does when the user picks another kernel before the first one's metrics land.
+        const uint64_t client     = IdGenerator::GetInstance().GenerateId();
+        const uint64_t request_id =
+            RequestIdBuilder::MakeClientRequestId(RequestType::kFetchMetrics, client);
+        IM_CHECK(provider->FetchMetrics(MetricsRequestParams(workload, { first }, metric_ids, client)));
+        IM_CHECK(provider->FetchMetrics(MetricsRequestParams(workload, { second }, metric_ids, client)));
+        for (int i = 0; i < 300 && provider->IsRequestPending(request_id); i++) ctx->Yield(2);
+
+        const bool done       = !provider->IsRequestPending(request_id);
+        const bool has_second = model.GetKernelMetricsData(client, second) != nullptr;
+        const bool has_first  = model.GetKernelMetricsData(client, first) != nullptr;
+        const bool succeeded  = provider->LastMetricsFetchSucceeded(client);
+        model.ClearKernelMetricValues(client);
+
+        IM_CHECK(done);
+        IM_CHECK(has_second);
+        IM_CHECK(!has_first);
+        IM_CHECK(succeeded);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "compute_kernel_table_loads_sorted");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {

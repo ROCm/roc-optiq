@@ -2183,6 +2183,13 @@ not consume that request while the file switch is pending.
   flows. New code should use the unified `DataProvider` (which has
   `ComputeModel()`, `FetchMetrics`, `FetchMetricPivotTable`, and
   `SetFetchMetricsCallback`).
+- `FetchMetrics` allows one request per client id. A call while that
+  client's request is in flight cancels it and queues the new one, which
+  is submitted when the old one clears. Only the latest queued call runs,
+  and the superseded result is dropped without touching the model or
+  firing the callback. So a kernel switch made before the previous
+  kernel's metrics land still loads the new kernel. `CancelRequest`
+  also drops a queued replacement.
 - `ComputeDataModel` (`model/compute/rocprofvis_compute_data_model.{h,cpp}`)
   holds `WorkloadInfo`, `KernelInfo`, `MetricValue` per
   `(store_id, kernel_id|workload_id)`, plus the single trace-level

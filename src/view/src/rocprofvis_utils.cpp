@@ -15,6 +15,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 #ifdef _WIN32
 #define NOMINMAX
@@ -713,6 +714,81 @@ RocProfVis::View::posix_base_name(const std::string& path)
 {
     std::string::size_type pos = path.find_last_of('/');
     return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+
+#ifdef _WIN32
+// Win32 matches device names before the first dot, ignoring case and trailing spaces.
+static bool
+is_windows_device_name(const std::string& name)
+{
+    std::string stem = name.substr(0, name.find('.'));
+    stem.erase(stem.find_last_not_of(' ') + 1);
+    for(char& c : stem)
+    {
+        if(c >= 'a' && c <= 'z')
+        {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+
+    if(stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+       stem == "CONIN$" || stem == "CONOUT$")
+    {
+        return true;
+    }
+
+    constexpr size_t PORT_PREFIX_LENGTH = std::string_view("COM").size();
+    if(stem.compare(0, PORT_PREFIX_LENGTH, "COM") != 0 &&
+       stem.compare(0, PORT_PREFIX_LENGTH, "LPT") != 0)
+    {
+        return false;
+    }
+    const std::string_view digit = std::string_view(stem).substr(PORT_PREFIX_LENGTH);
+    if(digit.size() == 1 && digit.front() >= '1' && digit.front() <= '9')
+    {
+        return true;
+    }
+
+    // Superscript 1, 2 and 3 are also DOS port digits. Check UTF-8 remote names
+    // and the local ANSI decoding used by the download's narrow file-open API.
+    if(digit == "\xC2\xB9" || digit == "\xC2\xB2" || digit == "\xC2\xB3")
+    {
+        return true;
+    }
+    wchar_t native_digit = 0;
+    constexpr size_t MAX_MULTIBYTE_CHAR = 4;
+    return !digit.empty() && digit.size() <= MAX_MULTIBYTE_CHAR &&
+           MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, digit.data(),
+                               static_cast<int>(digit.size()), &native_digit, 1) == 1 &&
+           (native_digit == L'\u00b9' || native_digit == L'\u00b2' || native_digit == L'\u00b3');
+}
+#endif
+
+std::string
+RocProfVis::View::remote_cache_file_name(const std::string& remote_path)
+{
+    std::string name = posix_base_name(remote_path);
+    constexpr unsigned char ASCII_SPACE  = 0x20;
+    constexpr unsigned char ASCII_DELETE = 0x7f;
+    for(char& c : name)
+    {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if(byte < ASCII_SPACE || byte == ASCII_DELETE || std::strchr("\\/:*?\"<>|", c) != nullptr)
+        {
+            c = '_';
+        }
+    }
+    if(name.find_first_not_of(". ") == std::string::npos)
+    {
+        return "trace";
+    }
+#ifdef _WIN32
+    if(is_windows_device_name(name))
+    {
+        name.insert(name.begin(), '_');
+    }
+#endif
+    return name;
 }
 
 std::string

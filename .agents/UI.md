@@ -3247,9 +3247,19 @@ so a worker never sees a freed connection.
 
 Downloaded traces are cached under
 `{config}/remote_cache/<connection-and-path-hash>/<filename>`.
+`<filename>` is not the remote name as is: the server chooses that name
+(a directory listing, or a path scraped from profiler output), and on
+Windows `\`, `:` and a drive prefix in it are path syntax.
+`remote_cache_file_name` in `rocprofvis_utils.cpp` replaces path syntax and
+control characters on all platforms. Only on Windows, it also prefixes
+reserved device names with `_`, so `NUL.db` downloads as `_NUL.db`.
+`RemoteUri::GetLocalResultPathString()` is the only place a remote name
+becomes a local path. Do not join a remote name onto a local folder
+anywhere else.
 Permanent host-key trust uses the platform user's standard
 `.ssh/known_hosts`, filed per host and port as OpenSSH does: the bare host
-for port 22 and `[host]:port` otherwise.
+for port 22 and `[host]:port` otherwise. Trusting a host appends that one
+entry without rewriting the file.
 
 ### 13.2 Profiler launch stack (`src/view/src/profiler/`)
 

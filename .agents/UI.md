@@ -2760,8 +2760,9 @@ Layered, transport at the bottom and the panel at the top:
   `annotate`, `bookmark`, `measure`, `reset_view`, and
   `offer_next_steps`. Every one goes through `OptiqActions` and answers
   in the same call, so none of them park a fetch or touch a request id.
-  `offer_next_steps` is a UI side-effect rather than a read: it fills
-  the stacked follow-up buttons under the chat. Unprompted UI mutation
+  `offer_next_steps` is a UI side-effect rather than a read: it chooses
+  the stacked follow-up buttons under the chat, which the panel shows
+  with the answer. Unprompted UI mutation
   is `goto` (zoom and select events) plus `flow_arrows` with
   `visible=true` alongside a selection, since the arrows only draw for
   a selected event and would otherwise stay invisible to a user who had
@@ -2903,8 +2904,8 @@ panel shows as a status line.
   singleton like `LogViewer`. Owns the per-trace conversations, the
   docked column, and the turn loop. The composer shows **Explain this
   view** on an empty chat, then replaces it with up to three stacked
-  next-step buttons from `offer_next_steps`. Clicking a step sends that
-  text as the next user message.
+  next-step buttons from `offer_next_steps`, shown together with the
+  answer. Clicking a step sends that text as the next user message.
 
 Integration points:
 
@@ -2945,6 +2946,15 @@ Rules that are easy to get wrong here:
   tools-off round. A batch that read data, or in which an action
   missed, still gets its round. A UI tool sets `settled` only on the
   path where it did exactly what was asked.
+- **Next-step buttons wait for the answer.** The model calls
+  `offer_next_steps` before it writes the answer, so `RunNextTool` keeps
+  the steps in `m_turn_next_steps` rather than the conversation, and
+  `HandleHttpResult` moves them in with the answer, in the same frame.
+  Shown as soon as the tool ran, they sat greyed out under a turn still
+  being written. `ResetTurn` drops them, so a stopped, failed or cleared
+  turn shows none. `BeginFinalAnswer` lists them in its write-up nudge,
+  so the answer does not spell them out again or drift from the threads
+  they leave open.
 - **The summary preload waits ten seconds, not for the summary.** Past
   `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
   says the summary is still loading instead of printing zero totals,

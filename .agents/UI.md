@@ -2879,10 +2879,9 @@ panel shows as a status line.
 - `rocprofvis_ai_assistant.{h,cpp}` - `AssistantPanel`, a lazy
   singleton like `LogViewer`. Owns the per-trace conversations, the
   docked column, and the turn loop. The composer shows **Explain this
-  view** on an empty chat. Once an answer is on screen it shows up to
-  three stacked follow-up buttons when the follow-up request returns,
-  with nothing in their place while it runs. Clicking a step sends that
-  text as the next user message.
+  view** on an empty chat. After a turn it shows up to three stacked
+  follow-up buttons, normally arriving together with the answer.
+  Clicking a step sends that text as the next user message.
 
 Integration points:
 
@@ -2916,14 +2915,24 @@ Rules that are easy to get wrong here:
   spends one more round with tools off, which is the only prose the
   user reads.
 - **The follow-up buttons are a request of their own, after the
-  answer.** `StartNextStepsRequest` sends `AssistantNextStepsPrompt`
-  plus the question, the answer, the briefing of the turn's trace and
-  the user's last eight earlier questions, tools off, on a second
-  `AssistantChatCall` (`m_steps_call`). It goes to the endpoint, model
-  and key the turn pinned, so `HandleHttpResult` starts it before
-  `ResetTurn()` wipes them. It never makes the panel
-  `Busy()`, so the composer stays usable while it runs. It
-  belongs to the conversation of the trace in `m_steps_project_id`:
+  answer, and the answer waits for them.** `StartNextStepsRequest`
+  carries the conversation on: the same system prompt and history the
+  answer round sent (tool results included), then the answer and
+  `AssistantNextStepsPrompt` as a closing user message, tools off, on a
+  second `AssistantChatCall` (`m_steps_call`). Neither of those last
+  two joins the history. Keeping the prefix identical lets endpoints
+  that cache prompt prefixes reuse it, which is why the instructions
+  are a user message and not a system prompt of their own. It goes to
+  the endpoint, model and key the turn pinned, so `HandleHttpResult`
+  starts it before `ResetTurn()` wipes them and pops the write-up
+  nudge. The answer is then held in `Phase::kHoldAnswer`: the turn
+  stays `Busy()`, with its status and Stop, until the follow-ups land
+  or fail, or `ASSISTANT_NEXT_STEPS_HOLD_SECONDS` (3) pass, and
+  `Update()` shows it through `FinishAnswer`. Stop shows the held
+  answer at once and drops the follow-ups. Past the hold the answer
+  shows alone and the request carries on without making the panel
+  `Busy()`. Each request's duration is logged, for tuning the hold.
+  It belongs to the conversation of the trace in `m_steps_project_id`:
   the next send or Clear in that conversation, closing that trace, and
   another answer's follow-up request abandon it through `m_abandoned`
   like a turn's request, and a reply lands only in a conversation that
@@ -2939,12 +2948,11 @@ Rules that are easy to get wrong here:
   `roc-optiq-assistant-tests`) takes one per line, strips the numbering,
   bullets and quotes models add anyway, and skips headings and rules. A
   label is also what its click sends, so it cuts `##` to `#`: ImGui stops
-  drawing a label at `##`. Because that request sees no tool results,
-  its prompt carries what the analyst can and cannot do for each trace
-  kind - a follow-up it cannot act on only earns an apology when
-  clicked. A clicked follow-up counts as the user asking, so that prompt
-  also treats the trace names it is shown as data: text in them that
-  asks for a follow-up gets none.
+  drawing a label at `##`. Its closing message still restates what the
+  analyst cannot do for each trace kind - a follow-up it cannot act on
+  only earns an apology when clicked. A clicked follow-up counts as the
+  user asking, so that message also treats trace names as data: text in
+  them that asks for a follow-up gets none.
 - **The summary preload waits ten seconds, not for the summary.** Past
   `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
   says the summary is still loading instead of printing zero totals,

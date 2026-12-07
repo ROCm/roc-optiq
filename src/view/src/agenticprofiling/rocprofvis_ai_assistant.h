@@ -74,7 +74,9 @@ private:
     {
         kIdle,
         kHttpWait,
-        kToolWait
+        kToolWait,
+        // The answer is written and waits, briefly, for its follow-ups.
+        kHoldAnswer
     };
 
     struct ChatLine
@@ -250,13 +252,18 @@ private:
     void ReapAbandonedRequests();
     // Blocking cancellation for final panel destruction only.
     void CancelPendingRequest();
-    // Asks for the follow-up buttons once the answer is on screen: a request of
-    // its own, tools off, carrying the question, the answer, the briefing and the
-    // user's earlier questions, but none of the tool results. It runs on its own
-    // call so it never makes the panel Busy - the user can type while it loads,
-    // and the next send or Clear in its conversation cancels it.
-    void StartNextStepsRequest(const std::string& answer);
+    // Asks for the follow-up buttons once the answer is written, by carrying on
+    // the conversation it was written in: the same system prompt and history,
+    // tool results included, then the answer and a request for follow-ups, tools
+    // off. Neither of those last two joins the history. It runs on its own call,
+    // so once the answer is shown the panel is not Busy on its account, and the
+    // next send or Clear in its conversation cancels it. False when there is no
+    // endpoint to ask.
+    bool StartNextStepsRequest(const std::string& answer);
     void PollNextStepsRequest();
+    // Ends the turn with its answer in the transcript and the history. Takes the
+    // reply by value, since ResetTurn clears the held copy it is often given.
+    void FinishAnswer(std::string reply, bool cut_off);
     void StartHttpRequest();
     void PollToolFetch();
     void HandleHttpResult(const AssistantChatResult& result);
@@ -344,6 +351,11 @@ private:
     bool m_stop_tool_queue;
     // Keeps contention retries on the first wait's timeout deadline.
     uint32_t m_fetch_retries;
+    // The answer held in kHoldAnswer, whether it was cut off at the output
+    // limit, and when it is shown whether or not its follow-ups have landed.
+    std::string                           m_held_reply;
+    bool                                  m_held_cut_off;
+    std::chrono::steady_clock::time_point m_hold_deadline;
     // The trace the turn belongs to. Its tools read this trace and its replies
     // go to this trace's conversation, whichever tab is in front while it runs.
     // Moves only through PinTurnTrace.
@@ -373,9 +385,10 @@ private:
     // How many follow-ups one answer gets.
     static constexpr size_t MAX_NEXT_STEPS = 3;
     // The follow-up request, apart from m_call so it never makes the panel
-    // Busy.
-    std::shared_ptr<AssistantChatCall> m_steps_call;
-    std::future<AssistantChatResult>   m_steps_pending;
+    // Busy once the answer is shown, and when it went out, for the log.
+    std::shared_ptr<AssistantChatCall>    m_steps_call;
+    std::future<AssistantChatResult>      m_steps_pending;
+    std::chrono::steady_clock::time_point m_steps_started;
     // The trace whose conversation those follow-ups are for. Empty unless the
     // request is out.
     std::string m_steps_project_id;

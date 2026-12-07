@@ -30,13 +30,14 @@ namespace View
 std::string AssistantSystemPrompt(bool is_compute);
 
 /**
- * @brief The whole system message of the follow-up request, which writes the
- * buttons under an answer once it is on screen.
+ * @brief The closing user message of the follow-up request, which writes the
+ * buttons under an answer once it is written.
  *
- * That request carries the question, the answer, the briefing and the user's
- * earlier questions, but none of the tool results, so this is all it knows about
- * what the analyst can do. It is split by trace kind like the main prompt: a
- * follow-up the analyst cannot act on only earns an apology when it is clicked.
+ * That request repeats the conversation the answer was written from, under the
+ * same system prompt, then the answer and this message, so the instructions
+ * live here rather than in a system prompt of their own. It is split by trace
+ * kind like the main prompt: a follow-up the analyst cannot act on only earns
+ * an apology when it is clicked.
  */
 std::string AssistantNextStepsPrompt(bool is_compute);
 

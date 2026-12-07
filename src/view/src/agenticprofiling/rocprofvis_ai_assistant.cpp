@@ -106,10 +106,10 @@ constexpr uint32_t ASSISTANT_WARMUP_TIMEOUT_SECONDS = 10;
 // How often a read asks again after the UI dropped what it waited for, so one
 // that keeps being dropped answers well before the deadline.
 constexpr uint32_t ASSISTANT_MAX_DROPPED_RERUNS = 4;
-// How many of the user's earlier questions the follow-up request sees, so it
-// does not offer ground they have already covered. The most recent ones, since
-// a long chat has moved on from where it started.
-constexpr size_t ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS = 8;
+// How long a written answer waits for its follow-ups, so the two appear
+// together. Past it the answer shows alone and the buttons join it when they
+// land.
+constexpr uint32_t ASSISTANT_NEXT_STEPS_HOLD_SECONDS = 3;
 
 }  // namespace
 
@@ -143,6 +143,7 @@ AssistantPanel::AssistantPanel()
 , m_force_final(false)
 , m_stop_tool_queue(false)
 , m_fetch_retries(0)
+, m_held_cut_off(false)
 , m_turn_is_compute(false)
 , m_tab_closed_token(EventManager::InvalidSubscriptionToken)
 , m_summary_event_token(EventManager::InvalidSubscriptionToken)
@@ -472,6 +473,14 @@ AssistantPanel::StopTurn()
     {
         return;
     }
+    // The answer is already written and only waits on its follow-ups, so Stop
+    // shows it now and drops them.
+    if(m_phase == Phase::kHoldAnswer)
+    {
+        AbandonNextStepsRequest();
+        FinishAnswer(m_held_reply, m_held_cut_off);
+        return;
+    }
     // A turn stopped while its summary preload ran never sent its question.
     const bool asked = !m_fetch_wait.warmup;
     // Only a parked tool leaves calls unanswered: a request goes out after
@@ -554,6 +563,8 @@ AssistantPanel::ResetTurn()
     m_stop_tool_queue = false;
     m_fetch_retries   = 0;
     m_fetch_wait      = FetchWait();
+    m_held_reply.clear();
+    m_held_cut_off = false;
     m_status.clear();
     m_queued_question.clear();
 }
@@ -653,73 +664,48 @@ AssistantPanel::CancelPendingRequest()
     m_call.reset();
 }
 
-void
+bool
 AssistantPanel::StartNextStepsRequest(const std::string& answer)
 {
     if(m_turn_endpoint_url.empty())
     {
-        return;
+        return false;
     }
     AssistantChatRequest request;
-    request.endpoint_url = m_turn_endpoint_url;
-    request.model        = m_turn_model;
-    request.api_token    = m_turn_api_token;
-    request.enable_tools = false;
+    request.endpoint_url  = m_turn_endpoint_url;
+    request.model         = m_turn_model;
+    request.api_token     = m_turn_api_token;
+    request.enable_tools  = false;
+    request.compute_tools = m_turn_is_compute;
 
-    // The last of these is the question just answered.
-    std::vector<std::string> questions;
-    for(const ChatLine& line : TurnConversation().lines)
-    {
-        if(line.speaker == Speaker::kUser)
-        {
-            questions.push_back(line.text);
-        }
-    }
-
-    std::ostringstream content;
-    // The turn's own trace, whichever tab is in front by now.
-    const AssistantToolContext context = MakeToolContext();
-    if(context.data_provider != nullptr)
-    {
-        content << "Briefing for the current Optiq view:\n"
-                << BuildAssistantBriefing(context) << "\n";
-    }
-    const size_t earlier = questions.empty() ? 0 : questions.size() - 1;
-    const size_t first   = earlier > ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS
-                               ? earlier - ASSISTANT_NEXT_STEPS_EARLIER_QUESTIONS
-                               : 0;
-    if(first < earlier)
-    {
-        content << "Earlier questions in this chat, oldest first:\n";
-        for(size_t i = first; i < earlier; ++i)
-        {
-            content << "- " << questions[i] << "\n";
-        }
-        content << "\n";
-    }
-    content << "Question:\n"
-            << (questions.empty() ? std::string() : questions.back()) << "\n\n"
-            << "Answer:\n"
-            << answer;
-
+    // Everything up to the answer is what the answer round sent, byte for byte,
+    // so an endpoint that caches a repeated prefix reads only the last two
+    // messages again. The follow-up instructions therefore go in the closing
+    // user message rather than a system prompt of their own.
     AssistantMessage system_message;
     system_message.role    = "system";
-    system_message.content = AssistantNextStepsPrompt(m_turn_is_compute);
+    system_message.content = AssistantSystemPrompt(m_turn_is_compute);
     request.messages.push_back(system_message);
+    const std::vector<AssistantMessage>& history = TurnConversation().messages;
+    request.messages.insert(request.messages.end(), history.begin(), history.end());
 
-    AssistantMessage user_message;
-    user_message.role    = "user";
-    user_message.content = content.str();
-    // The briefing quotes the trace, which can have recorded the key.
-    AssistantRedactKey(m_turn_api_token, user_message.content);
-    request.messages.push_back(user_message);
+    AssistantMessage answer_message;
+    answer_message.role    = "assistant";
+    answer_message.content = answer;
+    request.messages.push_back(answer_message);
+
+    AssistantMessage ask_message;
+    ask_message.role    = "user";
+    ask_message.content = AssistantNextStepsPrompt(m_turn_is_compute);
+    request.messages.push_back(ask_message);
 
     // One follow-up request at a time. An answer on another trace takes the
     // slot, which costs the earlier answer only its buttons.
     AbandonNextStepsRequest();
     m_steps_project_id = m_turn_project_id;
 
-    spdlog::info("Assistant follow-up request");
+    spdlog::info("Assistant follow-up request ({} messages)", request.messages.size());
+    m_steps_started = std::chrono::steady_clock::now();
     // The worker owns the request's copy of the key and wipes it after the reply.
     m_steps_call    = std::make_shared<AssistantChatCall>();
     m_steps_pending =
@@ -729,6 +715,7 @@ AssistantPanel::StartNextStepsRequest(const std::string& answer)
                        AssistantWipeSecret(request.api_token);
                        return result;
                    });
+    return true;
 }
 
 void
@@ -747,6 +734,9 @@ AssistantPanel::PollNextStepsRequest()
     const std::string         project_id = m_steps_project_id;
     m_steps_call.reset();
     m_steps_project_id.clear();
+    const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - m_steps_started);
+    spdlog::debug("Assistant follow-up request returned after {} ms", took.count());
 
     // Looked up rather than created: a conversation that went with its trace
     // must not come back holding only these buttons.
@@ -1290,15 +1280,33 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
 
     // Never empty here: the client turns a reply with neither prose nor tool
     // calls into an error, and no tool call survives to this point.
-    const std::string& reply = result.reply;
+    const std::string& reply   = result.reply;
+    const bool         cut_off = result.finish_reason == "length";
 
-    // Sent before ResetTurn wipes the endpoint, model, and key the turn pinned,
-    // so the follow-ups come from the endpoint that wrote the answer.
-    StartNextStepsRequest(reply);
+    // Asked before ResetTurn wipes the endpoint, model, and key the turn pinned
+    // and pops the write-up nudge, so the follow-up request repeats the history
+    // the answer was written from, on the endpoint that wrote it.
+    if(StartNextStepsRequest(reply))
+    {
+        // The turn stays Busy, with its status and Stop, until the follow-ups
+        // land, fail, or the hold runs out. Update() then shows the answer.
+        m_held_reply    = reply;
+        m_held_cut_off  = cut_off;
+        m_hold_deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(ASSISTANT_NEXT_STEPS_HOLD_SECONDS);
+        m_phase         = Phase::kHoldAnswer;
+        return;
+    }
+    FinishAnswer(reply, cut_off);
+}
+
+void
+AssistantPanel::FinishAnswer(std::string reply, bool cut_off)
+{
     ResetTurn();
     AppendLine(Speaker::kAssistant, reply);
     // Say so, or a write-up that stops short reads as the whole thing.
-    if(result.finish_reason == "length")
+    if(cut_off)
     {
         AppendLine(Speaker::kStatus,
                    "The answer was cut off at the model's output limit. Ask it to "
@@ -1765,7 +1773,8 @@ AssistantPanel::PollToolFetch()
 // Advances the turn once a frame: the HTTP reply first, then any fetch a tool
 // is waiting on. Tools run only from here, never Render(), so they cannot
 // reorder panels halfway through the frame that draws them. The follow-ups for
-// the last answer are polled alongside, since they never block a turn.
+// the last answer are polled first, since a held answer waits on them only up
+// to its deadline.
 void
 AssistantPanel::Update()
 {
@@ -1775,6 +1784,16 @@ AssistantPanel::Update()
     if(m_model_catalog.Poll())
     {
         RenderScheduler::GetInstance().RequestRender();
+    }
+    // Polled above, so follow-ups that landed this frame show with the answer.
+    if(m_phase == Phase::kHoldAnswer)
+    {
+        RenderScheduler::GetInstance().RequestRender();
+        if(!m_steps_pending.valid() || std::chrono::steady_clock::now() >= m_hold_deadline)
+        {
+            FinishAnswer(m_held_reply, m_held_cut_off);
+        }
+        return;
     }
     if(m_pending.valid())
     {

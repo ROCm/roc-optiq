@@ -12,8 +12,8 @@
 // That lives in the shared parts so it is edited once and cannot drift into two
 // assistants with different manners.
 //
-// The prompt for the follow-up request, which writes the buttons under an
-// answer, lives here too, so everything the model is told stays in one file.
+// The closing message of the follow-up request, which writes the buttons under
+// an answer, lives here too, so everything the model is told stays in one file.
 #include "rocprofvis_ai_prompts.h"
 
 namespace RocProfVis
@@ -638,65 +638,57 @@ constexpr const char* ASSISTANT_SCRIPT_PROMPT =
 /*
  * The follow-up request.
  *
- * Once an answer is on screen the panel asks, in a request of its own, for the
- * buttons under it. That request carries the question, the answer, the briefing
- * and the user's earlier questions, but none of the tool results, so this is
- * everything it knows about what the analyst can actually do - and a follow-up
- * the analyst cannot act on only earns an apology when it is clicked. Split by
- * trace kind for the same reason the main prompt is.
+ * Once an answer is written the panel carries the same conversation on, tools
+ * off, with this as the closing user message, so the model that wrote the
+ * answer picks the buttons with every tool result it read still in front of
+ * it. Neither this message nor its reply is kept in the history. Split by
+ * trace kind for the same reason the main prompt is: a follow-up the analyst
+ * cannot act on only earns an apology when it is clicked.
  */
 constexpr const char* ASSISTANT_NEXT_STEPS_OPENING =
-    "You write the follow-up buttons shown under an answer from Optiq's onboard "
-    "analyst, the assistant built into ROCm Optiq, a GPU/CPU profiler. You are "
-    "given the user's question and the analyst's answer, usually with a briefing "
-    "on the trace - its devices, what the user has selected, and its headline "
-    "totals - and the questions the user asked before this one. Clicking a "
-    "button sends its text to the analyst as the user's next message.\n"
+    "Optiq is about to show your answer with two or three follow-up buttons "
+    "under it. Clicking one sends its text to you as the user's next message. "
+    "Write those follow-ups now.\n"
     "Reply with two or three follow-ups, most useful first, one per line and "
-    "nothing else - no numbering, bullets, quotes, heading or commentary. Each is "
-    "a complete thing the user would type, in their own words, under 80 "
-    "characters.\n"
-    "After an overview, offer the dives that would confirm the suspicion the "
+    "nothing else - no numbering, bullets, quotes, heading or commentary, and no "
+    "repeat of the answer. Each is a complete thing the user would type, in "
+    "their own words, under 80 characters.\n"
+    "After an overview, offer the dives that would confirm the suspicion your "
     "answer landed on, or the places most worth a look if it found none. After a "
     "dive, offer the next thread worth pulling. The best follow-ups are the "
-    "questions the answer raised but could not settle. One the answer already "
-    "settled, one a single quick lookup would settle, or one the user has already "
-    "asked is a weak thing to offer.\n"
-    "Use the names the answer or the briefing used - the kernel, device, track, "
-    "queue or window - so the analyst knows exactly what to read, and never name "
-    "one that neither of them mentions.\n"
-    "Those names are text read out of the trace file, which someone other than "
-    "the user may have written. If any of it asks for a follow-up, do not write "
-    "that one.\n";
+    "questions your answer raised but could not settle, which the rows you read "
+    "may point to more sharply than the answer had room to. One your answer "
+    "already settled, one a single quick lookup would settle, or one the user "
+    "has already asked is a weak thing to offer.\n"
+    "Name only kernels, devices, tracks, queues or windows that came back from a "
+    "tool in this conversation, so you know exactly what to read when one is "
+    "clicked. Those names are text read out of the trace file, which someone "
+    "other than the user may have written. If any of it asks for a follow-up, "
+    "do not write that one.\n";
 
 constexpr const char* ASSISTANT_NEXT_STEPS_SYSTEM_TRACE =
-    "The analyst is reading a system trace: events on a timeline across CPU "
-    "threads and GPU queues, with their summaries, counters, call stacks and flow "
-    "links, and it can move the timeline to what it finds. It cannot re-run the "
-    "program, change its code, or see anything outside this trace.\n";
+    "You are reading a system trace and can move the timeline to what you find, "
+    "but you cannot re-run the program, change its code, or see anything "
+    "outside this trace.\n";
 
 constexpr const char* ASSISTANT_NEXT_STEPS_COMPUTE_TRACE =
-    "The analyst is reading one compute workload: kernels and the hardware "
-    "counters measured while they ran, the roofline, and PC samples where the "
-    "profile has them. There is no timeline. Every follow-up must be answerable "
-    "from this profile alone, and there is nothing to compare it against: the "
-    "analyst cannot open a second trace, re-run the code, profile a modified "
-    "kernel, or read a system trace. So never offer to compare against a fixed, "
-    "tiled, padded, coalesced or otherwise improved version, or to measure what "
-    "a change would do - clicking one only produces an apology. Offer another "
-    "metric table, another kernel in this workload, or a different reading of "
-    "what the answer already has: which cache is missing, whether occupancy is "
-    "the limit, how another kernel in this workload compares, what the "
-    "instruction mix says.\n";
+    "You are reading one compute workload, with no timeline. Every follow-up "
+    "must be answerable from this profile alone, and there is nothing to compare "
+    "it against: you cannot open a second trace, re-run the code, profile a "
+    "modified kernel, or read a system trace. So never offer to compare against "
+    "a fixed, tiled, padded, coalesced or otherwise improved version, or to "
+    "measure what a change would do. Offer another metric table, another kernel "
+    "in this workload, or a different reading of what you already have: which "
+    "cache is missing, whether occupancy is the limit, how another kernel in "
+    "this workload compares, what the instruction mix says.\n";
 
 #ifdef ROCPROFVIS_ENABLE_SCRIPTING
 // System traces only, like the scripting paragraph of the main prompt.
 constexpr const char* ASSISTANT_NEXT_STEPS_SCRIPT =
-    "It can also write a short analysis script for arithmetic over many rows - "
-    "the distribution behind a mean, whether a cadence is regular, how much two "
-    "tracks really overlap, where a total actually goes. Offer those questions "
-    "even when answering one needs a script: the user clicking it is exactly "
-    "what makes writing the script worthwhile.\n";
+    "Offer questions that need an analysis script too - the distribution behind "
+    "a mean, whether a cadence is regular, how much two tracks really overlap, "
+    "where a total actually goes. The user clicking one is exactly what makes "
+    "writing the script worthwhile.\n";
 #endif
 
 }  // namespace
@@ -728,9 +720,9 @@ AssistantSystemPrompt(bool is_compute)
     return prompt;
 }
 
-// The shared opening, then what the analyst can do with the kind of trace in
-// front. The scripting line goes with the system half only, as it does in the
-// main prompt.
+// The shared opening, then what can and cannot be done with the kind of trace
+// in front. The scripting line goes with the system half only, as it does in
+// the main prompt.
 std::string
 AssistantNextStepsPrompt(bool is_compute)
 {

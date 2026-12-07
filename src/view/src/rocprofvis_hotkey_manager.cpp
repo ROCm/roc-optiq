@@ -147,10 +147,10 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
     if(key != ImGuiKey_None && io.KeyCtrl && !(mod_flags & ImGuiMod_Ctrl))
         return false;
 
-    // An extra Shift/Alt may only combine with a keyboard action when a hold
-    // action is bound to it (e.g. Speed Boost); any other extra modifier
-    // blocks the chord, the same as Ctrl. Even then, suppress when another
-    // action explicitly owns the more-specific variant.
+    // An extra Shift/Alt may only combine with a keyboard action when it is
+    // part of a hold binding whose full chord is held (e.g. Speed Boost); any
+    // other extra modifier blocks the chord, the same as Ctrl. Even then,
+    // suppress when another action explicitly owns the more-specific variant.
     if(key != ImGuiKey_None)
     {
         ImGuiKeyChord extra_mods = 0;
@@ -164,8 +164,20 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
             {
                 if(kActionTable[i].type != ActionType::kHold)
                     continue;
-                hold_mods |= m_bindings[i].primary & ImGuiMod_Mask_;
-                hold_mods |= m_bindings[i].alternate & ImGuiMod_Mask_;
+                ImGuiKeyChord candidates[2] = {m_bindings[i].primary,
+                                               m_bindings[i].alternate};
+                for(ImGuiKeyChord cand : candidates)
+                {
+                    if(cand == ImGuiKey_None)
+                        continue;
+                    ImGuiKeyChord cand_mods = cand & ImGuiMod_Mask_;
+                    ImGuiKey cand_key = static_cast<ImGuiKey>(cand & ~ImGuiMod_Mask_);
+                    if((io.KeyMods & cand_mods) != cand_mods)
+                        continue;
+                    if(cand_key != ImGuiKey_None && !ImGui::IsKeyDown(cand_key))
+                        continue;
+                    hold_mods |= cand_mods;
+                }
             }
             if((extra_mods & ~hold_mods) != 0)
                 return false;

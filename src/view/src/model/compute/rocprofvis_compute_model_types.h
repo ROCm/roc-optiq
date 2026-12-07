@@ -136,6 +136,8 @@ struct SourceFile
     uint64_t                source_file_uuid = 0;
     std::string             file_path;
     std::vector<SourceLine> source_lines;
+    // False for a file of the workload that no instruction of the kernel reaches.
+    bool                    in_kernel = true;
 };
 
 // Whether a kernel has sample states that the database attributes to source lines.
@@ -187,8 +189,8 @@ struct PcSamplingData
         PcSamplingSourceLineStates::kNotLoaded;
     // Samples the database stores for a source file without a line number, by
     // source-file UUID. Workload-wide like the states above and filled only when
-    // they are kLoaded. A file is listed only when this kernel has an instruction
-    // in it without a line number.
+    // they are kLoaded. A file is listed only when the workload has samples in it
+    // without a line number.
     std::unordered_map<uint64_t, uint64_t> unattributed_samples_by_file;
     PcSamplingLayerState isa_state    = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState source_state = PcSamplingLayerState::kNotRead;

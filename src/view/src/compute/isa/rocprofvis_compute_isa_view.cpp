@@ -43,6 +43,13 @@ pc_sampling_request_id(PcSamplingLayer layer)
 constexpr const char* ISA_VIEW_DISABLED_TOOLTIP =
     "This database file has no ISA lines, so ISA View is inactive.";
 
+static const char*
+source_file_name(const std::string& path)
+{
+    const size_t pos = path.find_last_of("/\\");
+    return pos == std::string::npos ? path.c_str() : path.c_str() + pos + 1;
+}
+
 TabItem
 ComputeIsaView::CreateTabItem(DataProvider& data_provider)
 {
@@ -438,9 +445,14 @@ void
 ComputeIsaView::LoadSourceFileList(const PcSamplingData& data)
 {
     m_source.file_uuid_by_path.clear();
+    m_source.kernel_file_uuids.clear();
     for(const SourceFile& file : data.source_files)
     {
         m_source.file_uuid_by_path.emplace(file.file_path, file.source_file_uuid);
+        if(file.in_kernel)
+        {
+            m_source.kernel_file_uuids.insert(file.source_file_uuid);
+        }
     }
 
     bool selection_valid = false;
@@ -454,9 +466,16 @@ ComputeIsaView::LoadSourceFileList(const PcSamplingData& data)
     }
     if(!selection_valid)
     {
-        m_source.selected_uuid = m_source.file_uuid_by_path.empty()
-                                     ? 0
-                                     : m_source.file_uuid_by_path.begin()->second;
+        // Default to the kernel's first file. A kernel without one opens no file.
+        m_source.selected_uuid = 0;
+        for(const auto& [path, id] : m_source.file_uuid_by_path)
+        {
+            if(m_source.kernel_file_uuids.count(id))
+            {
+                m_source.selected_uuid = id;
+                break;
+            }
+        }
     }
 }
 
@@ -842,17 +861,12 @@ ComputeIsaView::RenderSourceFileDropdown()
         return;
     }
 
-    auto filename_of = [](const std::string& str) -> const char* {
-        const auto pos = str.find_last_of("/\\");
-        return pos == std::string::npos ? str.c_str() : str.c_str() + pos + 1;
-    };
-
     const auto selected_file_it = std::find_if(
         m_source.file_uuid_by_path.begin(), m_source.file_uuid_by_path.end(),
         [this](const auto& pair) { return pair.second == m_source.selected_uuid; });
 
     const char* preview = selected_file_it != m_source.file_uuid_by_path.end()
-                              ? filename_of(selected_file_it->first)
+                              ? source_file_name(selected_file_it->first)
                               : "<none>";
 
     ImGui::AlignTextToFramePadding();
@@ -862,25 +876,11 @@ ComputeIsaView::RenderSourceFileDropdown()
     ImGui::SetNextItemWidth(DROPDOWN_SIZE);
     if(ImGui::BeginCombo("##source_file", preview))
     {
-        for(const auto& [path, id] : m_source.file_uuid_by_path)
+        RenderSourceFileItems(true);
+        if(m_source.kernel_file_uuids.size() < m_source.file_uuid_by_path.size())
         {
-            const std::string item_id = std::to_string(id);
-            ImGui::PushID(item_id.c_str());
-            const bool selected = (id == m_source.selected_uuid);
-            if(ImGui::Selectable(filename_of(path), selected) && !selected)
-            {
-                m_line_selection = {};
-                SelectSourceFile(id);
-            }
-            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            {
-                SetTooltipStyled("%s", path.c_str());
-            }
-            if(selected)
-            {
-                ImGui::SetItemDefaultFocus();
-            }
-            ImGui::PopID();
+            ImGui::SeparatorText("Other workload files");
+            RenderSourceFileItems(false);
         }
         ImGui::EndCombo();
     }
@@ -888,6 +888,35 @@ ComputeIsaView::RenderSourceFileDropdown()
        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
         SetTooltipStyled("%s", selected_file_it->first.c_str());
+    }
+}
+
+void
+ComputeIsaView::RenderSourceFileItems(bool kernel_files)
+{
+    for(const auto& [path, id] : m_source.file_uuid_by_path)
+    {
+        if((m_source.kernel_file_uuids.count(id) != 0) != kernel_files)
+        {
+            continue;
+        }
+        const std::string item_id = std::to_string(id);
+        ImGui::PushID(item_id.c_str());
+        const bool selected = (id == m_source.selected_uuid);
+        if(ImGui::Selectable(source_file_name(path), selected) && !selected)
+        {
+            m_line_selection = {};
+            SelectSourceFile(id);
+        }
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        {
+            SetTooltipStyled("%s", path.c_str());
+        }
+        if(selected)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+        ImGui::PopID();
     }
 }
 

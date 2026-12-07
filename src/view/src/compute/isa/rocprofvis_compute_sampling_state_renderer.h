@@ -65,7 +65,8 @@ public:
 
     void SetupColumns(CodePane pane = CodePane::kIsa);
     void SetLoadState(LoadState state) { m_load_state = state; }
-    void SetWorkloadWide(bool workload_wide) { m_workload_wide = workload_wide; }
+    // Marks the source headers when lines are estimated from instruction samples.
+    void SetDerivedFromInstructions(bool derived) { m_derived_from_instructions = derived; }
     // Extends the native column menu; returns whether sampling should be retried.
     [[nodiscard]] bool RenderTableContextMenu();
     void               RenderHeaders(int first_column, CodePane pane = CodePane::kIsa);
@@ -112,8 +113,8 @@ private:
     static const char* GetUnavailableSamplingTooltip(const SamplingRow& row);
     static void        RenderHeaderTooltip(const HeaderTooltipText& tooltip,
                                            void (*render_user_content)(),
-                                           bool workload_wide = false);
-    float              WorkloadIconOffset() const;
+                                           bool derived_from_instructions = false);
+    float              WarningIconOffset() const;
     void               DrawBar(const BarPresentation& bar, const ImVec2& cell_start,
                                const ImVec2& cell_size);
     void               DrawBarValue(const BarPresentation& bar, const ImVec2& cell_start,
@@ -138,7 +139,7 @@ private:
 
     SettingsManager& m_settings;
     LoadState        m_load_state    = LoadState::kReady;
-    bool             m_workload_wide = false;
+    bool             m_derived_from_instructions = false;
 };
 
 }  // namespace View

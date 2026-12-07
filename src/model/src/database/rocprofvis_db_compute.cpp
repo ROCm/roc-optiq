@@ -79,6 +79,7 @@ namespace DataModel
 		{"source_file_workload_id", kRPVComputeColumnPcSamplingSourceFileWorkloadId},
 		{"source_file_path", kRPVComputeColumnPcSamplingSourceFilePath},
 		{"source_file_md5_checksum", kRPVComputeColumnPcSamplingSourceFileMd5Checksum},
+		{"source_file_in_kernel", kRPVComputeColumnPcSamplingSourceFileInKernel},
 		{"source_line_uuid", kRPVComputeColumnPcSamplingSourceLineUuid},
 		{"source_line_source_file_uuid", kRPVComputeColumnPcSamplingSourceLineSourceFileUuid},
 		{"source_line_number", kRPVComputeColumnPcSamplingSourceLineNumber},
@@ -367,22 +368,13 @@ namespace DataModel
 			result = kRocProfVisDmResultInvalidParameter;
 			if (num > 0 && params != nullptr)
 			{
-				query_out =
-					"SELECT DISTINCT ks.kernel_uuid, sf.source_file_uuid, "
-					"sf.workload_id AS source_file_workload_id, "
-					"COALESCE(sf.file_path, '') AS source_file_path, "
-					"COALESCE(sf.md5_checksum, '') AS source_file_md5_checksum "
-					"FROM compute_source_file sf "
-					"JOIN compute_source_line sl ON sl.source_file_uuid = sf.source_file_uuid "
-					"JOIN compute_instruction_source_line isl ON isl.source_line_uuid = sl.source_line_uuid "
-					"JOIN compute_instruction_line il ON il.instruction_uuid = isl.instruction_uuid "
-					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
-					"WHERE ks.kernel_uuid IN (";
+				query_out.clear();
+				std::string kernel_ids;
 				for (uint32_t i = 0; i < num; i++)
 				{
 					if (params[i].param_type != kRPVComputeParamKernelId || params[i].param_str == nullptr)
 					{
-						query_out.clear();
+						kernel_ids.clear();
 						break;
 					}
 					uint64_t kernel_id = 0;
@@ -391,15 +383,38 @@ namespace DataModel
 						std::from_chars(params[i].param_str, end, kernel_id);
 					if (params[i].param_str == end || conversion.ec != std::errc() || conversion.ptr != end)
 					{
-						query_out.clear();
+						kernel_ids.clear();
 						break;
 					}
-					if (i > 0) query_out += ",";
-					query_out += std::to_string(kernel_id);
+					if (i > 0) kernel_ids += ",";
+					kernel_ids += std::to_string(kernel_id);
 				}
-				if (!query_out.empty())
+				if (!kernel_ids.empty())
 				{
-					query_out += ") ORDER BY ks.kernel_uuid, sf.source_file_uuid";
+					// Every file of the kernel's workload, the ones an instruction of the
+					// kernel reaches first. Source-line samples are workload-wide, so the
+					// other files are worth opening too.
+					query_out =
+						"SELECT k.kernel_uuid, sf.source_file_uuid, "
+						"sf.workload_id AS source_file_workload_id, "
+						"COALESCE(sf.file_path, '') AS source_file_path, "
+						"COALESCE(sf.md5_checksum, '') AS source_file_md5_checksum, "
+						"kf.source_file_uuid IS NOT NULL AS source_file_in_kernel "
+						"FROM compute_kernel k "
+						"JOIN compute_source_file sf ON sf.workload_id = k.workload_id "
+						"LEFT JOIN (SELECT DISTINCT ks.kernel_uuid, sl.source_file_uuid "
+						"FROM compute_source_line sl "
+						"JOIN compute_instruction_source_line isl ON isl.source_line_uuid = sl.source_line_uuid "
+						"JOIN compute_instruction_line il ON il.instruction_uuid = isl.instruction_uuid "
+						"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
+						"WHERE ks.kernel_uuid IN (";
+					query_out += kernel_ids;
+					query_out +=
+						")) kf ON kf.kernel_uuid = k.kernel_uuid "
+						"AND kf.source_file_uuid = sf.source_file_uuid "
+						"WHERE k.kernel_uuid IN (";
+					query_out += kernel_ids;
+					query_out += ") ORDER BY k.kernel_uuid, source_file_in_kernel DESC, sf.source_file_uuid";
 					result = kRocProfVisDmResultSuccess;
 				}
 			}
@@ -611,7 +626,7 @@ namespace DataModel
 				query_out += params[0].param_str;
 				if (include_source_lines && HasPcSourceLineStates())
 				{
-					// A source-line state sums the reasons of every kernel sharing its line, so
+					// A source-line state sums the reasons of every kernel in the workload, so
 					// it can carry a reason this kernel's own instructions never reported.
 					query_out +=
 						" UNION SELECT l.pc_sample_stall_reason_lookup_uuid, COALESCE(l.text, '') "
@@ -639,19 +654,17 @@ namespace DataModel
 	std::string ComputeQueryFactory::KernelSourceLineStatesClause(const char* kernel_id, bool numbered_lines) const {
 		// The schema does not tie a source-line state to a kernel: its counts cover every
 		// instruction in the workload whose inline chain touches the line. The kernel only
-		// selects the lines, those reached by one of its instructions at any frame. States
+		// names the workload, so every kernel of a workload gets the same rows. States
 		// on a line without a number are kept apart: the per-line queries drop them, as
 		// the source-line query does, and the unattributed-sample query selects only them.
 		std::string clause =
 			"JOIN compute_source_line sl ON sl.source_line_uuid = s.source_line_uuid "
+			"JOIN compute_source_file sf ON sf.source_file_uuid = sl.source_file_uuid "
 			"WHERE COALESCE(sl.line_number, 0) ";
 		clause += numbered_lines ? "> 0" : "= 0";
 		clause +=
-			" AND s.source_line_uuid IN ("
-			"SELECT isl.source_line_uuid FROM compute_instruction_source_line isl "
-			"JOIN compute_instruction_line il ON il.instruction_uuid = isl.instruction_uuid "
-			"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
-			"WHERE ks.kernel_uuid = ";
+			" AND sf.workload_id = "
+			"(SELECT k.workload_id FROM compute_kernel k WHERE k.kernel_uuid = ";
 		clause += kernel_id;
 		clause += ")";
 		return clause;

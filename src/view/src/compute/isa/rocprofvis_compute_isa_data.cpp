@@ -434,8 +434,11 @@ IsaDataBuilder::UnattributedSampleCount(const PcSamplingData& data,
 bool
 IsaDataBuilder::SourceMappingMissing(const PcSamplingData& data)
 {
+    // The workload's other files do not count: they map none of this kernel's code.
     if(data.isa_state != PcSamplingLayerState::kRead ||
-       data.source_state != PcSamplingLayerState::kRead || !data.source_files.empty())
+       data.source_state != PcSamplingLayerState::kRead ||
+       std::any_of(data.source_files.begin(), data.source_files.end(),
+                   [](const SourceFile& file) { return file.in_kernel; }))
     {
         return false;
     }
@@ -834,22 +837,17 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     {
         return 0;
     }
-    // Use the profiler's per-line counts when present. A successful empty read
-    // can also mean the profiler did not write a per-line aggregation.
+    // A database that stores per-line states is the only source for them, even
+    // when it stores none. Only one without them derives lines from instructions.
+    // kNotLoaded and kFailed leave the lines without values.
     GroupedSampling        derived;
     const GroupedSampling* lines = &derived;
-    if(prepared.source_line_states == PcSamplingSourceLineStates::kLoaded &&
-       !data.source_line_sample_states.empty())
+    if(prepared.source_line_states == PcSamplingSourceLineStates::kLoaded)
     {
         lines = &prepared.source_lines;
     }
-    else if(prepared.source_line_states == PcSamplingSourceLineStates::kNotSupported ||
-            prepared.source_line_states == PcSamplingSourceLineStates::kLoaded)
+    else if(prepared.source_line_states == PcSamplingSourceLineStates::kNotSupported)
     {
-        // Derive from instructions when the column is absent (kNotSupported) or
-        // when a successful query returned no per-line rows (kLoaded but empty).
-        // kNotLoaded and kFailed both leave lines without values so that the caller
-        // can distinguish "not yet read" and "read failed" from "no stored rows".
         derived = GroupSamplingByHighestFrame(data, source_file_uuid, prepared);
     }
 

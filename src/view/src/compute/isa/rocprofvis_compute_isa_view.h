@@ -65,7 +65,9 @@ private:
     {
         PcSamplingFetchState              fetch;
         uint64_t                          selected_uuid = 0;
+        // Every file of the workload. The selector lists the kernel's own first.
         std::map<std::string, uint64_t>   file_uuid_by_path;
+        std::set<uint64_t>                kernel_file_uuids;
         std::set<uint64_t>                loaded_uuids;
         std::shared_ptr<SourceCodeWidget> widget;
 
@@ -74,6 +76,7 @@ private:
             fetch         = {};
             selected_uuid = 0;
             file_uuid_by_path.clear();
+            kernel_file_uuids.clear();
             loaded_uuids.clear();
         }
     };
@@ -82,6 +85,7 @@ private:
     void RenderDevelopmentNotice(float button_width);
     void RenderUnattributedSamplesNotice();
     void RenderSourceFileDropdown();
+    void RenderSourceFileItems(bool kernel_files);
     void SubscribeToEvents();
     void SelectWorkload(uint32_t workload_id);
     void LoadData(uint32_t kernel_id);

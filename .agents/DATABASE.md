@@ -1246,8 +1246,13 @@ version-gated at `2.2.0`. It reads twelve tables:
 | Sampling metadata | `compute_pc_sample_state`, `compute_pc_sample_stall_reason`, `compute_pc_sample_stall_reason_lookup`, `compute_instruction_type_lookup`, `compute_instruction_sample`, `compute_instruction_sample_lookup` |
 
 Every kernel-scoped query is restricted by `compute_kernel_symbol.kernel_uuid`,
-either directly or through joins. `GetComputeKernelSourceFiles` returns only
-files reached by an instruction/source correlation. The source-line query omits
+either directly or through joins. `GetComputeKernelSourceFiles` is the
+exception: it returns every source file of the kernel's workload
+(`compute_source_file.workload_id`), because source-line samples are
+workload-wide. `source_file_in_kernel`
+(`kRPVComputeColumnPcSamplingSourceFileInKernel`) is 1 for a file reached by one
+of the kernel's instruction/source correlations and 0 for the others, and the
+kernel's own files are ordered first. The source-line query omits
 rows whose line number is NULL or zero. The correlation query returns every
 inline frame of an instruction, ordered by `frame_index`, so a chain has no
 gaps; a frame whose line number is NULL or zero reports source-line UUID 0.
@@ -1270,9 +1275,11 @@ The feature is detected by column, not by version.
 
 - `GetComputeKernelSourceLinePcSampleStates` and
   `GetComputeKernelSourceLinePcSampleStallReasons` serve those rows and their
-  stall reasons. The kernel only selects the lines: those reached by one of
-  its instructions at any frame. States on a line whose number is NULL or zero
-  are skipped, matching the source-line query. The state projection reports
+  stall reasons. The kernel only names the workload
+  (`compute_source_file.workload_id` equals the kernel's
+  `compute_kernel.workload_id`), so every kernel of a workload gets the same
+  rows, including lines none of its instructions reach. States on a line whose
+  number is NULL or zero are skipped, matching the source-line query. The state projection reports
   the owner as `pc_sample_state_source_line_uuid`
   (`kRPVComputeColumnPcSampleStateSourceLineUuid`) and has no instruction
   column; NULL counts and percentages stay empty cells.
@@ -1280,8 +1287,8 @@ The feature is detected by column, not by version.
   skip: the ones on a line without a number, which the profiler's CSV prints as
   the `?` row of a source file. They are summed per source file
   (`unattributed_source_file_uuid`, `unattributed_sample_count`) and returned
-  to a kernel only when one of its instructions reaches that line, the same
-  rule as for numbered lines. A kernel that reaches none gets no rows.
+  to every kernel of the workload, the same rule as for numbered lines. A
+  workload without such a line gets no rows.
   `KernelSourceLineStatesClause(kernel_id, numbered_lines)` builds the shared
   join and filter for all three queries.
 - All three return `kRocProfVisDmResultNotSupported` when the column is absent.
@@ -1291,8 +1298,8 @@ The feature is detected by column, not by version.
   inner-join on `instruction_uuid` and never return source-line rows. Keep it
   that way: their consumers add the rows up into kernel totals.
 - `GetComputeKernelPcSampleStallReasonLookups` unions in the lookups used by
-  the kernel's source-line states when the column exists, because a shared
-  line can carry a reason the kernel's own instructions never reported.
+  the workload's source-line states when the column exists, because a line
+  state can carry a reason the kernel's own instructions never reported.
   `kRPVComputeFetchKernelInstructionPcSampleStallReasonLookups` uses the same
   query builder with the source-line union disabled, so the controller can
   load instruction lookups independently.
@@ -1804,15 +1811,15 @@ The compute model test covers the PC-sample-state query for schema 2.2 and 2.3.
 CTE fixtures exercise the real query factory, kernel filtering, and generic-table
 results without modifying the input database. They distinguish NULL percentages,
 measured zero, independent metric availability, and populated hotspot values.
-A second CTE fixture covers the source-line use cases: kernel scoping through
-inline frames, a line shared by two kernels, unknown-line rows, NULL
+A second CTE fixture covers the source-line use cases: workload scoping (the
+same rows for every kernel of a workload, none from another), unknown-line rows, NULL
 measurements, the lookup union, and that the instruction use cases return no
 source-line rows. A further section runs the source-line use cases for every
 kernel of the input database and expects `NotSupported` when
 `source_line_uuid` is absent, so `--input_file` on a newer capture exercises
 real data. Both also cover the unattributed-sample query: one row per file,
-only for the kernel that reaches the unknown line, and an empty result for a
-kernel that reaches none.
+the same for every kernel of the workload, and an empty result for a workload
+without an unknown line.
 Other PC-sampling query use cases still need matching fixtures when changed.
 
 Both accept `--input_file <path>` (Catch2 + Clara). When you add a

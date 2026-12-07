@@ -244,13 +244,12 @@ public:
     [[nodiscard]] static double      CalculatePercentage(uint64_t value, uint64_t total);
     [[nodiscard]] static std::string FormatSampleCount(uint64_t value);
     // Samples the database stores for this source file without a line number.
-    // Zero unless the per-line states are loaded and the file is listed for
-    // this kernel.
+    // Zero unless the per-line states are loaded and the file is listed.
     [[nodiscard]] static uint64_t UnattributedSampleCount(const PcSamplingData& data,
                                                           uint64_t source_file_uuid);
     // True when the kernel's instructions and source files were both read and
-    // the kernel has instructions but no source file, i.e. it was built without
-    // debug information.
+    // the kernel has instructions but no source file of its own, i.e. it was built
+    // without debug information.
     [[nodiscard]] static bool SourceMappingMissing(const PcSamplingData& data);
     // Label of the warning shown for a source file with such samples.
     [[nodiscard]] static std::string FormatUnattributedSamples(uint64_t count);

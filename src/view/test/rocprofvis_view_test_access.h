@@ -296,6 +296,14 @@ struct ComputeIsaViewTestPeer
     // Count in the control panel's warning; zero when the warning is hidden.
     uint64_t UnattributedSampleCount() const { return v.m_unattributed_sample_count; }
     bool SourcePaneVisible() const { return v.m_source_layout_item->m_visible; }
+    // What the Source file selector does when the user picks a file.
+    void PickSourceFile(uint64_t source_file_uuid) const
+    {
+        ComputeIsaView& view = const_cast<ComputeIsaView&>(v);
+        view.m_line_selection = {};
+        view.SelectSourceFile(source_file_uuid);
+    }
+    uint64_t SelectedLine() const { return v.m_line_selection.selected_line; }
     bool LayersSettled() const
     {
         return Settled(v.m_isa.fetch) && Settled(v.m_source.fetch) && Settled(v.m_stalls);

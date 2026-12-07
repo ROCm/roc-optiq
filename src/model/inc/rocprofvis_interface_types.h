@@ -584,6 +584,8 @@ typedef enum rocprofvis_db_compute_column_enum_t
     kRPVComputeColumnPcSamplingSourceFileWorkloadId,
     kRPVComputeColumnPcSamplingSourceFilePath,
     kRPVComputeColumnPcSamplingSourceFileMd5Checksum,
+    // 1 when an instruction of the kernel reaches the file, 0 for the workload's others.
+    kRPVComputeColumnPcSamplingSourceFileInKernel,
     kRPVComputeColumnPcSamplingSourceLineUuid,
     kRPVComputeColumnPcSamplingSourceLineSourceFileUuid,
     kRPVComputeColumnPcSamplingSourceLineNumber,

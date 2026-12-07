@@ -1616,6 +1616,9 @@ void RegisterAppTests(ImGuiTestEngine* e)
         size_t warnings_mismatched = 0;
         size_t advice_shown        = 0;
         size_t advice_mismatched   = 0;
+        size_t links_checked          = 0;
+        size_t links_broken           = 0;
+        size_t other_files_not_opened = 0;
         const bool source_was_visible = ComputeIsaViewTestPeer{*isa}.SourcePaneVisible();
         if (!source_was_visible)
         {
@@ -1669,20 +1672,130 @@ void RegisterAppTests(ImGuiTestEngine* e)
             if (shown_unattributed > 0) ++warnings_shown;
             if (shown_unattributed != expected_unattributed) ++warnings_mismatched;
 
-            // A kernel whose source read brought back no file gets the advice to
-            // build with debug symbols instead of an empty pane.
+            // A kernel whose source read brought back no file of its own gets the
+            // advice to build with debug symbols instead of an empty pane.
             if (const SourceCodeWidget* pane = ComputeIsaViewTestPeer{*isa}.SourceWidgetPtr())
             {
+                const bool has_kernel_file =
+                    std::any_of(data.source_files.begin(), data.source_files.end(),
+                                [](const SourceFile& file) { return file.in_kernel; });
                 const bool expected_advice = data.isa_state == PcSamplingLayerState::kRead &&
                                              data.source_state == PcSamplingLayerState::kRead &&
-                                             data.source_files.empty();
+                                             !has_kernel_file;
                 const bool shown_advice = SourceCodeWidgetTestPeer{*pane}.SourceMappingMissing();
                 if (shown_advice) ++advice_shown;
                 if (shown_advice != expected_advice) ++advice_mismatched;
             }
 
-            if (data.source_line_states != PcSamplingSourceLineStates::kLoaded ||
-                data.source_line_sample_states.empty())
+            // Opening another file of the workload must not break the ISA link: a
+            // click on an ISA row brings its own file back and selects its line.
+            const auto other_file =
+                std::find_if(data.source_files.begin(), data.source_files.end(),
+                             [](const SourceFile& file) { return !file.in_kernel; });
+            const IsaDataBuilder::HighestSourceFrames frames =
+                IsaDataBuilder::BuildHighestSourceFrames(data);
+            const auto frame_it =
+                std::find_if(frames.begin(), frames.end(), [](const auto& entry) {
+                    return entry.second.source_line_uuid != 0 &&
+                           entry.second.source_file_uuid != 0;
+                });
+            if (other_file != data.source_files.end() && frame_it != frames.end())
+            {
+                const uint64_t other_uuid = other_file->source_file_uuid;
+                auto settle = [&]() {
+                    bool done = false;
+                    for (int i = 0; i < ISA_SETTLE_FRAME_CAP && !done; ++i)
+                    {
+                        ctx->Yield();
+                        done = ComputeIsaViewTestPeer{*isa}.LayersSettled();
+                    }
+                    ctx->Yield(2);
+                };
+                ComputeIsaViewTestPeer{*isa}.PickSourceFile(other_uuid);
+                settle();
+                const SourceCodeWidget* pane = ComputeIsaViewTestPeer{*isa}.SourceWidgetPtr();
+                ++links_checked;
+                if (pane == nullptr ||
+                    SourceCodeWidgetTestPeer{*pane}.SourceFileUuid() != other_uuid ||
+                    SourceCodeWidgetTestPeer{*pane}.Rows().empty())
+                {
+                    ++other_files_not_opened;
+                }
+                ImGuiWindow* isa_table = nullptr;
+                for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+                {
+                    if (w->WasActive && strstr(w->Name, "IsaCodeSamplingColumns"))
+                        isa_table = w;
+                }
+                InstructionSourceLine frame{};
+                if (isa_table != nullptr)
+                {
+                    // Sweep real clicks down the pane until one lands on a mapped row.
+                    const ImRect area = isa_table->InnerRect;
+                    for (float y = area.Min.y + 40.0f; y < area.Max.y - 8.0f; y += 9.0f)
+                    {
+                        ctx->MouseMoveToPos(ImVec2(area.Min.x + area.GetWidth() * 0.75f, y));
+                        ctx->MouseClick(0);
+                        ctx->Yield(2);
+                        const uint64_t line = ComputeIsaViewTestPeer{*isa}.SelectedLine();
+                        if (line != LineSelection::UNSELECTED)
+                        {
+                            for (const auto& entry : frames)
+                                if (entry.second.source_line_uuid == line) frame = entry.second;
+                            break;
+                        }
+                    }
+                }
+                settle();
+                bool linked = pane != nullptr && frame.source_line_uuid != 0 &&
+                              ComputeIsaViewTestPeer{*isa}.SelectedSourceFileUuid() ==
+                                  frame.source_file_uuid &&
+                              SourceCodeWidgetTestPeer{*pane}.SourceFileUuid() ==
+                                  frame.source_file_uuid &&
+                              ComputeIsaViewTestPeer{*isa}.SelectedLine() ==
+                                  frame.source_line_uuid;
+                if (linked)
+                {
+                    const auto& rows = SourceCodeWidgetTestPeer{*pane}.Rows();
+                    linked = std::any_of(rows.begin(), rows.end(),
+                                         [&frame](const IsaDataBuilder::SourceRow& row) {
+                                             return row.id == frame.source_line_uuid;
+                                         });
+                }
+                if (!linked) ++links_broken;
+                // The other way: a real click on a source row selects that line,
+                // which is what highlights the ISA rows mapped to it.
+                ImGuiWindow* source_table = nullptr;
+                for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+                {
+                    if (w->WasActive && strstr(w->Name, "SourceCodeSamplingColumns"))
+                        source_table = w;
+                }
+                if (linked && source_table != nullptr)
+                {
+                    const uint64_t before = ComputeIsaViewTestPeer{*isa}.SelectedLine();
+                    uint64_t       after  = before;
+                    const ImRect   area   = source_table->InnerRect;
+                    for (float y = area.Min.y + 40.0f; y < area.Max.y - 8.0f && after == before;
+                         y += 9.0f)
+                    {
+                        ctx->MouseMoveToPos(ImVec2(area.Min.x + area.GetWidth() * 0.75f, y));
+                        ctx->MouseClick(0);
+                        ctx->Yield(2);
+                        after = ComputeIsaViewTestPeer{*isa}.SelectedLine();
+                    }
+                    const auto& rows = SourceCodeWidgetTestPeer{*pane}.Rows();
+                    const bool  row_selected =
+                        after != before &&
+                        std::any_of(rows.begin(), rows.end(),
+                                    [after](const IsaDataBuilder::SourceRow& row) {
+                                        return row.id == after;
+                                    });
+                    if (!row_selected) ++links_broken;
+                }
+            }
+
+            if (data.source_line_states != PcSamplingSourceLineStates::kLoaded)
             {
                 continue;
             }
@@ -1721,6 +1834,9 @@ void RegisterAppTests(ImGuiTestEngine* e)
                      static_cast<int>(kernels_read), static_cast<int>(rows_checked),
                      static_cast<int>(rows_sampled), static_cast<int>(warnings_shown),
                      static_cast<int>(advice_shown));
+        ctx->LogInfo("ISA source link: %d kernels checked, %d broken, %d other files not opened",
+                     static_cast<int>(links_checked), static_cast<int>(links_broken),
+                     static_cast<int>(other_files_not_opened));
         IM_CHECK(source_was_tested);
         IM_CHECK(kernels_read > 0);
         IM_CHECK(kernels_unsettled == 0);
@@ -1728,6 +1844,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(rows_mismatched == 0);
         IM_CHECK(warnings_mismatched == 0);
         IM_CHECK(advice_mismatched == 0);
+        IM_CHECK(links_broken == 0);
+        IM_CHECK(other_files_not_opened == 0);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_event_search_finds_results");

@@ -332,7 +332,8 @@ void
 SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
-    m_sampling_renderer.SetWorkloadWide(!sampling.source_lines.counts.empty());
+    m_sampling_renderer.SetDerivedFromInstructions(
+        sampling.source_line_states == PcSamplingSourceLineStates::kNotSupported);
     m_hottest_samples =
         IsaDataBuilder::UpdateSourceSampling(m_lines, data, m_source_file_uuid, sampling);
 }

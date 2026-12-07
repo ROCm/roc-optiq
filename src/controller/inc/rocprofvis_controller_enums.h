@@ -1000,6 +1000,8 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
     kRPVControllerPCSamplingSourceFileWorkloadId,
     kRPVControllerPCSamplingSourceFilePath,
     kRPVControllerPCSamplingSourceFileMd5Checksum,
+    // 1 when an instruction of the kernel reaches the file, 0 for the workload's others.
+    kRPVControllerPCSamplingSourceFileInKernel,
     kRPVControllerPCSamplingNumSourceLines,
     kRPVControllerPCSamplingSourceLineUuid,
     kRPVControllerPCSamplingSourceLineSourceFileUuid,

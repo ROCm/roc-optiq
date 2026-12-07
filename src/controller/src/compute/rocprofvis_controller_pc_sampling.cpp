@@ -121,6 +121,15 @@ rocprofvis_result_t PcSampling::GetUInt64(rocprofvis_property_t property, uint64
                 }
                 break;
             }
+            case kRPVControllerPCSamplingSourceFileInKernel:
+            {
+                if(index < m_source_files.size())
+                {
+                    *value = m_source_files[index].in_kernel ? 1 : 0;
+                    result = kRocProfVisResultSuccess;
+                }
+                break;
+            }
             case kRPVControllerPCSamplingNumCodeObjects:
             {
                 (void)index;
@@ -708,6 +717,15 @@ rocprofvis_result_t PcSampling::SetUInt64(rocprofvis_property_t property, uint64
             if(index < m_source_files.size())
             {
                 m_source_files[index].workload_id = value;
+                result = kRocProfVisResultSuccess;
+            }
+            break;
+        }
+        case kRPVControllerPCSamplingSourceFileInKernel:
+        {
+            if(index < m_source_files.size())
+            {
+                m_source_files[index].in_kernel = value != 0;
                 result = kRocProfVisResultSuccess;
             }
             break;
@@ -1528,6 +1546,12 @@ bool PcSampling::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, roc
         case kRPVComputeColumnPcSamplingSourceFileWorkloadId:
         {
             property = kRPVControllerPCSamplingSourceFileWorkloadId;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSamplingSourceFileInKernel:
+        {
+            property = kRPVControllerPCSamplingSourceFileInKernel;
             type = kRPVControllerPrimitiveTypeUInt64;
             break;
         }

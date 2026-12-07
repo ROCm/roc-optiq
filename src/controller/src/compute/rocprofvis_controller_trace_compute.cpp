@@ -513,8 +513,10 @@ ComputeTrace::FetchPcSamplingSourceData(rocprofvis_dm_database_t db, Future* fut
     }
     if(future && future->IsCancelled()) return kRocProfVisDmResultDbAbort;
 
+    // The kernel's own files come first. A kernel without any gets no default file.
     uint64_t selected_source_file_uuid = source_file_uuid;
-    if(selected_source_file_uuid == 0 && !output.m_source_files.empty())
+    if(selected_source_file_uuid == 0 && !output.m_source_files.empty() &&
+       output.m_source_files.front().in_kernel)
     {
         selected_source_file_uuid = output.m_source_files.front().source_file_uuid;
     }
@@ -944,6 +946,7 @@ ComputeTrace::FetchSourceFiles(rocprofvis_dm_database_t db, Future* future,
             { kRPVComputeColumnPcSamplingSourceFileWorkloadId, std::nullopt },
             { kRPVComputeColumnPcSamplingSourceFilePath, std::nullopt },
             { kRPVComputeColumnPcSamplingSourceFileMd5Checksum, std::nullopt },
+            { kRPVComputeColumnPcSamplingSourceFileInKernel, std::nullopt },
         },
         {}
     };

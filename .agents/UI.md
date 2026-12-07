@@ -1774,6 +1774,13 @@ Source selection is shared through `LineSelection`, with no unused forwarding ge
 Source-file dropdown items use the complete source UUID in their ImGui ID scope,
 so equal basenames remain independently selectable without truncating 64-bit IDs.
 Hovering an entry or the closed selector shows the full source path.
+The dropdown lists every source file of the workload, because source-line samples
+are workload-wide. The kernel's own files (`SourceFile::in_kernel`, kept in
+`SourcePane::kernel_file_uuids`) come first; the rest follow an
+`Other workload files` separator (`RenderSourceFileItems`). A kernel without own
+files gets only that second group and opens no file by default. ISA correlation
+(highlight, scroll, automatic file switch) only ever targets the kernel's own
+files; lines of the other files have no ISA counterpart for the selected kernel.
 
 Correlates source code and ISA through `SourceCodeWidget` and
 `IsaCodeWidget`, which both derive from `BaseCodeWidget` and share a
@@ -1797,19 +1804,20 @@ that the count is workload-wide. It is shown only when the dropdown is shown and
 every frame through `UpdateUnattributedSampleCount()`: zero unless the sampling
 layer is loaded, otherwise `IsaDataBuilder::UnattributedSampleCount` for the
 selected file. So the warning is absent while sampling loads or after it fails,
-for databases without per-line states, and for a kernel that has no instruction
-in the file without a line number. `IsaDataBuilder::FormatUnattributedSamples`
+for databases without per-line states, and for a file where the workload has no
+samples without a line number. `IsaDataBuilder::FormatUnattributedSamples`
 owns the label text.
 
-When a kernel has ISA but no source file, the source pane shows a warning in
-place of its `No file loaded` empty state: `Source file mapping is not available
+When a kernel has ISA but no source file of its own, the source pane shows a
+warning in place of its `No file loaded` empty state, until the user opens one
+of the workload's other files from the dropdown: `Source file mapping is not available
 for this kernel.` in `Colors::kTextWarning` with the `ICON_INFORMATION` glyph,
 followed by the advice to compile the kernel with debug symbols (`-g`) and
 profile again. `SourceCodeWidget::RenderSourceMappingMissing()` owns the text.
 `ComputeIsaView::UpdateSourceMappingNotice()` sets the flag every frame through
 `SourceCodeWidget::SetSourceMappingMissing`: true only when both the ISA and
 source fetches are loaded and `IsaDataBuilder::SourceMappingMissing` holds
-(both layers read, at least one instruction, no source file). While a layer is
+(both layers read, at least one instruction, no file with `in_kernel`). While a layer is
 loading or failed the pane keeps its loading and retry states.
 `RenderDevelopmentNotice(button_width)` owns the notice text, icon, tooltip,
 and layout. It groups the `ICON_INFORMATION` glyph (`PanelIcon`, dim text
@@ -1834,7 +1842,7 @@ independent layers:
 - `kSource` runs when the source pane is shown or a different source file is
   selected. It loads source-file metadata, ISA/source correlations, and the
   selected file's source lines. Source-file ID 0 asks the controller to choose
-  the first available file.
+  the kernel's first own file.
 - `kStalls` runs automatically whenever the view selects a kernel, independently
   of column visibility. The View asks the controller for PC sample states plus stall-reason
   rows and lookups, explicitly excluding instruction-sample metadata that this
@@ -2037,27 +2045,29 @@ context menu. Source text remains selectable and copyable with any visible metri
 numbers). `UpdateSourceSampling` fills them from one of two sources, chosen by
 `PreparedSamplingData::source_line_states`:
 
-- `kLoaded` with rows - the per-line states the database stores
-  (`PreparedSamplingData::source_lines`, keyed by source-line UUID). They are shown
-  as stored, so the source pane agrees with ROCm Compute Profiler's own report. A
+- `kLoaded` - the per-line states the database stores
+  (`PreparedSamplingData::source_lines`, keyed by source-line UUID). They are the
+  only source for such a database, even when it stores no rows, and are shown as
+  stored, so the source pane agrees with ROCm Compute Profiler's own report. A
   stored state counts every instruction in the workload whose inline chain touches
   the line, at any frame and in any kernel. The values are therefore workload-wide:
-  they can exceed the kernel's own samples and do not add up to the ISA pane's
-  totals. A line without a stored state shows no samples, even when its
-  instructions were sampled. The profiler's per-source-line CSV
-  (`<file>_pc_sampling.csv`) reads the same rows, so known lines match it. Its
-  `?` row for the selected file is reported by the control-panel warning.
-  The Source pane marks the Sampling State, Wave occupancy %, and Active threads %
-  headers with the yellow information icon when they use stored per-line states.
-  Their tooltips identify the samples as workload-wide, including when the selected
-  kernel shares a line and has no ISA samples of its own.
-- `kNotSupported` or `kLoaded` with no rows - `GroupSamplingByHighestFrame` sums all
-  sampled instructions with the same primary source line in the selected file,
-  using the highest `frame_index` mapping per instruction, consistently with ISA
-  correlation.
-- `kNotLoaded` - the states were not read, or failed to load. Lines get no values.
-  The view does not fall back to grouping instructions, which would show numbers
-  that differ from the stored ones.
+  a line shows the same values whichever kernel is selected, they can exceed the
+  kernel's own samples and do not add up to the ISA pane's totals. A line without
+  a stored state shows no samples, even when its instructions were sampled. The
+  profiler's per-source-line CSV (`<file>_pc_sampling.csv`) reads the same rows,
+  so known lines match it. Its `?` row for the selected file is reported by the
+  control-panel warning.
+- `kNotSupported` - the database predates per-line states.
+  `GroupSamplingByHighestFrame` sums all sampled instructions of the selected
+  kernel with the same primary source line in the selected file, using the highest
+  `frame_index` mapping per instruction, consistently with ISA correlation. Only
+  in this state the Source pane marks the Sampling State, Wave occupancy %, and
+  Active threads % headers with the yellow information icon
+  (`SamplingStateRenderer::SetDerivedFromInstructions`); their tooltips say the
+  values are estimated from the kernel's instruction samples.
+- `kNotLoaded` or `kFailed` - the states were not read, or failed to load. Lines
+  get no values. The view does not fall back to grouping instructions, which
+  would show numbers that differ from the stored ones.
 
 `PrepareSampling` builds the instruction values and the stored per-line values
 with the same code: `AggregateSampleCounts` and `BuildStallReasonCounts` take a
@@ -2076,7 +2086,7 @@ them. It also fails if a completed sampling read leaves `source_line_states` at
 `kNotLoaded`, or if the count in the warning for samples without a line number
 differs from the stored count of the selected file (zero, so no warning, when the
 database stores none), or if the missing-source-mapping warning is shown for a
-kernel that has source files or hidden for one that has none. It skips when no
+kernel that has source files of its own or hidden for one that has none. It skips when no
 kernel has ISA lines.
 
 `BuildSourceLocations` groups all
@@ -2208,9 +2218,9 @@ instruction and source-line lists share one loader.
 samples the database stores for that file without a line number (the `?` row of
 the profiler's per-source-line CSV). It is filled and cleared together with the
 source-line states, so it is meaningful only when `source_line_states` is
-`kLoaded`. The count is workload-wide. A file is listed only when the selected
-kernel has an instruction in it without a line number, so a file missing from
-the map has nothing to warn about for this kernel.
+`kLoaded`. The count is workload-wide and the map is the same for every kernel
+of the workload. A file is listed only when the workload has samples in it
+without a line number, so a file missing from the map has nothing to warn about.
 
 If sample counts loaded but stall details failed, Sampling State displays neutral
 total-sample bars with formatted sample counts and the existing hottest-row

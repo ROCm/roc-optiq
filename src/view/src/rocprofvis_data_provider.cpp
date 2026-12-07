@@ -5884,6 +5884,10 @@ DataProvider::LoadPcSamplingSourceFiles(KernelInfo&          kernel,
             &source_file.source_file_uuid);
         source_file.file_path =
             GetString(pc_handle, kRPVControllerPCSamplingSourceFilePath, i);
+        uint64_t in_kernel = 0;
+        rocprofvis_controller_get_uint64(
+            pc_handle, kRPVControllerPCSamplingSourceFileInKernel, i, &in_kernel);
+        source_file.in_kernel = in_kernel != 0;
         const auto cache_it = cached_source_lines.find(source_file.source_file_uuid);
         if(cache_it != cached_source_lines.end())
         {
@@ -6421,8 +6425,10 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     LoadPcSamplingSourceFiles(*kernel, pc_handle,
                                               params->m_source_file_uuid);
                     LoadPcSamplingInstructionSourceLines(*kernel, pc_handle);
+                    // Mirrors the controller: its default is the kernel's first file.
                     if(completed_source_file_uuid == 0 &&
-                       !kernel->pc_sampling_data.source_files.empty())
+                       !kernel->pc_sampling_data.source_files.empty() &&
+                       kernel->pc_sampling_data.source_files.front().in_kernel)
                     {
                         completed_source_file_uuid =
                             kernel->pc_sampling_data.source_files.front()

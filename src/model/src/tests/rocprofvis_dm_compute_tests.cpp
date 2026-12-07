@@ -330,7 +330,8 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
     // schema-2.5 capture: kernel 42 owns instructions 10 and 11, kernel 43 owns 20.
     // Line 101 is reached by both kernels, line 102 only by kernel 43. Lines 103 and
     // 104 have no line number: 103 is in file 1 and reached by kernel 42, 104 is in
-    // file 2 and reached by kernel 43.
+    // file 2 and reached by kernel 43. Kernels 42, 43 and 99 share workload 1; kernel
+    // 50 and line 105 of file 3 belong to workload 2.
     SECTION("PC sampling source-line states stay apart from instruction states")
     {
         const char* fixture = R"sql(
@@ -344,14 +345,19 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                 (5, NULL, 101, 107, NULL, NULL, 99.5, NULL, NULL),
                 (6, NULL, 102, 7, 7, 0, 100, 100, NULL),
                 (7, NULL, 103, 20, 5, 15, 100, 25, NULL),
-                (8, NULL, 104, 3, NULL, NULL, 100, NULL, NULL)),
+                (8, NULL, 104, 3, NULL, NULL, 100, NULL, NULL),
+                (9, NULL, 105, 11, 11, 0, 100, 100, NULL)),
             compute_instruction_line(instruction_uuid, kernel_symbol_uuid)
                 AS (VALUES (10, 1), (11, 1), (20, 2)),
             compute_kernel_symbol(kernel_symbol_uuid, kernel_uuid)
                 AS (VALUES (1, 42), (2, 43)),
+            compute_kernel(kernel_uuid, workload_id)
+                AS (VALUES (42, 1), (43, 1), (99, 1), (50, 2)),
+            compute_source_file(source_file_uuid, workload_id, file_path, md5_checksum)
+                AS (VALUES (1, 1, 'a.cpp', ''), (2, 1, 'b.h', ''), (3, 2, 'c.cpp', '')),
             compute_source_line(source_line_uuid, source_file_uuid, line_number)
                 AS (VALUES (100, 1, 7), (101, 1, 9), (102, 1, 12), (103, 1, NULL),
-                (104, 2, NULL)),
+                (104, 2, NULL), (105, 3, 4)),
             compute_instruction_source_line(instruction_uuid, source_line_uuid,
                 frame_index) AS (VALUES (10, 100, 0), (10, 101, 1), (11, 100, 0),
                 (11, 103, 1), (20, 101, 0), (20, 102, 1), (20, 104, 2)),
@@ -396,35 +402,46 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         rocprofvis_db_compute_param_t other_kernel = { kRPVComputeParamKernelId, "43" };
         std::string                   query;
 
-        // Line 102 belongs to the other kernel only and line 103 has no number.
+        // Line 102 is reached by the other kernel only and is still returned. Line 103
+        // has no number and line 105 belongs to another workload.
         REQUIRE(factory.GetComputeKernelSourceLinePcSampleStates(1, &kernel, query) ==
                 kRocProfVisDmResultSuccess);
         const ComputeQueryResult states =
             run_query(kRPVComputeFetchKernelSourceLinePcSampleStates, query);
-        CHECK(column(states, kRPVComputeColumnPcSampleStateUuid) == Values{ "4", "5" });
+        CHECK(column(states, kRPVComputeColumnPcSampleStateUuid) ==
+              Values{ "4", "5", "6" });
         CHECK(column(states, kRPVComputeColumnPcSampleStateSourceLineUuid) ==
-              Values{ "100", "101" });
+              Values{ "100", "101", "102" });
         CHECK(column(states, kRPVComputeColumnPcSampleStateTotalCount) ==
-              Values{ "120", "107" });
+              Values{ "120", "107", "7" });
         // NULL progress counts and percentages stay empty, as for instruction states.
         CHECK(column(states, kRPVComputeColumnPcSampleStateIssueCount) ==
-              Values{ "45", "" });
+              Values{ "45", "", "7" });
         CHECK(column(states, kRPVComputeColumnPcSampleStateStallCount) ==
-              Values{ "75", "" });
+              Values{ "75", "", "0" });
         CHECK(column(states, kRPVComputeColumnPcSampleStateWaveOccupancyPercent) ==
-              Values{ "45.8", "" });
+              Values{ "45.8", "", "100" });
         CHECK(column(states, kRPVComputeColumnPcSampleStateActiveThreadPercent) ==
-              Values{ "100", "99.5" });
+              Values{ "100", "99.5", "100" });
         CHECK(states.columns.count(kRPVComputeColumnPcSampleStateInstructionUuid) == 0);
 
-        // The shared line 101 is served to both kernels with the same workload-wide row.
-        REQUIRE(factory.GetComputeKernelSourceLinePcSampleStates(1, &other_kernel,
+        // Every kernel of the workload gets the same rows, including one that
+        // reaches none of the lines.
+        rocprofvis_db_compute_param_t idle_kernel = { kRPVComputeParamKernelId, "99" };
+        for(rocprofvis_db_compute_param_t* same_workload : { &other_kernel, &idle_kernel })
+        {
+            REQUIRE(factory.GetComputeKernelSourceLinePcSampleStates(
+                        1, same_workload, query) == kRocProfVisDmResultSuccess);
+            CHECK(column(run_query(kRPVComputeFetchKernelSourceLinePcSampleStates, query),
+                         kRPVComputeColumnPcSampleStateUuid) == Values{ "4", "5", "6" });
+        }
+        // A kernel of another workload gets that workload's rows only.
+        rocprofvis_db_compute_param_t foreign_kernel = { kRPVComputeParamKernelId, "50" };
+        REQUIRE(factory.GetComputeKernelSourceLinePcSampleStates(1, &foreign_kernel,
                                                                  query) ==
                 kRocProfVisDmResultSuccess);
-        const ComputeQueryResult other_states =
-            run_query(kRPVComputeFetchKernelSourceLinePcSampleStates, query);
-        CHECK(column(other_states, kRPVComputeColumnPcSampleStateUuid) ==
-              Values{ "5", "6" });
+        CHECK(column(run_query(kRPVComputeFetchKernelSourceLinePcSampleStates, query),
+                     kRPVComputeColumnPcSampleStateUuid) == Values{ "9" });
 
         REQUIRE(factory.GetComputeKernelSourceLinePcSampleStallReasons(1, &kernel,
                                                                        query) ==
@@ -432,23 +449,23 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         const ComputeQueryResult reasons =
             run_query(kRPVComputeFetchKernelSourceLinePcSampleStallReasons, query);
         CHECK(column(reasons, kRPVComputeColumnPcSampleStallReasonUuid) ==
-              Values{ "3", "4" });
+              Values{ "3", "4", "5" });
         CHECK(column(reasons, kRPVComputeColumnPcSampleStallReasonStateUuid) ==
-              Values{ "4", "5" });
+              Values{ "4", "5", "6" });
         CHECK(column(reasons, kRPVComputeColumnPcSampleStallReasonLookupUuid) ==
-              Values{ "1", "2" });
+              Values{ "1", "2", "3" });
         CHECK(column(reasons, kRPVComputeColumnPcSampleStallReasonCount) ==
-              Values{ "75", "9" });
+              Values{ "75", "9", "1" });
 
-        // Reason 2 reaches kernel 42 only through the line it shares with kernel 43.
+        // Reasons 2 and 3 reach kernel 42 only through the workload's line states.
         REQUIRE(factory.GetComputeKernelPcSampleStallReasonLookups(1, &kernel, query) ==
                 kRocProfVisDmResultSuccess);
         const ComputeQueryResult lookups =
             run_query(kRPVComputeFetchKernelPcSampleStallReasonLookups, query);
         CHECK(column(lookups, kRPVComputeColumnPcSampleStallReasonLookupRecordUuid) ==
-              Values{ "1", "2" });
+              Values{ "1", "2", "3" });
         CHECK(column(lookups, kRPVComputeColumnPcSampleStallReasonLookupText) ==
-              Values{ "WAITCNT", "ALU_DEPENDENCY" });
+              Values{ "WAITCNT", "ALU_DEPENDENCY", "BARRIER_WAIT" });
 
         // The instruction use cases never see the source-line rows.
         REQUIRE(factory.GetComputeKernelPcSampleStates(1, &kernel, query) ==
@@ -466,33 +483,46 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         CHECK(column(instruction_reasons, kRPVComputeColumnPcSampleStallReasonUuid) ==
               Values{ "1", "2" });
 
-        // The samples on a line without a number are reported per source file, to
-        // the kernel whose instructions reach that line.
-        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &kernel, query) ==
-                kRocProfVisDmResultSuccess);
-        const ComputeQueryResult unattributed =
-            run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query);
-        CHECK(column(unattributed,
-                     kRPVComputeColumnPcSamplingUnattributedSourceFileUuid) ==
-              Values{ "1" });
-        CHECK(column(unattributed, kRPVComputeColumnPcSamplingUnattributedSampleCount) ==
-              Values{ "20" });
-        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &other_kernel,
+        // The samples on a line without a number are reported per source file, the
+        // same for every kernel of the workload.
+        for(rocprofvis_db_compute_param_t* same_workload :
+            { &kernel, &other_kernel, &idle_kernel })
+        {
+            REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(
+                        1, same_workload, query) == kRocProfVisDmResultSuccess);
+            const ComputeQueryResult unattributed =
+                run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query);
+            CHECK(column(unattributed,
+                         kRPVComputeColumnPcSamplingUnattributedSourceFileUuid) ==
+                  Values{ "1", "2" });
+            CHECK(column(unattributed,
+                         kRPVComputeColumnPcSamplingUnattributedSampleCount) ==
+                  Values{ "20", "3" });
+        }
+        // A workload without such a line gets an empty result, not an error.
+        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &foreign_kernel,
                                                                   query) ==
-                kRocProfVisDmResultSuccess);
-        const ComputeQueryResult other_unattributed =
-            run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query);
-        CHECK(column(other_unattributed,
-                     kRPVComputeColumnPcSamplingUnattributedSourceFileUuid) ==
-              Values{ "2" });
-        CHECK(column(other_unattributed,
-                     kRPVComputeColumnPcSamplingUnattributedSampleCount) == Values{ "3" });
-        // A kernel that reaches no such line gets an empty result, not an error.
-        rocprofvis_db_compute_param_t idle_kernel = { kRPVComputeParamKernelId, "99" };
-        REQUIRE(factory.GetComputeKernelUnattributedSourceSamples(1, &idle_kernel, query) ==
                 kRocProfVisDmResultSuccess);
         CHECK(run_query(kRPVComputeFetchKernelUnattributedSourceSamples, query)
                   .rows.empty());
+
+        // The source-file list holds every file of the workload, the kernel's own
+        // first: kernel 42 reaches file 1 only, kernel 43 both, kernel 99 neither.
+        const auto source_files = [&](rocprofvis_db_compute_param_t* for_kernel) {
+            REQUIRE(factory.GetComputeKernelSourceFiles(1, for_kernel, query) ==
+                    kRocProfVisDmResultSuccess);
+            const ComputeQueryResult files =
+                run_query(kRPVComputeFetchKernelSourceFiles, query);
+            return std::make_pair(
+                column(files, kRPVComputeColumnPcSamplingSourceFileUuid),
+                column(files, kRPVComputeColumnPcSamplingSourceFileInKernel));
+        };
+        CHECK(source_files(&kernel) == std::make_pair(Values{ "1", "2" }, Values{ "1", "0" }));
+        CHECK(source_files(&other_kernel) ==
+              std::make_pair(Values{ "1", "2" }, Values{ "1", "1" }));
+        CHECK(source_files(&idle_kernel) ==
+              std::make_pair(Values{ "1", "2" }, Values{ "0", "0" }));
+        CHECK(source_files(&foreign_kernel) == std::make_pair(Values{ "3" }, Values{ "0" }));
 
         CHECK(factory.GetComputeKernelUnattributedSourceSamples(0, nullptr, query) ==
               kRocProfVisDmResultInvalidParameter);

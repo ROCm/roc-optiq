@@ -200,7 +200,8 @@ constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
     "With compute_pc_sample_state.source_line_uuid: show the stored per-line states,\n"
     "summed per source_line_uuid. They count every instruction in the workload whose\n"
     "inline chain touches the line (any frame, any kernel); no instruction mapping.\n"
-    "Without that column, or when the stored query returns no per-line rows: "
+    "The selected kernel does not change them; a line without a stored state has none.\n"
+    "Without that column: "
     "map instruction_uuid through compute_instruction_source_line (highest "
     "frame_index).\n"
     "Equal indices keep the first mapping; include only the selected file's lines.\n"
@@ -392,7 +393,7 @@ SamplingStateRenderer::RenderHeaderWithTooltip(int column, const char* label,
 void
 SamplingStateRenderer::RenderHeaderTooltip(const HeaderTooltipText& tooltip,
                                            void (*render_user_content)(),
-                                           bool workload_wide)
+                                           bool derived_from_instructions)
 {
     if(!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
@@ -400,12 +401,13 @@ SamplingStateRenderer::RenderHeaderTooltip(const HeaderTooltipText& tooltip,
     }
 
     BeginTooltipStyled();
-    if(workload_wide)
+    if(derived_from_instructions)
     {
         const ImU32 warning_color =
             SettingsManager::GetInstance().GetColor(Colors::kTextWarning);
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warning_color),
-                           "Source-line samples for the whole workload");
+                           "Estimated from this kernel's instruction samples.\n"
+                           "This database has no per-source-line sampling data.");
     }
     if(tooltip.user_description)
     {
@@ -952,7 +954,7 @@ SamplingStateRenderer::RenderTooltipTable(const TooltipRows&        rows,
 }
 
 float
-SamplingStateRenderer::WorkloadIconOffset() const
+SamplingStateRenderer::WarningIconOffset() const
 {
     ImFont* icon_font = m_settings.GetFontManager().GetFont(FontType::kIcon);
     const float icon_width =
@@ -966,7 +968,7 @@ SamplingStateRenderer::SetupColumns(CodePane pane)
     // Reuse ImGui's column menu and append the layer retry action after the headers.
     ImGui::GetCurrentTable()->DisableDefaultContextMenu = true;
     // Source columns can receive the icon after their table is first laid out.
-    const float icon_offset = pane == CodePane::kSource ? WorkloadIconOffset() : 0.0f;
+    const float icon_offset = pane == CodePane::kSource ? WarningIconOffset() : 0.0f;
     for(const Metric metric : SAMPLING_COLUMN_METRICS)
     {
         const char* label = get_sampling_column_label(metric);
@@ -1036,13 +1038,13 @@ SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
         ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextDim));
     }
     const ImVec2 icon_pos = ImGui::GetCursorScreenPos();
-    if(m_workload_wide)
+    if(m_derived_from_instructions)
     {
         // Offset only the label. The native header still owns the whole cell.
-        ImGui::SetCursorScreenPos(ImVec2(icon_pos.x + WorkloadIconOffset(), icon_pos.y));
+        ImGui::SetCursorScreenPos(ImVec2(icon_pos.x + WarningIconOffset(), icon_pos.y));
     }
     ImGui::TableHeader(get_sampling_column_label(metric));
-    if(m_workload_wide)
+    if(m_derived_from_instructions)
     {
         ImFont* icon_font = m_settings.GetFontManager().GetFont(FontType::kIcon);
         ImGui::GetWindowDrawList()->AddText(
@@ -1053,7 +1055,7 @@ SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
                         metric == Metric::kSamplingState && !IsDisabled()
                             ? render_sampling_state_color_legend
                             : nullptr,
-                        m_workload_wide);
+                        m_derived_from_instructions);
     if(IsDisabled())
     {
         ImGui::PopStyleColor();

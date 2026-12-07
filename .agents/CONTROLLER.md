@@ -1021,8 +1021,12 @@ Each kernel also owns a `PcSampling` handle. The
 symbols, and ISA lines needed for the initial ISA View. The source fetch loads
 source-file metadata, instruction/source mappings, and the requested source
 file's lines. Each instruction/source mapping includes the owning source-file
-UUID so ISA View can switch files for cross-pane navigation. Source file ID 0
-selects the first available source file. The stall fetch independently loads
+UUID so ISA View can switch files for cross-pane navigation. The file list holds
+every source file of the kernel's workload, the kernel's own first;
+`kRPVControllerPCSamplingSourceFileInKernel` is 1 for a file one of the kernel's
+instructions reaches and 0 for the others. Source file ID 0 selects the kernel's
+first own file, and no file for a kernel that has none. Any listed file can be
+requested by UUID. The stall fetch independently loads
 PC sample states and stall-reason counts. It also loads instruction-sample
 metadata by default for compatibility, unless the caller sets
 `kRPVControllerPcSamplingArgsIncludeInstructionSamples` to zero. ISA View uses
@@ -1040,12 +1044,15 @@ instruction states, which callers add up into kernel totals. The read-only
 `kRPVControllerPCSamplingSourceLineStatesStatus` reports one of
 `rocprofvis_controller_pc_sampling_source_line_status_t`:
 
-- `Loaded` - use the rows. The list can be empty.
+- `Loaded` - use the rows and nothing else. The list can be empty. The rows
+  are the same for every kernel of the workload.
 - `NotSupported` - the model answered `kRocProfVisDmResultNotSupported`
   because the database stores no such states. The fetch still succeeds; the
   caller derives per-line values from the instruction states.
-- `NotLoaded` - not fetched yet, or a source-line query failed. Both source-line
-  state and unattributed-sample rows are empty in this state.
+- `NotLoaded` - not fetched yet.
+- `Failed` - a source-line query failed; the next stall fetch retries it. Both
+  source-line state and unattributed-sample rows are empty in the last two
+  states.
 
 `kRPVControllerPCSamplingStallDetailsLoaded` tracks instruction reasons and
 lookups. Source-line reasons have a separate completion flag, and their lookup
@@ -1060,9 +1067,9 @@ source-line states, and the status becomes `Loaded` only when both queries
 succeeded. `Loaded` therefore promises that
 `kRPVControllerPCSamplingNumUnattributedSourceSamples` and its
 `UnattributedSourceFileUuid` / `UnattributedSampleCount` entries are readable.
-There is one entry per source file, only for files where the kernel has an
-instruction without a line number; a kernel with none has zero entries. The
-counts are workload-wide, like the source-line states.
+There is one entry per source file of the workload that has samples without a
+line number; a workload with none has zero entries. The counts are
+workload-wide and the same for every kernel, like the source-line states.
 
 Sample states retain issued/stalled counts and wave-occupancy / active-thread
 percentages as optional values. The existing percentage `GetDouble` properties
@@ -1076,8 +1083,8 @@ Only `kRPVControllerPcSamplingArgsKernelId` is required by the ISA and stall
 entry points. The stall entry point also accepts the optional
 `kRPVControllerPcSamplingArgsIncludeInstructionSamples` flag, which defaults to
 enabled when omitted. The source entry point additionally requires
-`kRPVControllerPcSamplingArgsSourceFileUuid`; zero selects the first source
-file. `kRPVControllerPcSamplingArgsWorkloadId` remains in the public enum but
+`kRPVControllerPcSamplingArgsSourceFileUuid`; zero selects the kernel's first
+own source file. `kRPVControllerPcSamplingArgsWorkloadId` remains in the public enum but
 is not read by these controller methods. The View uses its workload ID before
 the call to resolve the workload, kernel, and kernel-owned `PcSampling` handles.
 
@@ -1591,7 +1598,7 @@ Source-line scenarios add the `source_line_uuid` owner column and the source
 tables (`SOURCE_LINE_STATE_SCHEMA`). They check that source-line states and
 reasons load apart from unchanged instruction rows, that an unknown-line state
 is left out, NULL measurements, the `NotSupported` status of the older fixture,
-a failed source-line query that leaves the status `NotLoaded` and recovers on
+a failed source-line query that leaves the status `Failed` and recovers on
 retry, cache reuse afterwards, and row replacement through the setters. The
 same scenarios check the per-file unattributed sample count.
 

@@ -42,6 +42,10 @@ struct PcSamplingFailureFixture
     // the ones file 1 cannot attribute to a line.
     inline static const char* const SOURCE_LINE_STATE_SCHEMA = R"sql(
         ALTER TABLE compute_pc_sample_state ADD COLUMN source_line_uuid INTEGER;
+        CREATE TABLE compute_source_file(source_file_uuid INTEGER,
+            workload_id INTEGER, file_path TEXT, md5_checksum TEXT);
+        INSERT INTO compute_source_file
+            SELECT 1, workload_id, 'a.cpp', '' FROM compute_workload;
         CREATE TABLE compute_source_line(source_line_uuid INTEGER,
             source_file_uuid INTEGER, line_number INTEGER, content TEXT);
         CREATE TABLE compute_instruction_source_line(
@@ -509,8 +513,10 @@ TEST_CASE_METHOD(
             source_file_uuid INTEGER, line_number INTEGER, content TEXT);
         CREATE TABLE compute_instruction_source_line(instruction_source_line_uuid INTEGER,
             instruction_uuid INTEGER, source_line_uuid INTEGER, frame_index INTEGER);
-        INSERT INTO compute_source_file VALUES
-            (11, 1, 'inlined.h', ''), (12, 1, 'kernel.cpp', '');
+        INSERT INTO compute_source_file
+            SELECT 10, workload_id, 'unreached.cpp', '' FROM compute_workload
+            UNION ALL SELECT 11, workload_id, 'inlined.h', '' FROM compute_workload
+            UNION ALL SELECT 12, workload_id, 'kernel.cpp', '' FROM compute_workload;
         INSERT INTO compute_source_line VALUES
             (101, 11, 7, 'return a + b;'), (201, 12, NULL, NULL),
             (202, 12, 0, NULL), (203, 12, 9, 'call();');
@@ -522,6 +528,18 @@ TEST_CASE_METHOD(
                                              0, 0) == kRocProfVisResultSuccess);
     REQUIRE(Fetch(rocprofvis_controller_pc_sampling_fetch_source_async) ==
             kRocProfVisResultSuccess);
+
+    // The kernel's own files come first, then the workload's other file. The
+    // default file is the kernel's first one, not the lowest UUID.
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceFiles) == 3);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 0) == 11);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileInKernel, 0) == 1);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 1) == 12);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileInKernel, 1) == 1);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 2) == 10);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileInKernel, 2) == 0);
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 1);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineSourceFileUuid) == 11);
 
     struct ExpectedFrame
     {
@@ -743,7 +761,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
                  "PC sampling retries a failed source-line state query and then caches it",
                  "[pc-sampling][source-line]")
 {
-    Initialize("compute_instruction_source_line", SOURCE_LINE_STATE_SCHEMA);
+    Initialize("compute_source_line", SOURCE_LINE_STATE_SCHEMA);
     AddIsaTables();
     Execute(R"sql(
         CREATE TABLE compute_instruction_sample(instruction_sample_uuid INTEGER,
@@ -768,7 +786,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingNumSourceLineSampleStates) == 0);
     CHECK(Get(kRPVControllerPCSamplingNumUnattributedSourceSamples) == 0);
 
-    Execute("ALTER TABLE failed_query RENAME TO compute_instruction_source_line;");
+    Execute("ALTER TABLE failed_query RENAME TO compute_source_line;");
     REQUIRE(Fetch() == kRocProfVisResultSuccess);
     CHECK(Get(kRPVControllerPCSamplingSourceLineStatesStatus) ==
           kRPVControllerPcSamplingSourceLineStatusLoaded);

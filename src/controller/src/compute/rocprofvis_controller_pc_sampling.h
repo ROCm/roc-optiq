@@ -63,6 +63,8 @@ private:
         uint64_t    workload_id      = 0;
         std::string file_path;
         std::string md5_checksum;
+        // False for a file of the workload that no instruction of the kernel reaches.
+        bool        in_kernel        = false;
     };
     struct InstructionLine
     {

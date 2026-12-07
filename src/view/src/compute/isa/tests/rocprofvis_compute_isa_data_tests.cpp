@@ -1379,13 +1379,14 @@ TEST_CASE("Source lines are derived when no per-line states are stored",
         CHECK(rows[0].sampling.availability == Availability::kMissing);
         CHECK(rows[0].stall_reasons.empty());
     }
-    SECTION("An empty successful read groups the kernel's instructions")
+    SECTION("An empty successful read leaves the lines without values")
     {
+        // The database is the only source once it has the column, even with no rows.
         data.source_line_states = PcSamplingSourceLineStates::kLoaded;
         CHECK(IsaDataBuilder::UpdateSourceSampling(
-                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 150);
-        CHECK(rows[0].sample_counts.total_count == 150);
-        CHECK(rows[1].sample_counts.total_count == 75);
+                  rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 0);
+        CHECK(rows[0].sample_counts.total_count == 0);
+        CHECK(rows[1].sample_counts.total_count == 0);
     }
 }
 
@@ -1429,6 +1430,10 @@ TEST_CASE("A kernel with instructions and no source file lacks source mapping", 
     CHECK_FALSE(IsaDataBuilder::SourceMappingMissing(data));
 
     data.source_state = PcSamplingLayerState::kRead;
+    CHECK(IsaDataBuilder::SourceMappingMissing(data));
+
+    // A file of another kernel in the workload maps none of this kernel's code.
+    data.source_files.emplace_back().in_kernel = false;
     CHECK(IsaDataBuilder::SourceMappingMissing(data));
 
     data.source_files.emplace_back();

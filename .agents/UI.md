@@ -3249,8 +3249,10 @@ Downloaded traces are cached under
 `{config}/remote_cache/<connection-and-path-hash>/<filename>`.
 `<filename>` is not the remote name as is: the server chooses that name
 (a directory listing, or a path scraped from profiler output), and on
-Windows `\`, `:` and a drive prefix in it are path syntax. `CacheFileName`
-in `rocprofvis_ssh_uri.cpp` replaces those and control characters, and
+Windows `\`, `:` and a drive prefix in it are path syntax.
+`remote_cache_file_name` in `rocprofvis_utils.cpp` replaces path syntax and
+control characters on all platforms. Only on Windows, it also prefixes
+reserved device names with `_`, so `NUL.db` downloads as `_NUL.db`.
 `RemoteUri::GetLocalResultPathString()` is the only place a remote name
 becomes a local path. Do not join a remote name onto a local folder
 anywhere else.

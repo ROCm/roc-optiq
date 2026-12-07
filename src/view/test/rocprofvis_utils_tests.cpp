@@ -9,6 +9,37 @@
 
 using namespace RocProfVis::View;
 
+TEST_CASE("Only Windows escapes device names in the remote cache", "[utils][remote_cache]")
+{
+    for(const char* name : {"CON", "prn", "aUx", "nuL.db", "NUL .trace.db", "PrN...",
+                            "conin$", "ConOut$.rpd", "lPt1.db", "COM9", "com2.db.bak",
+                            u8"COM\u00b9.db", u8"LPT\u00b2", u8"com\u00b3.rpd"})
+    {
+        CAPTURE(name);
+        const std::string remote_path = std::string("/profiles/") + name;
+#ifdef _WIN32
+        CHECK(remote_cache_file_name(remote_path) == std::string("_") + name);
+#else
+        CHECK(remote_cache_file_name(remote_path) == name);
+#endif
+    }
+}
+
+TEST_CASE("Remote cache names preserve ordinary basenames and cannot be paths",
+          "[utils][remote_cache]")
+{
+    for(const char* name : {"console.db", ".NUL", "NULled.db", "trace.CON", "COM10.db",
+                            "COM.db", "LPT2x", "_NUL.db", u8"trace-\u00b2.rpd"})
+    {
+        CAPTURE(name);
+        CHECK(remote_cache_file_name(std::string("/NUL/") + name) == name);
+    }
+    CHECK(remote_cache_file_name("/profiles/dir\\capture:1.db") == "dir_capture_1.db");
+    CHECK(remote_cache_file_name("/profiles/a\tb.db") == "a_b.db");
+    CHECK(remote_cache_file_name("/profiles/.. ") == "trace");
+    CHECK(remote_cache_file_name("/profiles/") == "trace");
+}
+
 TEST_CASE("Unit formatters print positive values unchanged", "[utils][time_format]")
 {
     CHECK(nanosecond_to_str(1234567) == "1234567");

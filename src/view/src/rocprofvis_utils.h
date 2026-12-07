@@ -247,6 +247,10 @@ get_application_log_path(bool create_dirs);
 std::string
 get_default_remote_cache_path();
 
+// Map a remote POSIX path to a single filename for the local download cache.
+std::string
+remote_cache_file_name(const std::string& remote_path);
+
 std::string
 compact_number_format(double number);
 

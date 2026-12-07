@@ -15,6 +15,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 #ifdef _WIN32
 #define NOMINMAX
@@ -750,7 +751,7 @@ is_windows_device_name(const std::string& name)
 
     // Superscript 1, 2 and 3 are also DOS port digits. Check UTF-8 remote names
     // and the local ANSI decoding used by the download's narrow file-open API.
-    if(digit == u8"\u00b9" || digit == u8"\u00b2" || digit == u8"\u00b3")
+    if(digit == "\xC2\xB9" || digit == "\xC2\xB2" || digit == "\xC2\xB3")
     {
         return true;
     }

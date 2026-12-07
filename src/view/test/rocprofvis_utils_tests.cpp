@@ -13,7 +13,7 @@ TEST_CASE("Only Windows escapes device names in the remote cache", "[utils][remo
 {
     for(const char* name : {"CON", "prn", "aUx", "nuL.db", "NUL .trace.db", "PrN...",
                             "conin$", "ConOut$.rpd", "lPt1.db", "COM9", "com2.db.bak",
-                            u8"COM\u00b9.db", u8"LPT\u00b2", u8"com\u00b3.rpd"})
+                            "COM\xC2\xB9.db", "LPT\xC2\xB2", "com\xC2\xB3.rpd"})
     {
         CAPTURE(name);
         const std::string remote_path = std::string("/profiles/") + name;
@@ -29,7 +29,7 @@ TEST_CASE("Remote cache names preserve ordinary basenames and cannot be paths",
           "[utils][remote_cache]")
 {
     for(const char* name : {"console.db", ".NUL", "NULled.db", "trace.CON", "COM10.db",
-                            "COM.db", "LPT2x", "_NUL.db", u8"trace-\u00b2.rpd"})
+                            "COM.db", "LPT2x", "_NUL.db", "trace-\xC2\xB2.rpd"})
     {
         CAPTURE(name);
         CHECK(remote_cache_file_name(std::string("/NUL/") + name) == name);

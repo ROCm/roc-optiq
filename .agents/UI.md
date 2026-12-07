@@ -2711,15 +2711,23 @@ those three needs a guard of its own.
 
 Layered, transport at the bottom and the panel at the top:
 
-- `rocprofvis_ai_client.{h,cpp}` - `AssistantChatCall`. One POST to an
-  OpenAI chat-completions endpoint over cpp-httplib, plus the reply
-  parser (including a "harmony" inline tool-call fallback). Knows
-  nothing about traces. Also `AssistantModelCatalog`, the endpoint's
-  model list fetched on a worker thread: `{base}/models` beside the chat
-  route, or the host's `/v1/models` for an Azure-style gateway, with the
-  key in the chat request's own header and redirects refused. A
-  plain-http loopback URL with no path is a self-hosted server and gets
-  `/v1` for both chat and the list.
+- `rocprofvis_ai_client.{h,cpp}` - `AssistantChatCall`. One POST over
+  cpp-httplib in whichever API the endpoint speaks (`AssistantApi`):
+  the URL, the key's header, retries, cancellation, redaction, and the
+  refusal loop described below. Knows nothing about traces. Also
+  `AssistantModelCatalog`, the endpoint's model list fetched on a worker
+  thread: `{base}/models` beside an OpenAI route, the host's
+  `/v1/models` for an Azure-style gateway, Anthropic's `/v1/models`, or
+  Ollama's `/api/tags`, with the key in the chat request's own header
+  and redirects refused. A plain-http loopback URL with no path is a
+  self-hosted server and gets `/v1` for both chat and the list.
+- `rocprofvis_ai_api.{h,cpp}` - the request bodies and reply parsers of
+  the four APIs: OpenAI Chat Completions (including the "harmony" inline
+  tool-call fallback), OpenAI Responses, Anthropic Messages, and Ollama's
+  `/api/chat`. Pure: no sockets and no view state, so its decisions are
+  unit-tested through `roc-optiq-assistant-client-tests` against a local
+  server. The tool schema is built once in the Chat Completions shape and
+  taken apart into each API's own tool list here.
 - `rocprofvis_ai_tool_schema.{h,cpp}` - `BuildAssistantToolsJson`, the
   description of the tool set the model receives. Builds JSON out of
   string literals and touches no view state, which is what makes it
@@ -3046,8 +3054,14 @@ Rules that are easy to get wrong here:
   itself, a play-by-play of each tool call) plus the required closing
   `Checked:` line, which gives tool attribution in one line instead of
   narration throughout.
-- **The settings page is URL and API key.** The model is set from the
-  Ask Optiq header, not from Preferences. OK saves the draft without
+- **The settings page is URL, API, thinking level, and API key.** A
+  Preset menu fills the URL and API for OpenAI, Anthropic, xAI, Ollama,
+  llama.cpp, and LM Studio; the API combo shows what Auto resolves to
+  for the URL typed; an Ollama endpoint also gets a context window
+  field. `AssistantProvider` keeps the API and thinking level as the
+  client's own names (`AssistantApiId`, `AssistantThinkingId`), so the
+  settings file round-trips in a build without the assistant. The model
+  is set from the Ask Optiq header, not from Preferences. OK saves the draft without
   waiting on the network; connection errors appear when a question is
   sent. There is no shipped endpoint URL or model. A turn will not
   start with a blank model if the URL needs one: stock OpenAI sends
@@ -3059,10 +3073,31 @@ Rules that are easy to get wrong here:
   name from the previous endpoint is not sent. Older settings may still
   hold `gpt-5.6-luna`, which earlier builds wrote in on their own; that name
   is dropped once on load, and choosing it again afterwards keeps it.
-  Nothing about the endpoint shape is persisted:
-  `AssistantProvider` holds only name, URL, and model, and the client
-  works the rest out from the URL.
-- **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI
+  `AssistantProvider` holds name, URL, model, API, thinking level, and
+  Ollama context window; the client works out the rest from the URL.
+- **The API is the user's choice, or Auto's.** `AssistantResolveApi`
+  turns Auto into Anthropic for `api.anthropic.com`, Responses for
+  `api.openai.com` (the API OpenAI's reasoning models call tools
+  through), Ollama for port 11434 or a path of `/api` or `/api/chat`,
+  and Chat Completions for everything else - xAI, llama.cpp, LM Studio,
+  vLLM, OpenRouter (whose `/api/v1` is not Ollama's), and every Azure
+  gateway. Anthropic gets `/v1/messages`, `x-api-key`, and
+  `anthropic-version`; Ollama gets `/api/chat` with `stream` false and
+  `options.num_ctx`, since its own default window is smaller than the
+  prompt and tool list and it drops what does not fit without saying so.
+- **A turn that has to come back verbatim is kept verbatim.** With
+  thinking on, Claude refuses a tool round whose assistant turn is not
+  sent back with its signed thinking blocks, and an OpenAI reasoning
+  model needs its reasoning items beside the calls they led to (sent
+  with `store` false and the encrypted content included, so nothing is
+  kept on OpenAI's side). `AssistantChatResult::provider_state` carries
+  the reply as returned, the panel keeps it on the assistant message,
+  and the body builder replays it only to the API that produced it.
+  Responses and Anthropic also refuse tool calls in the history of a
+  request with no tool list, so their write-up round sends the tools
+  with `tool_choice` none.
+- **Within the OpenAI APIs, two endpoint shapes, decided by
+  `EndpointFlavour`.** Stock OpenAI
   gets `/chat/completions` appended, names the model in the body, sends
   `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
   bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
@@ -3079,19 +3114,39 @@ Rules that are easy to get wrong here:
   `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
   place, rather than being sniffed at each use.
-- **`temperature` is never sent, and `reasoning_effort` only when a
-  route asks for it.** Reasoning models reject a non-default
-  temperature, and each model's own default effort is what we want.
+- **`temperature` is never sent, and a thinking level only when the
+  user picks one.** Reasoning models reject a non-default temperature,
+  and Model default sends nothing, so each model keeps its own. A level
+  goes out as each API takes it: `reasoning_effort` or
+  `reasoning.effort` for OpenAI, a `budget_tokens` on top of
+  `max_tokens` for Anthropic (which thinks only when given one, so Off
+  sends nothing), and `think` for Ollama, as a level name first and
+  `true` for models without levels.
   Some reasoning models fill in an effort when the request names none,
-  and their chat route then refuses function tools with a 400 that
-  names `reasoning_effort` and tools. That request is sent once more
-  with `reasoning_effort` set to `none`, and once that works the route
-  and model send it from the first try for the rest of the session
-  (`RefusesToolsBesideReasoning`, `RouteNeedsToolsWithoutReasoning`).
-  The write-up round has no tools, so it keeps the model's own effort.
-  It is recognised by what the error says, not by model name, which is
-  what lets any chat model be configured without the client knowing
-  anything about it.
+  and their Chat Completions route then refuses function tools with a
+  400 that names `reasoning_effort` and tools. That request is sent once
+  more with `reasoning_effort` set to `none`, and once that works the
+  route and model send it from the first try for the rest of the session
+  (`AssistantRefusesToolsBesideReasoning`,
+  `RouteNeedsToolsWithoutReasoning`). The write-up round has no tools,
+  so it keeps the model's own effort.
+- **A refused optional part is left out, never added to.** Strict
+  endpoints answer a field they do not take with a 400 rather than
+  ignoring it, so a body carries what its API requires plus what the
+  user chose, and nothing "just in case". When an endpoint refuses one
+  anyway, `AssistantAdvanceShape` takes it back one part at a time -
+  the part the error names first (the thinking level, the token cap,
+  Responses' `include`, Anthropic's cache markers, `tool_choice`), the
+  thinking level when it names none, since a setting must not be what
+  stops an answer, and the tools only when the error names them, a 5xx
+  included (llama.cpp's "tools param requires --jinja"). Dropping the
+  tools folds the tool transcript into plain messages. The shape that
+  answered is kept per route and model for the session, apart from the
+  tools, which are offered again next round; the result's `notice`
+  says what the user chose and did not get, and the panel shows it
+  once per turn. All of it is recognised by what the error says, not
+  by model name, which is what lets any model be configured without
+  the client knowing anything about it.
 - **Tools only ever run from `Update()`.** They toggle panel
   visibility and rebuild layout, so running them from `Render()` would
   mutate widgets halfway through the frame that draws them.

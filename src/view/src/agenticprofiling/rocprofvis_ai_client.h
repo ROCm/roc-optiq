@@ -23,6 +23,54 @@ namespace View
 
 struct assistant_model_catalog_request_t;
 
+// The request format an endpoint speaks. kAuto picks one from the URL each time
+// a request is sent; every other value is the user's choice and is kept.
+enum class AssistantApi : uint32_t
+{
+    kAuto,
+    // POST /chat/completions: OpenAI, Azure OpenAI and its gateways, xAI,
+    // llama.cpp, LM Studio, vLLM, OpenRouter, and Ollama's /v1.
+    kOpenAiChat,
+    // POST /responses: OpenAI's own API, the one its reasoning models call
+    // tools through.
+    kOpenAiResponses,
+    // POST /v1/messages: Anthropic's Claude API.
+    kAnthropic,
+    // POST /api/chat: Ollama's native API, the one that can set the context
+    // window.
+    kOllama,
+};
+
+// How much a model reasons before it answers. kDefault sends nothing, so each
+// model keeps its own default. The others go out in the form the endpoint's
+// API takes, and are dropped for a model that refuses them.
+enum class AssistantThinking : uint32_t
+{
+    kDefault,
+    kOff,
+    kLow,
+    kMedium,
+    kHigh,
+};
+
+// The context window asked of an Ollama server when the endpoint sets none.
+// Ollama's own default is smaller than the prompt and tool list together, and
+// it drops what does not fit without saying so.
+constexpr int32_t ASSISTANT_DEFAULT_OLLAMA_CONTEXT_WINDOW = 32768;
+
+// The names saved in the settings file, and back. An unknown name reads as
+// kAuto or kDefault.
+const char*       AssistantApiId(AssistantApi api);
+AssistantApi      AssistantApiFromId(const std::string& id);
+const char*       AssistantThinkingId(AssistantThinking thinking);
+AssistantThinking AssistantThinkingFromId(const std::string& id);
+
+// The API a request to this URL goes out in: api itself, unless it is kAuto.
+// Then api.anthropic.com is Anthropic, api.openai.com is Responses, an Ollama
+// server - port 11434 on this machine, or a path under /api - is Ollama, and
+// anything else is Chat Completions, which is what most servers speak.
+AssistantApi AssistantResolveApi(AssistantApi api, const std::string& url);
+
 // One function call the model asked for. Arguments arrive as a JSON string.
 struct AssistantToolCall
 {
@@ -31,7 +79,7 @@ struct AssistantToolCall
     std::string arguments;
 };
 
-// One entry of the conversation, in the shape the chat API expects.
+// One entry of the conversation, kept in a form every API can be sent.
 struct AssistantMessage
 {
     std::string                    role;
@@ -39,6 +87,11 @@ struct AssistantMessage
     std::string                    name;          // tool replies only
     std::string                    tool_call_id;  // tool replies only
     std::vector<AssistantToolCall> tool_calls;    // assistant messages only
+    // Assistant messages only: the reply as the endpoint returned it, for an
+    // API that must get it back verbatim - Claude's signed thinking blocks,
+    // OpenAI's encrypted reasoning items. Sent only to the API that made it.
+    AssistantApi provider_api = AssistantApi::kAuto;
+    std::string  provider_state;
 };
 
 // One request to the chat endpoint.
@@ -48,6 +101,11 @@ struct AssistantChatRequest
     std::string                   model;
     std::string                   api_token;
     std::vector<AssistantMessage> messages;
+    AssistantApi                  api      = AssistantApi::kAuto;
+    AssistantThinking             thinking = AssistantThinking::kDefault;
+    // Ollama only, in tokens. Zero asks for
+    // ASSISTANT_DEFAULT_OLLAMA_CONTEXT_WINDOW.
+    int32_t context_window = 0;
     // False on the round that writes the answer, which goes out without the
     // tool schema.
     bool enable_tools = true;
@@ -65,6 +123,15 @@ struct AssistantChatResult
     std::string                    error;
     std::string                    finish_reason;
     std::vector<AssistantToolCall> tool_calls;
+    // The reply as the endpoint returned it, to keep on the assistant message.
+    AssistantApi provider_api = AssistantApi::kAuto;
+    std::string  provider_state;
+    // What the model reasoned before answering, when the endpoint returned it.
+    // For the log only: it is not the answer.
+    std::string thinking;
+    // Something the user chose that the endpoint refused and the request went
+    // without, such as the thinking level. Empty when nothing was dropped.
+    std::string notice;
     // Set when the body carried a usage object. Endpoints that omit it leave
     // this false, and the panel shows only its own estimate of the context.
     bool has_usage         = false;
@@ -112,15 +179,17 @@ void AssistantWipeSecret(std::string& text);
 void AssistantRedactKey(const std::string& api_token, std::string& text);
 
 /**
- * @brief One POST to an OpenAI chat-completions endpoint, which the caller can
- * abandon.
+ * @brief One POST to a chat endpoint, in whichever API it speaks, which the
+ * caller can abandon.
  *
- * The endpoint shape is inferred from the URL. A stock OpenAI base just gets
- * /chat/completions appended, names the model in the body, and sends the key as
- * Authorization: Bearer. An Azure-style base - Azure OpenAI itself, or an
- * API-management gateway in front of it - additionally takes the deployment
+ * The request's api picks the format: OpenAI Chat Completions, OpenAI
+ * Responses, Anthropic Messages, or Ollama; kAuto picks one from the URL. A
+ * stock OpenAI base gets /chat/completions or /responses appended and sends the
+ * key as Authorization: Bearer. An Azure-style base - Azure OpenAI itself, or
+ * an API-management gateway in front of it - additionally takes the deployment
  * from the model name into the path when the path does not already name one,
- * and sends the key as Ocp-Apim-Subscription-Key. TLS is in-process through
+ * and sends the key as Ocp-Apim-Subscription-Key. Anthropic gets /v1/messages
+ * and the key as x-api-key; Ollama gets /api/chat. TLS is in-process through
  * cpp-httplib so the GUI never shells out to curl.
  *
  * Send() blocks on a worker thread until the endpoint answers, which is minutes
@@ -137,6 +206,13 @@ void AssistantRedactKey(const std::string& api_token, std::string& text);
  * default is asked once more with reasoning_effort set to none. Once that
  * works, the route and model send it from the first try for the rest of the
  * session.
+ *
+ * Any other refusal of an optional part - the thinking setting, the token cap,
+ * tool_choice, and the tools when the error names them - is sent again without
+ * it, one part at a time (AssistantAdvanceShape). The shape that answered is
+ * kept for the route and model, apart from dropped tools, which are offered
+ * again next round. The result's notice says what the user chose and did not
+ * get.
  */
 class AssistantChatCall
 {
@@ -171,9 +247,10 @@ private:
  * An OpenAI-compatible server lists its models beside the chat route, at
  * {base}/models. An Azure-style URL usually points at a gateway in front of
  * the deployments, and a gateway lists the names they take at the host's
- * /v1/models. The key goes only where the chat request would send it, in the
- * same header, and redirects are refused for the same reason. A host that
- * lists nothing leaves the list empty; nothing about chat depends on it.
+ * /v1/models. Anthropic lists them at /v1/models and Ollama at /api/tags. The
+ * key goes only where the chat request would send it, in the same header, and
+ * redirects are refused for the same reason. A host that lists nothing leaves
+ * the list empty; nothing about chat depends on it.
  */
 class AssistantModelCatalog
 {
@@ -183,9 +260,11 @@ public:
     AssistantModelCatalog(const AssistantModelCatalog&)            = delete;
     AssistantModelCatalog& operator=(const AssistantModelCatalog&) = delete;
 
-    // Looks the endpoint up. A lookup already running for the same URL and key
-    // is left to finish; one for anything else is abandoned.
-    void Request(const std::string& endpoint_url, const std::string& api_token);
+    // Looks the endpoint up in the API it speaks. A lookup already running for
+    // the same URL, key, and API is left to finish; one for anything else is
+    // abandoned.
+    void Request(const std::string& endpoint_url, const std::string& api_token,
+                 AssistantApi api = AssistantApi::kAuto);
 
     // Collects a finished lookup. Returns true while one is still running, so
     // the caller can keep frames coming until the list lands.
@@ -205,6 +284,7 @@ private:
     std::future<std::vector<std::string>>              m_lookup;
     std::string                                        m_lookup_url;
     size_t                                             m_lookup_key_hash = 0;
+    AssistantApi                                       m_lookup_api = AssistantApi::kAuto;
     // Replaced lookups, kept until their workers return so no destructor
     // blocks the frame that replaced them.
     std::vector<std::future<std::vector<std::string>>> m_abandoned;

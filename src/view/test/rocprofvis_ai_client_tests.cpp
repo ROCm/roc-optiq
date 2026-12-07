@@ -22,8 +22,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace RocProfVis
@@ -31,11 +34,19 @@ namespace RocProfVis
 namespace View
 {
 // Send() attaches the tool schema, which lives with the tools. A request here
-// that offers tools sends an empty one, which the test endpoints never read.
+// that offers tools sends this one tool, in the Chat Completions shape the real
+// schema is built in, so each API's own tool list has something to carry.
 jt::Json
 BuildAssistantToolsJson(bool)
 {
-    return jt::Json();
+    jt::Json tools;
+    jt::Json& function                                   = tools[0]["function"];
+    tools[0]["type"]                                     = "function";
+    function["name"]                                     = "trace_overview";
+    function["description"]                              = "Where the activity is.";
+    function["parameters"]["type"]                       = "object";
+    function["parameters"]["properties"]["bins"]["type"] = "integer";
+    return tools;
 }
 }  // namespace View
 }  // namespace RocProfVis
@@ -100,10 +111,11 @@ WaitForList(AssistantModelCatalog& catalog, const std::string& url)
 }
 
 std::vector<std::string>
-ListFrom(const std::string& url, const std::string& token = std::string())
+ListFrom(const std::string& url, const std::string& token = std::string(),
+         AssistantApi api = AssistantApi::kAuto)
 {
     AssistantModelCatalog catalog;
-    catalog.Request(url, token);
+    catalog.Request(url, token, api);
     REQUIRE(WaitForList(catalog, url));
     return catalog.Models();
 }
@@ -884,4 +896,571 @@ TEST_CASE("Redacting a key in place against itself does not read freed memory",
     std::string same = "  sk-self-0123456789  ";  // gitleaks:allow
     AssistantRedactKey(same, same);
     CHECK(same == "  [key]  ");
+}
+
+namespace
+{
+
+// A request body as JSON, so a test checks its shape rather than its text.
+jt::Json
+ParsedBody(const std::string& body)
+{
+    std::pair<jt::Json::Status, jt::Json> parsed = jt::Json::parse(body);
+    REQUIRE(parsed.first == jt::Json::success);
+    return parsed.second;
+}
+
+std::string
+Text(jt::Json& node)
+{
+    return node.isString() ? node.getString() : std::string();
+}
+
+int64_t
+Number(jt::Json& node)
+{
+    return node.isLong() ? node.getLong() : -1;
+}
+
+// One request a test endpoint saw: its body and the headers the APIs differ on.
+struct seen_request_t
+{
+    std::string body;
+    std::string api_key;
+    std::string version;
+    std::string authorization;
+};
+
+// What a test endpoint saw, under a lock: the handler runs on the server's
+// thread and the checks on the test's.
+struct seen_requests_t
+{
+    std::mutex                  mutex;
+    std::vector<seen_request_t> requests;
+
+    void Add(const httplib::Request& request)
+    {
+        seen_request_t seen;
+        seen.body          = request.body;
+        seen.api_key       = request.get_header_value("x-api-key");
+        seen.version       = request.get_header_value("anthropic-version");
+        seen.authorization = request.get_header_value("Authorization");
+        std::lock_guard<std::mutex> lock(mutex);
+        requests.push_back(seen);
+    }
+
+    std::vector<seen_request_t> All()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return requests;
+    }
+};
+
+// A tool round the way the panel sends one: the system prompt, then the
+// question, with tools offered.
+AssistantChatRequest
+ToolRound(const std::string& url, const std::string& model, AssistantApi api)
+{
+    AssistantChatRequest request = ChatRequest(url, model);
+    request.api                  = api;
+    request.enable_tools         = true;
+    AssistantMessage system;
+    system.role    = "system";
+    system.content = "You are Optiq.";
+    request.messages.insert(request.messages.begin(), system);
+    return request;
+}
+
+// What the panel adds after a tool round: the reply as it came back, then each
+// call's result.
+void
+AppendToolRound(AssistantChatRequest& request, const AssistantChatResult& result,
+                const std::string& output)
+{
+    AssistantMessage assistant;
+    assistant.role           = "assistant";
+    assistant.content        = result.reply;
+    assistant.tool_calls     = result.tool_calls;
+    assistant.provider_api   = result.provider_api;
+    assistant.provider_state = result.provider_state;
+    request.messages.push_back(assistant);
+    for(const AssistantToolCall& call : result.tool_calls)
+    {
+        AssistantMessage tool;
+        tool.role         = "tool";
+        tool.name         = call.name;
+        tool.tool_call_id = call.id;
+        tool.content      = output;
+        request.messages.push_back(tool);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Auto picks the API from the host and path, and a choice is kept",
+          "[assistant][url]")
+{
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "https://api.anthropic.com") ==
+          AssistantApi::kAnthropic);
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "https://api.openai.com/v1") ==
+          AssistantApi::kOpenAiResponses);
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "http://localhost:11434") ==
+          AssistantApi::kOllama);
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "http://127.0.0.1:11434/api/chat") ==
+          AssistantApi::kOllama);
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "http://localhost:11434/v1") ==
+          AssistantApi::kOpenAiChat);
+    // OpenRouter and other gateways mount an OpenAI-compatible API at /api/v1.
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "https://openrouter.ai/api/v1") ==
+          AssistantApi::kOpenAiChat);
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "https://llm-api.example/azure") ==
+          AssistantApi::kOpenAiChat);
+    CHECK(AssistantResolveApi(AssistantApi::kAuto, "https://api.x.ai/v1") ==
+          AssistantApi::kOpenAiChat);
+    CHECK(AssistantResolveApi(AssistantApi::kAnthropic, "https://api.openai.com/v1") ==
+          AssistantApi::kAnthropic);
+
+    CHECK(AssistantApiFromId(AssistantApiId(AssistantApi::kOllama)) ==
+          AssistantApi::kOllama);
+    CHECK(AssistantApiFromId("not an api") == AssistantApi::kAuto);
+    CHECK(AssistantThinkingFromId(AssistantThinkingId(AssistantThinking::kHigh)) ==
+          AssistantThinking::kHigh);
+    CHECK(AssistantThinkingFromId("") == AssistantThinking::kDefault);
+}
+
+TEST_CASE("Anthropic gets its own body and headers, and its thinking goes back with "
+          "the call",
+          "[assistant][chat][anthropic]")
+{
+    constexpr char  KEY[] = "test-key-anthropic";
+    LocalServer     server;
+    seen_requests_t seen;
+    server.Http().Post("/v1/messages", [&seen](const httplib::Request& request,
+                                               httplib::Response&      response) {
+        seen.Add(request);
+        if(request.body.find("tool_result") == std::string::npos)
+        {
+            response.set_content(
+                R"({"type":"message","role":"assistant","content":[)"
+                R"({"type":"thinking","thinking":"Look first.","signature":"sig-1"},)"
+                R"({"type":"tool_use","id":"toolu_1","name":"trace_overview",)"
+                R"("input":{"bins":8}}],"stop_reason":"tool_use","usage":)"
+                R"({"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":90}})",
+                JSON_TYPE);
+            return;
+        }
+        response.set_content(R"({"type":"message","role":"assistant","content":)"
+                             R"([{"type":"text","text":"done"}],"stop_reason":"end_turn"})",
+                             JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request =
+        ToolRound(server.Url(), "claude-test", AssistantApi::kAnthropic);
+    request.api_token = KEY;
+    request.thinking  = AssistantThinking::kMedium;
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(request);
+    REQUIRE(first.ok);
+    REQUIRE(first.tool_calls.size() == 1);
+    CHECK(first.tool_calls[0].id == "toolu_1");
+    CHECK(first.tool_calls[0].name == "trace_overview");
+    CHECK(first.tool_calls[0].arguments == R"({"bins":8})");
+    CHECK(first.thinking == "Look first.");
+    CHECK(first.provider_api == AssistantApi::kAnthropic);
+    // Anthropic counts cache reads apart from input_tokens.
+    CHECK(first.prompt_tokens == 100);
+    CHECK(first.cached_tokens == 90);
+
+    AppendToolRound(request, first, "total_events: 3");
+    AssistantChatCall         second_call;
+    const AssistantChatResult second = second_call.Send(request);
+    CHECK(second.ok);
+    CHECK(second.reply == "done");
+
+    const std::vector<seen_request_t> requests = seen.All();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[0].api_key == KEY);
+    CHECK(requests[0].version == "2023-06-01");
+    CHECK(requests[0].authorization.empty());
+
+    jt::Json body = ParsedBody(requests[0].body);
+    CHECK(Text(body["model"]) == "claude-test");
+    CHECK(Text(body["system"][0]["text"]) == "You are Optiq.");
+    CHECK(Number(body["thinking"]["budget_tokens"]) == 8192);
+    CHECK(Number(body["max_tokens"]) > Number(body["thinking"]["budget_tokens"]));
+    CHECK(Text(body["tools"][0]["name"]) == "trace_overview");
+    CHECK(Text(body["tools"][0]["input_schema"]["type"]) == "object");
+    CHECK(Text(body["messages"][0]["role"]) == "user");
+
+    // The signed thinking goes back first and unchanged, and the result rides
+    // in the next user turn.
+    jt::Json  follow_up = ParsedBody(requests[1].body);
+    jt::Json& turns     = follow_up["messages"];
+    REQUIRE(turns.isArray());
+    REQUIRE(turns.getArray().size() == 3);
+    CHECK(Text(turns[1]["role"]) == "assistant");
+    CHECK(Text(turns[1]["content"][0]["type"]) == "thinking");
+    CHECK(Text(turns[1]["content"][0]["signature"]) == "sig-1");
+    CHECK(Text(turns[1]["content"][1]["type"]) == "tool_use");
+    CHECK(Text(turns[2]["role"]) == "user");
+    CHECK(Text(turns[2]["content"][0]["type"]) == "tool_result");
+    CHECK(Text(turns[2]["content"][0]["tool_use_id"]) == "toolu_1");
+}
+
+TEST_CASE("Anthropic's write-up round keeps the tools for the history and turns "
+          "them off",
+          "[assistant][chat][anthropic]")
+{
+    LocalServer     server;
+    seen_requests_t seen;
+    server.Http().Post("/v1/messages", [&seen](const httplib::Request& request,
+                                               httplib::Response&      response) {
+        seen.Add(request);
+        response.set_content(R"({"content":[{"type":"text","text":"written"}],)"
+                             R"("stop_reason":"end_turn"})",
+                             JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request =
+        ToolRound(server.Url(), "claude-test", AssistantApi::kAnthropic);
+    AssistantChatResult earlier;
+    earlier.tool_calls.push_back({ "toolu_9", "trace_overview", "{}" });
+    AppendToolRound(request, earlier, "total_events: 3");
+    request.enable_tools = false;
+
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(request);
+    CHECK(result.ok);
+    CHECK(result.reply == "written");
+    const std::vector<seen_request_t> requests = seen.All();
+    REQUIRE(requests.size() == 1);
+    jt::Json body = ParsedBody(requests[0].body);
+    CHECK(Text(body["tools"][0]["name"]) == "trace_overview");
+    CHECK(Text(body["tool_choice"]["type"]) == "none");
+}
+
+TEST_CASE("A thinking level the model refuses is dropped, kept off, and reported",
+          "[assistant][chat][anthropic]")
+{
+    LocalServer      server;
+    std::atomic<int> with_thinking{ 0 };
+    std::atomic<int> without_thinking{ 0 };
+    server.Http().Post("/v1/messages", [&](const httplib::Request& request,
+                                           httplib::Response&      response) {
+        if(request.body.find("\"thinking\"") != std::string::npos)
+        {
+            ++with_thinking;
+            response.status = 400;
+            response.set_content(
+                R"({"type":"error","error":{"type":"invalid_request_error","message":)"
+                R"("thinking: Extended thinking is not supported for this model."}})",
+                JSON_TYPE);
+            return;
+        }
+        ++without_thinking;
+        response.set_content(R"({"content":[{"type":"text","text":"plain"}],)"
+                             R"("stop_reason":"end_turn"})",
+                             JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request = ChatRequest(server.Url(), "claude-old");
+    request.api                  = AssistantApi::kAnthropic;
+    request.thinking             = AssistantThinking::kHigh;
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(request);
+    CHECK(first.ok);
+    CHECK(first.reply == "plain");
+    CHECK(first.notice.find("thinking") != std::string::npos);
+    CHECK(with_thinking == 1);
+    CHECK(without_thinking == 1);
+
+    // Remembered for this route and model: the next round goes without it.
+    AssistantChatCall         second_call;
+    const AssistantChatResult second = second_call.Send(request);
+    CHECK(second.ok);
+    CHECK(second.notice.empty());
+    CHECK(with_thinking == 1);
+    CHECK(without_thinking == 2);
+}
+
+TEST_CASE("OpenAI Responses gets instructions and flat tools, and its reasoning goes "
+          "back beside the outputs",
+          "[assistant][chat][responses]")
+{
+    LocalServer     server;
+    seen_requests_t seen;
+    server.Http().Post("/v1/responses", [&seen](const httplib::Request& request,
+                                                httplib::Response&      response) {
+        seen.Add(request);
+        if(request.body.find("function_call_output") == std::string::npos)
+        {
+            response.set_content(
+                R"({"status":"completed","error":null,"output":[)"
+                R"({"type":"reasoning","id":"rs_1","summary":[],)"
+                R"("encrypted_content":"sealed"},)"
+                R"({"type":"function_call","id":"fc_1","call_id":"call_1",)"
+                R"("name":"trace_overview","arguments":"{\"bins\":4}"}],)"
+                R"("usage":{"input_tokens":20,"output_tokens":3,)"
+                R"("input_tokens_details":{"cached_tokens":5}}})",
+                JSON_TYPE);
+            return;
+        }
+        response.set_content(
+            R"({"status":"completed","output":[{"type":"message","role":"assistant",)"
+            R"("content":[{"type":"output_text","text":"answer"}]}]})",
+            JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request =
+        ToolRound(server.Url("/v1"), "gpt-test", AssistantApi::kOpenAiResponses);
+    request.api_token = "test-key-responses";
+    request.thinking  = AssistantThinking::kLow;
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(request);
+    REQUIRE(first.ok);
+    REQUIRE(first.tool_calls.size() == 1);
+    CHECK(first.tool_calls[0].id == "call_1");
+    CHECK(first.tool_calls[0].arguments == R"({"bins":4})");
+    CHECK(first.cached_tokens == 5);
+
+    AppendToolRound(request, first, "total_events: 3");
+    AssistantChatCall         second_call;
+    const AssistantChatResult second = second_call.Send(request);
+    CHECK(second.ok);
+    CHECK(second.reply == "answer");
+
+    const std::vector<seen_request_t> requests = seen.All();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[0].authorization == "Bearer test-key-responses");
+    jt::Json body = ParsedBody(requests[0].body);
+    CHECK(Text(body["model"]) == "gpt-test");
+    CHECK(Text(body["instructions"]) == "You are Optiq.");
+    CHECK(Text(body["input"][0]["role"]) == "user");
+    CHECK(Text(body["tools"][0]["name"]) == "trace_overview");
+    REQUIRE(body["tools"][0]["strict"].isBool());
+    CHECK_FALSE(body["tools"][0]["strict"].getBool());
+    CHECK(Text(body["reasoning"]["effort"]) == "low");
+    CHECK(Text(body["include"][0]) == "reasoning.encrypted_content");
+    REQUIRE(body["store"].isBool());
+    CHECK_FALSE(body["store"].getBool());
+
+    jt::Json  follow_up = ParsedBody(requests[1].body);
+    jt::Json& input     = follow_up["input"];
+    REQUIRE(input.isArray());
+    REQUIRE(input.getArray().size() == 4);
+    CHECK(Text(input[1]["type"]) == "reasoning");
+    CHECK(Text(input[1]["encrypted_content"]) == "sealed");
+    CHECK(Text(input[2]["type"]) == "function_call");
+    CHECK(Text(input[2]["call_id"]) == "call_1");
+    CHECK(Text(input[3]["type"]) == "function_call_output");
+    CHECK(Text(input[3]["call_id"]) == "call_1");
+    CHECK(Text(input[3]["output"]) == "total_events: 3");
+}
+
+TEST_CASE("Ollama gets its native chat with a context window, and its calls get ids",
+          "[assistant][chat][ollama]")
+{
+    LocalServer     server;
+    seen_requests_t seen;
+    server.Http().Post("/api/chat", [&seen](const httplib::Request& request,
+                                            httplib::Response&      response) {
+        seen.Add(request);
+        if(request.body.find("\"role\":\"tool\"") == std::string::npos)
+        {
+            response.set_content(
+                R"({"message":{"role":"assistant","content":"","thinking":"Plan.",)"
+                R"("tool_calls":[{"function":{"name":"trace_overview",)"
+                R"("arguments":{"bins":2}}}]},"done":true,"done_reason":"stop",)"
+                R"("prompt_eval_count":30,"eval_count":4})",
+                JSON_TYPE);
+            return;
+        }
+        response.set_content(R"({"message":{"role":"assistant","content":)"
+                             R"("<think>scratch</think>\n\nFinal answer"},)"
+                             R"("done":true,"done_reason":"stop"})",
+                             JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request =
+        ToolRound(server.Url(), "qwen3:8b", AssistantApi::kOllama);
+    request.thinking       = AssistantThinking::kLow;
+    request.context_window = 65536;
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(request);
+    REQUIRE(first.ok);
+    REQUIRE(first.tool_calls.size() == 1);
+    CHECK(first.tool_calls[0].id.find("ollama_call_") == 0);
+    CHECK(first.tool_calls[0].arguments == R"({"bins":2})");
+    CHECK(first.thinking == "Plan.");
+    CHECK(first.prompt_tokens == 30);
+
+    AppendToolRound(request, first, "total_events: 3");
+    AssistantChatCall         second_call;
+    const AssistantChatResult second = second_call.Send(request);
+    CHECK(second.ok);
+    CHECK(second.reply == "Final answer");
+    CHECK(second.thinking == "scratch");
+
+    const std::vector<seen_request_t> requests = seen.All();
+    REQUIRE(requests.size() == 2);
+    jt::Json body = ParsedBody(requests[0].body);
+    REQUIRE(body["stream"].isBool());
+    CHECK_FALSE(body["stream"].getBool());
+    CHECK(Number(body["options"]["num_ctx"]) == 65536);
+    CHECK(Text(body["think"]) == "low");
+    CHECK(Text(body["messages"][0]["role"]) == "system");
+
+    jt::Json  follow_up = ParsedBody(requests[1].body);
+    jt::Json& messages  = follow_up["messages"];
+    REQUIRE(messages.isArray());
+    REQUIRE(messages.getArray().size() == 4);
+    CHECK(Number(messages[2]["tool_calls"][0]["function"]["arguments"]["bins"]) == 2);
+    CHECK(Text(messages[3]["role"]) == "tool");
+    CHECK(Text(messages[3]["tool_name"]) == "trace_overview");
+}
+
+TEST_CASE("An Ollama model without thinking levels is asked with true, then without",
+          "[assistant][chat][ollama]")
+{
+    LocalServer     server;
+    seen_requests_t seen;
+    server.Http().Post("/api/chat", [&seen](const httplib::Request& request,
+                                            httplib::Response&      response) {
+        seen.Add(request);
+        if(request.body.find("\"think\":\"high\"") != std::string::npos)
+        {
+            response.status = 400;
+            response.set_content(
+                R"({"error":"think value \"high\" is not supported for this model"})",
+                JSON_TYPE);
+            return;
+        }
+        if(request.body.find("\"think\":true") != std::string::npos)
+        {
+            response.status = 400;
+            response.set_content(R"({"error":"\"llama3\" does not support thinking"})",
+                                 JSON_TYPE);
+            return;
+        }
+        response.set_content(
+            R"({"message":{"role":"assistant","content":"plain"},"done":true})",
+            JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request = ChatRequest(server.Url(), "llama3");
+    request.api                  = AssistantApi::kOllama;
+    request.thinking             = AssistantThinking::kHigh;
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(request);
+    CHECK(result.ok);
+    CHECK(result.reply == "plain");
+    CHECK(result.notice.find("thinking") != std::string::npos);
+    CHECK(seen.All().size() == 3);
+}
+
+TEST_CASE("Chat Completions drops a refused reasoning effort, and inline thinking is "
+          "not the answer",
+          "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> refused{ 0 };
+    server.Http().Post("/v1/chat/completions", [&](const httplib::Request& request,
+                                                   httplib::Response&      response) {
+        if(request.body.find("reasoning_effort") != std::string::npos)
+        {
+            ++refused;
+            response.status = 400;
+            response.set_content(R"({"error":{"message":"Unsupported parameter: )"
+                                 R"('reasoning_effort' is not supported with this )"
+                                 R"(model."}})",
+                                 JSON_TYPE);
+            return;
+        }
+        response.set_content(Completion("<think>let me see</think>The GPU idles."),
+                             JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request = ChatRequest(server.Url("/v1"), "local-model");
+    request.api                  = AssistantApi::kOpenAiChat;
+    request.thinking             = AssistantThinking::kMedium;
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(request);
+    CHECK(result.ok);
+    CHECK(result.reply == "The GPU idles.");
+    CHECK(result.thinking == "let me see");
+    CHECK(result.notice.find("thinking") != std::string::npos);
+    CHECK(refused == 1);
+}
+
+TEST_CASE("A server whose error names the tools is asked again without them, with "
+          "the history folded",
+          "[assistant][chat]")
+{
+    LocalServer     server;
+    seen_requests_t seen;
+    server.Http().Post("/v1/chat/completions", [&seen](const httplib::Request& request,
+                                                       httplib::Response&      response) {
+        seen.Add(request);
+        if(request.body.find("\"tools\"") != std::string::npos)
+        {
+            // What llama.cpp's server says when started without --jinja.
+            response.status = 500;
+            response.set_content(R"({"error":{"code":500,"message":"tools param )"
+                                 R"(requires --jinja flag","type":"server_error"}})",
+                                 JSON_TYPE);
+            return;
+        }
+        response.set_content(Completion("plain"), JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest request =
+        ToolRound(server.Url("/v1"), "llama", AssistantApi::kOpenAiChat);
+    AssistantChatResult earlier;
+    earlier.tool_calls.push_back({ "call_1", "trace_overview", "{}" });
+    AppendToolRound(request, earlier, "total_events: 3");
+
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(request);
+    CHECK(result.ok);
+    CHECK(result.reply == "plain");
+    CHECK(result.notice.find("tools") != std::string::npos);
+
+    const std::vector<seen_request_t> requests = seen.All();
+    REQUIRE(requests.size() == 2);
+    // A turn that only called tools has no prose, which the spec writes as null.
+    CHECK(requests[0].body.find("\"content\":null") != std::string::npos);
+    CHECK(requests[1].body.find("\"role\":\"tool\"") == std::string::npos);
+    CHECK(requests[1].body.find("total_events: 3") != std::string::npos);
+}
+
+TEST_CASE("Anthropic and Ollama list their models at their own routes",
+          "[assistant][models]")
+{
+    LocalServer       server;
+    std::atomic<bool> anthropic_headers{ false };
+    server.Http().Get("/v1/models", [&anthropic_headers](const httplib::Request& request,
+                                                         httplib::Response&      response) {
+        anthropic_headers =
+            request.get_header_value("x-api-key") == "test-key-anthropic" &&
+            request.get_header_value("anthropic-version") == "2023-06-01";
+        response.set_content(R"({"data":[{"id":"claude-b"},{"id":"claude-a"}]})",
+                             JSON_TYPE);
+    });
+    ServeList(server.Http(), "/api/tags",
+              R"({"models":[{"name":"qwen3:8b"},{"name":"llama3.2:latest"}]})");
+    server.Start();
+
+    CHECK(ListFrom(server.Url(), "test-key-anthropic", AssistantApi::kAnthropic) ==
+          std::vector<std::string>{ "claude-a", "claude-b" });
+    CHECK(anthropic_headers);
+    CHECK(ListFrom(server.Url(), "", AssistantApi::kOllama) ==
+          std::vector<std::string>{ "llama3.2:latest", "qwen3:8b" });
 }

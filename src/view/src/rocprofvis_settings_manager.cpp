@@ -1284,6 +1284,9 @@ SettingsManager::SerializeAssistantSettings(jt::Json& json)
         entry[JSON_KEY_SETTINGS_ASSISTANT_ENDPOINT_URL] =
             AssistantStorableUrl(provider.endpoint_url);
         entry[JSON_KEY_SETTINGS_ASSISTANT_MODEL]        = provider.model;
+        entry[JSON_KEY_SETTINGS_ASSISTANT_API]          = provider.api;
+        entry[JSON_KEY_SETTINGS_ASSISTANT_THINKING]     = provider.thinking;
+        entry[JSON_KEY_SETTINGS_ASSISTANT_CONTEXT]      = provider.context_window;
     }
     as[JSON_KEY_SETTINGS_ASSISTANT_ACTIVE] =
         static_cast<int>(m_usersettings.assistant.active);
@@ -1359,6 +1362,25 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
             if(entry[JSON_KEY_SETTINGS_ASSISTANT_MODEL].isString())
             {
                 provider.model = entry[JSON_KEY_SETTINGS_ASSISTANT_MODEL].getString();
+            }
+            // Absent from files written before they existed, which then keep
+            // the defaults: the API from the URL, and no thinking level.
+            if(entry[JSON_KEY_SETTINGS_ASSISTANT_API].isString())
+            {
+                provider.api = entry[JSON_KEY_SETTINGS_ASSISTANT_API].getString();
+            }
+            if(entry[JSON_KEY_SETTINGS_ASSISTANT_THINKING].isString())
+            {
+                provider.thinking =
+                    entry[JSON_KEY_SETTINGS_ASSISTANT_THINKING].getString();
+            }
+            if(entry[JSON_KEY_SETTINGS_ASSISTANT_CONTEXT].isLong())
+            {
+                const int64_t context =
+                    entry[JSON_KEY_SETTINGS_ASSISTANT_CONTEXT].getLong();
+                provider.context_window =
+                    (context > 0 && context <= INT32_MAX) ? static_cast<int32_t>(context)
+                                                          : 0;
             }
             m_usersettings.assistant.providers.push_back(provider);
         }

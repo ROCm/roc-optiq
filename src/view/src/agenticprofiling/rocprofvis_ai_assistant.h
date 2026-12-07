@@ -252,8 +252,7 @@ private:
     void StartHttpRequest();
     void PollToolFetch();
     void HandleHttpResult(const AssistantChatResult& result);
-    void BeginToolQueue(const std::vector<AssistantToolCall>& calls,
-                        const std::string&                    assistant_text);
+    void BeginToolQueue(const AssistantChatResult& result);
     void RunNextTool();
     // Spends one extra round on the answer, with tools off so the model writes
     // prose instead of reaching for another call.
@@ -348,12 +347,19 @@ private:
     // a round goes out with always matches the tools the dispatcher will run
     // for it.
     bool m_turn_is_compute;
-    // The endpoint, model, and key are pinned with the turn too. Preferences
-    // may change while tools run, but every round in one answer must go to the
-    // same host and model. Empty between turns.
-    std::string m_turn_endpoint_url;
-    std::string m_turn_model;
-    std::string m_turn_api_token;
+    // The endpoint, model, key, API, and thinking level are pinned with the
+    // turn too. Preferences may change while tools run, but every round in one
+    // answer must go to the same host and model in the same format. Empty
+    // between turns.
+    std::string       m_turn_endpoint_url;
+    std::string       m_turn_model;
+    std::string       m_turn_api_token;
+    AssistantApi      m_turn_api            = AssistantApi::kAuto;
+    AssistantThinking m_turn_thinking       = AssistantThinking::kDefault;
+    int32_t           m_turn_context_window = 0;
+    // The last thing the endpoint refused that this turn has told the user
+    // about, so each round that drops it does not say so again.
+    std::string m_turn_notice;
     // What this turn's tools have used up, handed to them with each call.
     AssistantTurnLimits m_turn_limits;
     FetchWait           m_fetch_wait;

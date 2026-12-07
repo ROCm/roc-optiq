@@ -724,7 +724,8 @@ AssistantPanel::RenderHeaderCard()
         ApplyAssistantEndpointDefaults(endpoint);
         std::string token;
         settings.GetAssistantToken(endpoint.name, token);
-        m_model_catalog.Request(endpoint.endpoint_url, token);
+        m_model_catalog.Request(endpoint.endpoint_url, token,
+                                AssistantApiFromId(endpoint.api));
         AssistantWipeSecret(token);
         m_models_requested = true;
     }

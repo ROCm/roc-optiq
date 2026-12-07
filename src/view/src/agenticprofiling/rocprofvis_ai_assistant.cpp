@@ -525,6 +525,10 @@ AssistantPanel::ResetTurn()
     m_turn_endpoint_url.clear();
     m_turn_model.clear();
     AssistantWipeSecret(m_turn_api_token);
+    m_turn_api            = AssistantApi::kAuto;
+    m_turn_thinking       = AssistantThinking::kDefault;
+    m_turn_context_window = 0;
+    m_turn_notice.clear();
     // Left in, the write-up nudge tells every later turn not to call tools.
     if(m_force_final)
     {
@@ -638,11 +642,14 @@ AssistantPanel::StartHttpRequest()
     }
 
     AssistantChatRequest request;
-    request.endpoint_url  = m_turn_endpoint_url;
-    request.model         = m_turn_model;
-    request.api_token     = m_turn_api_token;
-    request.enable_tools  = !m_force_final;
-    request.compute_tools = m_turn_is_compute;
+    request.endpoint_url   = m_turn_endpoint_url;
+    request.model          = m_turn_model;
+    request.api_token      = m_turn_api_token;
+    request.api            = m_turn_api;
+    request.thinking       = m_turn_thinking;
+    request.context_window = m_turn_context_window;
+    request.enable_tools   = !m_force_final;
+    request.compute_tools  = m_turn_is_compute;
 
     TrimConversation();
 
@@ -798,8 +805,11 @@ AssistantPanel::SendCurrentInput(bool explain_view)
     // without starting the turn, so ResetTurn wipes the key copy.
     AssistantProvider endpoint = *provider;
     ApplyAssistantEndpointDefaults(endpoint);
-    m_turn_endpoint_url = endpoint.endpoint_url;
-    m_turn_model        = endpoint.model;
+    m_turn_endpoint_url   = endpoint.endpoint_url;
+    m_turn_model          = endpoint.model;
+    m_turn_api            = AssistantApiFromId(endpoint.api);
+    m_turn_thinking       = AssistantThinkingFromId(endpoint.thinking);
+    m_turn_context_window = endpoint.context_window;
     settings.GetAssistantToken(endpoint.name, m_turn_api_token);
     // A key pasted into the question would sit in the transcript, and from
     // there go into an export or onto the clipboard.
@@ -1121,11 +1131,18 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
         return;
     }
 
+    // Said once per turn, though every round that drops the same part says it.
+    if(!result.notice.empty() && result.notice != m_turn_notice)
+    {
+        m_turn_notice = result.notice;
+        AppendLine(Speaker::kStatus, result.notice);
+    }
+
     // Once the budget nudge has gone out, ignore any further tool calls so a
     // model that keeps reaching for them cannot loop.
     if(!result.tool_calls.empty() && !m_force_final)
     {
-        BeginToolQueue(result.tool_calls, result.reply);
+        BeginToolQueue(result);
         return;
     }
 
@@ -1153,16 +1170,17 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
     }
 
     AssistantMessage assistant_message;
-    assistant_message.role    = "assistant";
-    assistant_message.content = reply;
+    assistant_message.role           = "assistant";
+    assistant_message.content        = reply;
+    assistant_message.provider_api   = result.provider_api;
+    assistant_message.provider_state = result.provider_state;
     TurnConversation().messages.push_back(assistant_message);
 }
 
 // Queues one round of tool calls, or gives up on gathering once the budget for
 // it is gone.
 void
-AssistantPanel::BeginToolQueue(const std::vector<AssistantToolCall>& calls,
-                               const std::string&                    assistant_text)
+AssistantPanel::BeginToolQueue(const AssistantChatResult& result)
 {
     ++m_tool_round;
     if(m_tool_round > ASSISTANT_MAX_TOOL_ROUNDS)
@@ -1171,12 +1189,17 @@ AssistantPanel::BeginToolQueue(const std::vector<AssistantToolCall>& calls,
         return;
     }
 
+    // Kept as the endpoint returned it too: the next round must hand some APIs
+    // the turn back exactly, reasoning and all, beside the calls' results.
     AssistantMessage assistant_message;
-    assistant_message.role       = "assistant";
-    assistant_message.content    = assistant_text;
-    assistant_message.tool_calls = calls;
+    assistant_message.role           = "assistant";
+    assistant_message.content        = result.reply;
+    assistant_message.tool_calls     = result.tool_calls;
+    assistant_message.provider_api   = result.provider_api;
+    assistant_message.provider_state = result.provider_state;
     TurnConversation().messages.push_back(assistant_message);
 
+    const std::vector<AssistantToolCall>& calls = result.tool_calls;
     m_pending_calls       = calls;
     m_next_call_index     = 0;
     m_fetch_retries       = 0;

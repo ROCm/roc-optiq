@@ -26,6 +26,7 @@
 
 #include "spdlog/spdlog.h"
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -66,6 +67,69 @@ AssistantTokenKey(const std::string& provider_name)
 // Separates the origin from the key in a stored value; neither field can hold
 // a line break.
 constexpr char ASSISTANT_TOKEN_ORIGIN_SEPARATOR = '\n';
+
+// A provider people commonly point Ask Optiq at, and the URL and API that
+// reach it.
+struct assistant_preset_t
+{
+    const char*  label;
+    const char*  url;
+    AssistantApi api;
+};
+
+const assistant_preset_t ASSISTANT_PRESETS[] = {
+    { "OpenAI", "https://api.openai.com/v1", AssistantApi::kOpenAiResponses },
+    { "Anthropic (Claude)", "https://api.anthropic.com", AssistantApi::kAnthropic },
+    { "xAI (Grok)", "https://api.x.ai/v1", AssistantApi::kOpenAiChat },
+    { "Ollama on this machine", "http://localhost:11434", AssistantApi::kOllama },
+    { "llama.cpp server on this machine", "http://localhost:8080/v1",
+      AssistantApi::kOpenAiChat },
+    { "LM Studio on this machine", "http://localhost:1234/v1",
+      AssistantApi::kOpenAiChat },
+};
+
+const AssistantApi ASSISTANT_API_CHOICES[] = {
+    AssistantApi::kAuto, AssistantApi::kOpenAiChat, AssistantApi::kOpenAiResponses,
+    AssistantApi::kAnthropic, AssistantApi::kOllama
+};
+
+const AssistantThinking ASSISTANT_THINKING_CHOICES[] = {
+    AssistantThinking::kDefault, AssistantThinking::kOff, AssistantThinking::kLow,
+    AssistantThinking::kMedium, AssistantThinking::kHigh
+};
+
+// The range the Ollama context window field takes, and its step. Past the top
+// no local model reaches.
+constexpr int ASSISTANT_MIN_CONTEXT_WINDOW  = 2048;
+constexpr int ASSISTANT_MAX_CONTEXT_WINDOW  = 1048576;
+constexpr int ASSISTANT_CONTEXT_WINDOW_STEP = 4096;
+constexpr int ASSISTANT_CONTEXT_WINDOW_FAST = 4 * ASSISTANT_CONTEXT_WINDOW_STEP;
+
+const char*
+ApiLabel(AssistantApi api)
+{
+    switch(api)
+    {
+        case AssistantApi::kOpenAiChat: return "OpenAI Chat Completions";
+        case AssistantApi::kOpenAiResponses: return "OpenAI Responses";
+        case AssistantApi::kAnthropic: return "Anthropic Messages";
+        case AssistantApi::kOllama: return "Ollama";
+        default: return "Auto";
+    }
+}
+
+const char*
+ThinkingLabel(AssistantThinking thinking)
+{
+    switch(thinking)
+    {
+        case AssistantThinking::kOff: return "Off";
+        case AssistantThinking::kLow: return "Low";
+        case AssistantThinking::kMedium: return "Medium";
+        case AssistantThinking::kHigh: return "High";
+        default: return "Model default";
+    }
+}
 
 // Drops the session copy of an endpoint's key, if there is one.
 void
@@ -351,11 +415,43 @@ SettingsPanel::RenderAssistantSettings()
     ImGui::TextUnformatted("Assistant");
     ImGui::Separator();
     ImGui::TextWrapped(
-        "OpenAI-compatible chat endpoint. The key entered below is stored in "
-        "the OS credential store, never in the settings file. The model is "
-        "picked in the Ask Optiq header.");
+        "Chat endpoint: OpenAI, Anthropic, xAI, Ollama, llama.cpp, LM Studio, or "
+        "any OpenAI-compatible server or gateway. The key entered below is "
+        "stored in the OS credential store, never in the settings file. The "
+        "model is picked in the Ask Optiq header.");
 
-    const float label_width = ImGui::CalcTextSize("URL").x + 2.0f * style.ItemSpacing.x;
+    float label_width = 0.0f;
+    for(const char* label : { "URL", "Preset", "API", "Thinking", "Context" })
+    {
+        label_width = std::max(label_width, ImGui::CalcTextSize(label).x);
+    }
+    label_width += 2.0f * style.ItemSpacing.x;
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Preset");
+    ImGui::SameLine(label_width);
+    ImGui::SetNextItemWidth(-1.0f);
+    PushComboStyles();
+    if(ImGui::BeginCombo("##assistant_preset", "Fill in a provider's URL..."))
+    {
+        for(const assistant_preset_t& preset : ASSISTANT_PRESETS)
+        {
+            if(ImGui::Selectable(preset.label))
+            {
+                provider.endpoint_url = preset.url;
+                provider.api          = AssistantApiId(preset.api);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    PopComboStyles();
+    if(ImGui::IsItemHovered())
+    {
+        SetTooltipStyled(
+            "Sets the URL and API for a common provider. The model is still "
+            "picked in the Ask Optiq header, and a key saved for another host is "
+            "removed when you press OK.");
+    }
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("URL");
@@ -366,12 +462,14 @@ SettingsPanel::RenderAssistantSettings()
     if(ImGui::IsItemHovered())
     {
         SetTooltipStyled(
-            "Base URL, e.g. https://api.openai.com/v1. /chat/completions is "
-            "appended, and a plain-http URL with no path, such as a local "
-            "Ollama, uses /v1. The model is set from the Ask Optiq header. "
-            "That name is the deployment id when the path is /openai or ends "
-            "in /azure, /azure/engines, or /openai/deployments. A path that "
-            "already contains /engines/ or /deployments/ keeps that one.");
+            "Base URL, e.g. https://api.openai.com/v1. The API's route is "
+            "appended: /chat/completions, /responses, /v1/messages for "
+            "Anthropic, or /api/chat for Ollama. A plain-http URL with no path, "
+            "such as a local llama.cpp server, uses /v1. The model is set from "
+            "the Ask Optiq header. That name is the deployment id when the path "
+            "is /openai or ends in /azure, /azure/engines, or "
+            "/openai/deployments. A path that already contains /engines/ or "
+            "/deployments/ keeps that one.");
     }
     // Shown under the field for as long as they apply, not in the tooltip.
     ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
@@ -390,6 +488,99 @@ SettingsPanel::RenderAssistantSettings()
             "URL when you press OK. Put the key in the Key field instead.");
     }
     ImGui::PopStyleColor();
+
+    // Auto is shown with what it picks for this URL, so the choice is visible
+    // before a question is sent.
+    const AssistantApi chosen_api = AssistantApiFromId(provider.api);
+    const AssistantApi auto_api =
+        AssistantResolveApi(AssistantApi::kAuto, provider.endpoint_url);
+    const AssistantApi resolved_api =
+        chosen_api == AssistantApi::kAuto ? auto_api : chosen_api;
+    const std::string auto_label =
+        std::string(ApiLabel(AssistantApi::kAuto)) + " (" + ApiLabel(auto_api) + ")";
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("API");
+    ImGui::SameLine(label_width);
+    ImGui::SetNextItemWidth(-1.0f);
+    PushComboStyles();
+    if(ImGui::BeginCombo("##assistant_api", chosen_api == AssistantApi::kAuto
+                                                ? auto_label.c_str()
+                                                : ApiLabel(chosen_api)))
+    {
+        for(AssistantApi api : ASSISTANT_API_CHOICES)
+        {
+            const char* label =
+                api == AssistantApi::kAuto ? auto_label.c_str() : ApiLabel(api);
+            if(ImGui::Selectable(label, api == chosen_api))
+            {
+                provider.api = AssistantApiId(api);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    PopComboStyles();
+    if(ImGui::IsItemHovered())
+    {
+        SetTooltipStyled(
+            "The request format this endpoint speaks. Auto picks Anthropic "
+            "Messages for api.anthropic.com, OpenAI Responses for api.openai.com, "
+            "Ollama for port 11434, and OpenAI Chat Completions for anything "
+            "else, which is what xAI, llama.cpp, LM Studio, vLLM, Azure, and most "
+            "gateways speak.");
+    }
+
+    const AssistantThinking chosen_thinking = AssistantThinkingFromId(provider.thinking);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Thinking");
+    ImGui::SameLine(label_width);
+    ImGui::SetNextItemWidth(-1.0f);
+    PushComboStyles();
+    if(ImGui::BeginCombo("##assistant_thinking", ThinkingLabel(chosen_thinking)))
+    {
+        for(AssistantThinking thinking : ASSISTANT_THINKING_CHOICES)
+        {
+            if(ImGui::Selectable(ThinkingLabel(thinking), thinking == chosen_thinking))
+            {
+                provider.thinking = AssistantThinkingId(thinking);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    PopComboStyles();
+    if(ImGui::IsItemHovered())
+    {
+        SetTooltipStyled(
+            "How much the model reasons before it answers. Model default sends "
+            "nothing. A model that does not take a thinking setting is asked "
+            "again without it, and the chat says so.");
+    }
+
+    if(resolved_api == AssistantApi::kOllama)
+    {
+        int context = provider.context_window > 0
+                          ? provider.context_window
+                          : ASSISTANT_DEFAULT_OLLAMA_CONTEXT_WINDOW;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Context");
+        ImGui::SameLine(label_width);
+        ImGui::SetNextItemWidth(-1.0f);
+        if(ImGui::InputInt("##assistant_context", &context, ASSISTANT_CONTEXT_WINDOW_STEP,
+                           ASSISTANT_CONTEXT_WINDOW_FAST))
+        {
+            context = std::clamp(context, ASSISTANT_MIN_CONTEXT_WINDOW,
+                                 ASSISTANT_MAX_CONTEXT_WINDOW);
+            provider.context_window =
+                context == ASSISTANT_DEFAULT_OLLAMA_CONTEXT_WINDOW ? 0 : context;
+        }
+        if(ImGui::IsItemHovered())
+        {
+            SetTooltipStyled(
+                "Ollama's context window, in tokens. Ollama drops whatever does not "
+                "fit without saying so, so a window too small for the prompt and "
+                "tool list leaves the model answering without them. A larger one "
+                "takes more GPU memory.");
+        }
+    }
 
     ImGui::Dummy(ImVec2(0.0f, style.ItemSpacing.y));
     ImGui::TextUnformatted("API key");
@@ -522,9 +713,12 @@ SettingsPanel::ApplyAssistantEdits()
     }
 
     const bool has_draft = HasKeyText(m_assistant_token_draft);
+    // Another API lists its models at another route, in another shape.
+    const bool api_changed = provider != nullptr && saved_provider != nullptr &&
+                             provider->api != saved_provider->api;
     const bool refresh_models =
         provider != nullptr &&
-        (url_changed || has_draft || m_assistant_clear_token ||
+        (url_changed || api_changed || has_draft || m_assistant_clear_token ||
          !m_assistant_orphaned_providers.empty());
 
     // A provider name is its credential-store key. When its origin changes,

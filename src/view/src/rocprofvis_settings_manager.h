@@ -70,10 +70,15 @@ typedef struct LogViewerSettings
     bool visible;
 } LogViewerSettings;
 
-// Chat endpoint. The settings panel asks for URL, model, and API key; how the
-// key and model are presented is worked out from the URL by the client, so
-// nothing about the endpoint shape is stored here.
+// Chat endpoint. The settings panel asks for URL, API, thinking level, and API
+// key, and the model is picked in the Ask Optiq header. The API and thinking
+// level are kept by the names the client gives them, so this file needs no
+// part of the assistant to read or write them.
 constexpr const char* ASSISTANT_DEFAULT_PROVIDER_NAME = "Default";
+// The client's names for "pick the API from the URL" and "send no thinking
+// level".
+constexpr const char* ASSISTANT_DEFAULT_API      = "auto";
+constexpr const char* ASSISTANT_DEFAULT_THINKING = "default";
 
 // One saved endpoint. Name is the credential-store key, not a display label.
 // The model starts empty: there is no model this build may name on its own.
@@ -82,6 +87,13 @@ typedef struct AssistantProvider
     std::string name = ASSISTANT_DEFAULT_PROVIDER_NAME;
     std::string endpoint_url;
     std::string model;
+    // The request format: auto, openai_chat, openai_responses, anthropic, or
+    // ollama.
+    std::string api = ASSISTANT_DEFAULT_API;
+    // default, off, low, medium, or high.
+    std::string thinking = ASSISTANT_DEFAULT_THINKING;
+    // Ollama's context window in tokens. Zero takes the client's default.
+    int32_t context_window = 0;
 } AssistantProvider;
 
 // Fills in an empty name, so a half-written settings file still has a
@@ -389,6 +401,9 @@ constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_MODEL        = "model";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_PROVIDERS    = "providers";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_ACTIVE       = "active";
 constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_NAME         = "name";
+constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_API          = "api";
+constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_THINKING     = "thinking";
+constexpr const char* JSON_KEY_SETTINGS_ASSISTANT_CONTEXT      = "context_window";
 // Set once a file has been saved by a build that no longer writes a model
 // name of its own. While it is absent, a model equal to the old built-in
 // default is cleared on load; choosing that name afterwards keeps it.

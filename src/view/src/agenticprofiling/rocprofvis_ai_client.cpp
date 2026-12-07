@@ -3,7 +3,7 @@
 
 #include "rocprofvis_ai_client.h"
 
-#include "rocprofvis_ai_tool_schema.h"
+#include "rocprofvis_ai_api.h"
 
 // Vendored single-header library; it does not compile clean at /W4.
 #ifdef _MSC_VER
@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -80,6 +81,26 @@ constexpr char ASSISTANT_MODELS_SUFFIX[]           = "/models";
 constexpr char ASSISTANT_GATEWAY_MODELS_PATH[]     = "/v1/models";
 constexpr char ASSISTANT_SELF_HOSTED_API_PATH[]    = "/v1";
 
+// Anthropic's "overloaded", which it asks to be tried again like a 503.
+constexpr int ASSISTANT_HTTP_OVERLOADED = 529;
+
+// The routes of the other APIs, appended to the configured base.
+constexpr char ASSISTANT_RESPONSES_SUFFIX[]          = "/responses";
+constexpr char ASSISTANT_ANTHROPIC_API_PATH[]        = "/v1";
+constexpr char ASSISTANT_ANTHROPIC_MESSAGES_SUFFIX[] = "/messages";
+constexpr char ASSISTANT_OLLAMA_API_PATH[]           = "/api";
+constexpr char ASSISTANT_OLLAMA_CHAT_SUFFIX[]        = "/chat";
+constexpr char ASSISTANT_OLLAMA_TAGS_SUFFIX[]        = "/tags";
+
+// What kAuto recognises: the two vendors' own hosts, and Ollama's port.
+constexpr char ASSISTANT_ANTHROPIC_HOST[] = "api.anthropic.com";
+constexpr char ASSISTANT_OPENAI_HOST[]    = "api.openai.com";
+constexpr char ASSISTANT_OLLAMA_PORT[]    = ":11434";
+
+// Each retry leaves out one more optional part, so the shape runs out long
+// before this; it only bounds the loop should that ever stop being true.
+constexpr int ASSISTANT_MAX_SHAPE_RETRIES = 8;
+
 // A model list is one small GET, so a host that is slow to give one is not
 // worth waiting on. These also bound how long quitting waits on a lookup.
 constexpr int ASSISTANT_CATALOG_CONNECT_TIMEOUT_SECONDS = 3;
@@ -92,11 +113,6 @@ constexpr size_t ASSISTANT_CATALOG_MAX_BYTES    = 8 * 1024 * 1024;
 constexpr size_t ASSISTANT_MAX_LISTED_MODELS    = 1000;
 constexpr size_t ASSISTANT_MAX_MODEL_NAME_BYTES = 256;
 
-// How many tools one reply may ask for. Generous next to what an investigation
-// actually needs, and a ceiling on how much work a single malformed or hostile
-// response can start. The inline "harmony" path below has its own, smaller cap.
-constexpr size_t ASSISTANT_MAX_TOOL_CALLS_PER_ROUND = 16;
-
 // A transient failure gets one more try, after a short wait the endpoint can
 // lengthen with Retry-After, up to the cap.
 constexpr int ASSISTANT_RETRY_WAIT_SECONDS      = 2;
@@ -106,15 +122,8 @@ constexpr int ASSISTANT_RETRY_POLL_MILLISECONDS = 100;
 // would only double the wait.
 constexpr int ASSISTANT_RETRY_FAST_FAILURE_SECONDS = 10;
 
-// Some reasoning models fill in a reasoning effort when the request names none,
-// and their chat route then refuses function tools. Naming the effort none is
-// the way round that their error offers. Only the start of the error body is
-// searched: the wording sits there, and a page of anything else is not it.
-constexpr char   ASSISTANT_REASONING_EFFORT_FIELD[]   = "reasoning_effort";
-constexpr char   ASSISTANT_REASONING_EFFORT_NONE[]    = "none";
-constexpr size_t ASSISTANT_REASONING_ERROR_SCAN_BYTES = 4096;
-
 // Stock OpenAI: the key is a bearer token and the model is named in the body.
+// Ollama takes a bearer token too, when a proxy in front of it wants one.
 constexpr char ASSISTANT_OPENAI_AUTH_HEADER[] = "Authorization";
 constexpr char ASSISTANT_OPENAI_AUTH_PREFIX[] = "Bearer ";
 
@@ -123,18 +132,10 @@ constexpr char ASSISTANT_OPENAI_AUTH_PREFIX[] = "Bearer ";
 constexpr char ASSISTANT_AZURE_AUTH_HEADER[]      = "Ocp-Apim-Subscription-Key";
 constexpr char ASSISTANT_AZURE_OPENAI_API_VERSION[] = "2024-09-01-preview";
 
-// max_completion_tokens also covers reasoning tokens, which are billed but
-// never returned, so it has to pay for the thinking as well as the prose. Too
-// low and a reasoning model spends the whole allowance thinking and answers
-// with nothing.
-constexpr int ASSISTANT_MAX_COMPLETION_TOKENS = 16384;
-
-// Azure's max_tokens counts visible output only, and deployments cap it far
-// lower than the budget above, so asking for that much is a 400.
-constexpr int ASSISTANT_MAX_OUTPUT_TOKENS = 4096;
-
-// A malformed reply could otherwise name an unbounded number of tools.
-constexpr size_t ASSISTANT_MAX_HARMONY_CALLS = 4;
+// Anthropic: the key is x-api-key, and every request names the API version.
+constexpr char ASSISTANT_ANTHROPIC_AUTH_HEADER[]    = "x-api-key";
+constexpr char ASSISTANT_ANTHROPIC_VERSION_HEADER[] = "anthropic-version";
+constexpr char ASSISTANT_ANTHROPIC_VERSION[]        = "2023-06-01";
 
 // Largest reply read. A real one is far smaller; this stops a URL that points at
 // something other than a chat endpoint from buffering the 100 MB httplib allows.
@@ -565,6 +566,79 @@ OriginIsWellFormed(const std::string& origin)
            origin[close + 1] == ':';
 }
 
+// Takes a route the user pasted with the base off its end, so the route is
+// appended exactly once.
+void
+StripSuffix(std::string& base_url, const std::string& suffix)
+{
+    if(EndsWith(base_url, suffix.c_str()))
+    {
+        base_url.resize(base_url.size() - suffix.size());
+    }
+}
+
+// The Responses URL: the base, less a pasted /chat/completions, plus /responses.
+std::string
+ResponsesUrl(std::string base_url, EndpointFlavour flavour)
+{
+    std::string query = TakeQuery(base_url);
+    if(flavour != EndpointFlavour::kAzure)
+    {
+        AddSelfHostedApiPath(base_url);
+    }
+    StripSuffix(base_url, ASSISTANT_CHAT_COMPLETIONS_SUFFIX);
+    if(!EndsWith(base_url, ASSISTANT_RESPONSES_SUFFIX))
+    {
+        base_url += ASSISTANT_RESPONSES_SUFFIX;
+    }
+    EnsureAzureOpenAiVersion(base_url, query);
+    return base_url + query;
+}
+
+// Anthropic's API sits under /v1 at its host. A base that already ends in /v1
+// keeps it, and a pasted /messages or /models is not doubled.
+std::string
+AnthropicApiBase(std::string base_url, std::string& query_out)
+{
+    query_out = TakeQuery(base_url);
+    StripSuffix(base_url, ASSISTANT_ANTHROPIC_MESSAGES_SUFFIX);
+    StripSuffix(base_url, ASSISTANT_MODELS_SUFFIX);
+    if(!EndsWith(base_url, ASSISTANT_ANTHROPIC_API_PATH))
+    {
+        base_url += ASSISTANT_ANTHROPIC_API_PATH;
+    }
+    return base_url;
+}
+
+std::string
+AnthropicMessagesUrl(const std::string& base_url)
+{
+    std::string query;
+    return AnthropicApiBase(base_url, query) + ASSISTANT_ANTHROPIC_MESSAGES_SUFFIX + query;
+}
+
+// Ollama's native API sits under /api at the server's root. A base pasted with
+// /api, one of its routes, or the OpenAI-compatible /v1 comes back to the root.
+std::string
+OllamaApiBase(std::string base_url, std::string& query_out)
+{
+    query_out             = TakeQuery(base_url);
+    const std::string api = ASSISTANT_OLLAMA_API_PATH;
+    StripSuffix(base_url, api + ASSISTANT_OLLAMA_CHAT_SUFFIX);
+    StripSuffix(base_url, api + ASSISTANT_OLLAMA_TAGS_SUFFIX);
+    StripSuffix(base_url, api);
+    StripSuffix(base_url, ASSISTANT_CHAT_COMPLETIONS_SUFFIX);
+    StripSuffix(base_url, ASSISTANT_SELF_HOSTED_API_PATH);
+    return base_url + api;
+}
+
+std::string
+OllamaChatUrl(const std::string& base_url)
+{
+    std::string query;
+    return OllamaApiBase(base_url, query) + ASSISTANT_OLLAMA_CHAT_SUFFIX + query;
+}
+
 std::string
 JsonString(jt::Json& node, const char* key)
 {
@@ -573,279 +647,6 @@ JsonString(jt::Json& node, const char* key)
         return std::string();
     }
     return node[key].getString();
-}
-
-// Reads a non-negative token count. Usage numbers arrive as ints from a stock
-// endpoint and as doubles from others, and a count a 32-bit int cannot hold is
-// rejected rather than wrapped.
-bool
-JsonCount(jt::Json& node, const char* key, int& out)
-{
-    if(!node.contains(key))
-    {
-        return false;
-    }
-    jt::Json& value = node[key];
-    double    raw   = 0.0;
-    if(value.isLong())
-    {
-        raw = static_cast<double>(value.getLong());
-    }
-    else if(value.isDouble())
-    {
-        raw = value.getDouble();
-    }
-    else
-    {
-        return false;
-    }
-    if(!std::isfinite(raw) || raw < 0.0 || raw > static_cast<double>(INT32_MAX))
-    {
-        return false;
-    }
-    out = static_cast<int>(raw);
-    return true;
-}
-
-// Copies the usage object when the endpoint sent one. Missing fields stay zero.
-// A body with no usage object leaves has_usage false, which is what a local
-// server that does not count tokens looks like.
-void
-ReadUsage(jt::Json& root, AssistantChatResult& result)
-{
-    if(!root.contains("usage") || !root["usage"].isObject())
-    {
-        return;
-    }
-    jt::Json&  usage      = root["usage"];
-    const bool has_prompt = JsonCount(usage, "prompt_tokens", result.prompt_tokens);
-    const bool has_completion =
-        JsonCount(usage, "completion_tokens", result.completion_tokens);
-    if(!has_prompt && !has_completion)
-    {
-        return;
-    }
-    result.has_usage = true;
-    if(usage.contains("prompt_tokens_details") &&
-       usage["prompt_tokens_details"].isObject())
-    {
-        result.has_cached_tokens = JsonCount(usage["prompt_tokens_details"],
-                                             "cached_tokens", result.cached_tokens);
-    }
-}
-
-// "content" is either a plain string or a list of {"text": "..."} parts.
-std::string
-JoinContent(jt::Json& content)
-{
-    if(content.isString())
-    {
-        return content.getString();
-    }
-    if(!content.isArray())
-    {
-        return std::string();
-    }
-
-    std::string joined;
-    for(jt::Json& part : content.getArray())
-    {
-        if(part.isString())
-        {
-            joined += part.getString();
-        }
-        else if(part.isObject())
-        {
-            joined += JsonString(part, "text");
-        }
-    }
-    return joined;
-}
-
-// Reads the balanced {...} starting at or after "from", skipping braces that sit
-// inside string literals.
-bool
-ExtractJsonObject(const std::string& text, size_t from, std::string& object_out,
-                  size_t& end_out)
-{
-    const size_t open = text.find('{', from);
-    if(open == std::string::npos)
-    {
-        return false;
-    }
-
-    int  depth     = 0;
-    bool in_string = false;
-    bool escaped   = false;
-    for(size_t i = open; i < text.size(); ++i)
-    {
-        const char c = text[i];
-        if(in_string)
-        {
-            if(escaped)
-            {
-                escaped = false;
-            }
-            else if(c == '\\')
-            {
-                escaped = true;
-            }
-            else if(c == '"')
-            {
-                in_string = false;
-            }
-            continue;
-        }
-
-        if(c == '"')
-        {
-            in_string = true;
-        }
-        else if(c == '{')
-        {
-            ++depth;
-        }
-        else if(c == '}')
-        {
-            --depth;
-            if(depth == 0)
-            {
-                object_out = text.substr(open, i - open + 1);
-                end_out    = i + 1;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-// Some models answer in the "harmony" format, which names tools inline instead
-// of filling in tool_calls, e.g. "to=functions.get_summary {...}". A single
-// reply can name several, so walk the whole string.
-void
-ParseHarmonyToolCalls(const std::string& content, std::vector<AssistantToolCall>& calls)
-{
-    const std::string marker           = "to=";
-    const std::string functions_prefix = "functions.";
-
-    size_t search = 0;
-    while(calls.size() < ASSISTANT_MAX_HARMONY_CALLS)
-    {
-        const size_t marker_pos = content.find(marker, search);
-        if(marker_pos == std::string::npos)
-        {
-            return;
-        }
-
-        // "to=" inside a longer word, flag or URL query ("--to=json", "goto=x",
-        // "?to=abc") is the model's prose, not a call.
-        const char before = (marker_pos > 0) ? content[marker_pos - 1] : ' ';
-        if(std::isalnum(static_cast<unsigned char>(before)) != 0 || before == '_' ||
-           before == '-' || before == '?' || before == '&')
-        {
-            search = marker_pos + marker.size();
-            continue;
-        }
-
-        size_t start = marker_pos + marker.size();
-        if(content.compare(start, functions_prefix.size(), functions_prefix) == 0)
-        {
-            start += functions_prefix.size();
-        }
-
-        size_t end = start;
-        while(end < content.size() &&
-              (std::isalnum(static_cast<unsigned char>(content[end])) != 0 ||
-               content[end] == '_'))
-        {
-            ++end;
-        }
-        if(end == start)
-        {
-            search = marker_pos + marker.size();
-            continue;
-        }
-
-        AssistantToolCall call;
-        call.name      = content.substr(start, end - start);
-        call.id        = "harmony_" + std::to_string(calls.size() + 1);
-        call.arguments = "{}";
-
-        // Only take an argument object that appears before the next tool name;
-        // anything later belongs to that call, not this one.
-        const size_t next_marker = content.find(marker, end);
-        const size_t brace       = content.find('{', end);
-        std::string  object;
-        size_t       object_end = end;
-        if(brace != std::string::npos &&
-           (next_marker == std::string::npos || brace < next_marker) &&
-           ExtractJsonObject(content, end, object, object_end))
-        {
-            call.arguments = object;
-            search         = object_end;
-        }
-        else
-        {
-            search = end;
-        }
-        calls.push_back(call);
-    }
-}
-
-// Reads the standard tool_calls array off an assistant message.
-void
-ParseToolCalls(jt::Json& message, std::vector<AssistantToolCall>& calls)
-{
-    if(!message.contains("tool_calls") || !message["tool_calls"].isArray())
-    {
-        return;
-    }
-
-    std::vector<jt::Json>& nodes = message["tool_calls"].getArray();
-    calls.reserve(std::min(nodes.size(), ASSISTANT_MAX_TOOL_CALLS_PER_ROUND));
-    for(size_t i = 0; i < nodes.size(); ++i)
-    {
-        // A round is one batch of tools the panel runs before answering, so an
-        // endpoint returning hundreds would turn one reply into a long run of
-        // queries against the trace. Take what a real round needs and drop the
-        // rest; the model can ask again next round.
-        if(calls.size() >= ASSISTANT_MAX_TOOL_CALLS_PER_ROUND)
-        {
-            spdlog::warn("Assistant reply carried {} tool calls; using the first {}",
-                         nodes.size(), ASSISTANT_MAX_TOOL_CALLS_PER_ROUND);
-            break;
-        }
-
-        jt::Json& node = nodes[i];
-        if(!node.isObject() || !node.contains("function"))
-        {
-            continue;
-        }
-
-        jt::Json&         function = node["function"];
-        AssistantToolCall call;
-        call.name = JsonString(function, "name");
-        if(call.name.empty())
-        {
-            continue;
-        }
-
-        call.id = JsonString(node, "id");
-        if(call.id.empty())
-        {
-            call.id = "call_" + std::to_string(i + 1);
-        }
-
-        call.arguments = "{}";
-        // A null stands for "no arguments" and keeps the empty object.
-        if(function.contains("arguments") && !function["arguments"].isNull())
-        {
-            jt::Json& arguments = function["arguments"];
-            call.arguments =
-                arguments.isString() ? arguments.getString() : arguments.toString();
-        }
-        calls.push_back(call);
-    }
 }
 
 // Cuts a provider's message to ASSISTANT_MAX_ERROR_BYTES, backing off to the
@@ -859,196 +660,6 @@ ClampErrorText(std::string text)
         text += ASSISTANT_TRUNCATION_MARK;
     }
     return text;
-}
-
-// Pulls the provider's error message out of a response body, if it is one.
-// Uncut: ScrubErrorText bounds it once the key has been blanked.
-std::string
-ErrorText(jt::Json& root)
-{
-    // Some gateways send "error": null beside a perfectly good reply.
-    if(root.contains("error") && !root["error"].isNull())
-    {
-        jt::Json& error = root["error"];
-        if(error.isString())
-        {
-            return error.getString();
-        }
-        const std::string message = JsonString(error, "message");
-        return message.empty() ? "The endpoint returned an error." : message;
-    }
-    // A rejected key can come back as a bare {"message": "..."}.
-    if(!root.contains("choices"))
-    {
-        return JsonString(root, "message");
-    }
-    return std::string();
-}
-
-// Turns a chat-completions body into a reply, tool calls, or an error.
-// allow_tool_calls is false on the answer round, where tools were not offered:
-// any "to=" in the prose there is the model's own text, not a call.
-void
-ParseChatCompletion(jt::Json& root, bool allow_tool_calls, AssistantChatResult& result)
-{
-    result.error = ErrorText(root);
-    if(!result.error.empty())
-    {
-        return;
-    }
-    // Read before the choices checks. A length-limit body still carries usage,
-    // and that count is worth keeping even when the reply itself is unusable.
-    ReadUsage(root, result);
-
-    if(!root.contains("choices") || !root["choices"].isArray() ||
-       root["choices"].getArray().empty())
-    {
-        result.error = "The endpoint returned no choices. Check that the URL is an "
-                       "OpenAI-compatible chat endpoint.";
-        return;
-    }
-
-    jt::Json& choice     = root["choices"].getArray()[0];
-    result.finish_reason = JsonString(choice, "finish_reason");
-
-    if(!choice.contains("message") || !choice["message"].isObject())
-    {
-        result.reply = JsonString(choice, "text");
-    }
-    else
-    {
-        jt::Json& message = choice["message"];
-        if(allow_tool_calls)
-        {
-            ParseToolCalls(message, result.tool_calls);
-        }
-        if(message.contains("content"))
-        {
-            result.reply = JoinContent(message["content"]);
-        }
-
-        if(allow_tool_calls && result.tool_calls.empty())
-        {
-            ParseHarmonyToolCalls(result.reply, result.tool_calls);
-            if(!result.tool_calls.empty())
-            {
-                // What is left is the model's own commentary on the call it is
-                // about to make, not an answer.
-                result.reply.clear();
-            }
-        }
-        if(result.reply.empty() && result.tool_calls.empty())
-        {
-            result.reply = JsonString(message, "reasoning");
-        }
-    }
-
-    if(result.reply.empty() && result.tool_calls.empty())
-    {
-        result.error =
-            (result.finish_reason == "length")
-                ? "The model hit the token limit before it finished. Try again."
-                : "The model returned an empty answer.";
-    }
-}
-
-// A copy of text with the key blanked. Nothing the model reads may carry it,
-// whether a script printed it, a trace recorded it, or the user typed it.
-std::string
-WithoutKey(const std::string& api_token, std::string text)
-{
-    AssistantRedactKey(api_token, text);
-    return text;
-}
-
-// Serializes one conversation message the way the chat API expects it.
-jt::Json
-MessageToJson(const AssistantMessage& message, const std::string& api_token)
-{
-    jt::Json json;
-    json["role"]    = message.role;
-    json["content"] = WithoutKey(api_token, message.content);
-
-    if(message.role == "tool")
-    {
-        json["tool_call_id"] = message.tool_call_id;
-        if(!message.name.empty())
-        {
-            json["name"] = message.name;
-        }
-        return json;
-    }
-
-    for(size_t i = 0; i < message.tool_calls.size(); ++i)
-    {
-        const AssistantToolCall& call = message.tool_calls[i];
-        json["tool_calls"][i]["id"]                    = call.id;
-        json["tool_calls"][i]["type"]                  = "function";
-        json["tool_calls"][i]["function"]["name"]      = call.name;
-        json["tool_calls"][i]["function"]["arguments"] =
-            call.arguments.empty() ? std::string("{}")
-                                   : WithoutKey(api_token, call.arguments);
-    }
-    return json;
-}
-
-// Builds the whole request body: model, budget, conversation, and tool schema.
-// temperature is deliberately absent - reasoning models reject a non-default
-// one. reasoning_effort is too, so every model keeps its own default effort,
-// unless without_reasoning: the route refused tools beside that default.
-jt::Json
-BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour,
-                 bool without_reasoning)
-{
-    jt::Json body;
-    // Azure names the deployment in the path, and a model beside it is ignored
-    // at best and a 400 at worst, so let the path win rather than making the
-    // user empty the field to match the endpoint.
-    if(flavour == EndpointFlavour::kOpenAi)
-    {
-        // Same trim as the Azure path. A pasted model can end in a newline,
-        // and that would be sent as a different model name.
-        body["model"] = Core::String::trim_copy(request.model);
-    }
-    // Azure's API version predates max_completion_tokens and rejects it.
-    if(flavour == EndpointFlavour::kAzure)
-    {
-        body["max_tokens"] = ASSISTANT_MAX_OUTPUT_TOKENS;
-    }
-    else
-    {
-        body["max_completion_tokens"] = ASSISTANT_MAX_COMPLETION_TOKENS;
-    }
-
-    for(size_t i = 0; i < request.messages.size(); ++i)
-    {
-        body["messages"][i] = MessageToJson(request.messages[i], request.api_token);
-    }
-    if(request.enable_tools)
-    {
-        body["tools"]       = BuildAssistantToolsJson(request.compute_tools);
-        body["tool_choice"] = "auto";
-    }
-    if(without_reasoning)
-    {
-        body[ASSISTANT_REASONING_EFFORT_FIELD] = ASSISTANT_REASONING_EFFORT_NONE;
-    }
-    return body;
-}
-
-// Describes a response that arrived but was not usable JSON.
-std::string
-ResponseError(int status, const std::string& body)
-{
-    if(status >= ASSISTANT_FIRST_ERROR_STATUS)
-    {
-        return "The endpoint returned HTTP " + std::to_string(status) + ".";
-    }
-    if(body.empty())
-    {
-        return "The endpoint returned an empty response.";
-    }
-    return "The endpoint did not return JSON. Check the URL.";
 }
 
 // Seconds to wait before trying a request that started at "started" once more,
@@ -1070,7 +681,8 @@ RetryWaitSeconds(const httplib::Result&                       response,
     if(response->status != ASSISTANT_HTTP_TOO_MANY_REQUESTS &&
        response->status != ASSISTANT_HTTP_BAD_GATEWAY &&
        response->status != ASSISTANT_HTTP_SERVICE_UNAVAILABLE &&
-       response->status != ASSISTANT_HTTP_GATEWAY_TIMEOUT)
+       response->status != ASSISTANT_HTTP_GATEWAY_TIMEOUT &&
+       response->status != ASSISTANT_HTTP_OVERLOADED)
     {
         return 0;
     }
@@ -1089,19 +701,6 @@ RetryWaitSeconds(const httplib::Result&                       response,
     }
     return (seconds == 0) ? ASSISTANT_RETRY_WAIT_SECONDS
                           : std::min(seconds, ASSISTANT_RETRY_WAIT_MAX_SECONDS);
-}
-
-// Whether a 400 says the route refuses function tools beside a reasoning
-// effort. Told by what it names rather than by model, so any model that answers
-// this way is handled the same.
-bool
-RefusesToolsBesideReasoning(const std::string& body)
-{
-    const std::string head =
-        Core::String::to_lower_copy(body.substr(0, ASSISTANT_REASONING_ERROR_SCAN_BYTES));
-    return head.find(ASSISTANT_REASONING_EFFORT_FIELD) != std::string::npos &&
-           head.find("tool") != std::string::npos &&
-           head.find("supported") != std::string::npos;
 }
 
 // The chat routes, by URL and model, that refused tools beside their default
@@ -1134,6 +733,45 @@ RememberToolsWithoutReasoning(const std::string& route)
     tools_without_reasoning_t&  known = ToolsWithoutReasoning();
     std::lock_guard<std::mutex> lock(known.mutex);
     known.routes.insert(route);
+}
+
+// The shape each route and model answered with this session, so its later
+// rounds start there instead of being refused again. Dropped tools are not
+// kept: without them the model cannot read the trace, and a refusal can be
+// about one conversation - another model's tool call ids in its history - so
+// they are offered again next round.
+struct remembered_shapes_t
+{
+    std::mutex                                       mutex;
+    std::map<std::string, assistant_request_shape_t> routes;
+};
+
+remembered_shapes_t&
+RememberedShapes()
+{
+    static remembered_shapes_t known;
+    return known;
+}
+
+assistant_request_shape_t
+RouteShape(const std::string& route)
+{
+    remembered_shapes_t&        known = RememberedShapes();
+    std::lock_guard<std::mutex> lock(known.mutex);
+    const std::map<std::string, assistant_request_shape_t>::const_iterator found =
+        known.routes.find(route);
+    return found == known.routes.end() ? assistant_request_shape_t() : found->second;
+}
+
+void
+RememberRouteShape(const std::string& route, assistant_request_shape_t shape)
+{
+    shape.omit_tools = false;
+    // Kept apart, by RememberToolsWithoutReasoning.
+    shape.without_reasoning = false;
+    remembered_shapes_t&        known = RememberedShapes();
+    std::lock_guard<std::mutex> lock(known.mutex);
+    known.routes[route] = shape;
 }
 
 // A write into a connection the peer has reset raises SIGPIPE, whose default
@@ -1211,6 +849,7 @@ ScrubErrorText(const std::string& api_token, std::string& error)
 // a concrete origin and path.
 struct ResolvedEndpoint
 {
+    AssistantApi    api     = AssistantApi::kOpenAiChat;
     EndpointFlavour flavour = EndpointFlavour::kOpenAi;
     std::string     url;
     std::string     origin;
@@ -1267,8 +906,21 @@ ResolveEndpoint(const AssistantChatRequest& request, ResolvedEndpoint& endpoint_
     // trailing space there is a deployment name that does not exist.
     const std::string base_url = Core::String::trim_copy(request.endpoint_url);
     const std::string model    = Core::String::trim_copy(request.model);
+    endpoint_out.api     = AssistantResolveApi(request.api, base_url);
     endpoint_out.flavour = FlavourFromUrl(base_url);
-    endpoint_out.url     = ChatCompletionsUrl(base_url, model, endpoint_out.flavour);
+    switch(endpoint_out.api)
+    {
+        case AssistantApi::kOpenAiResponses:
+            endpoint_out.url = ResponsesUrl(base_url, endpoint_out.flavour);
+            break;
+        case AssistantApi::kAnthropic:
+            endpoint_out.url = AnthropicMessagesUrl(base_url);
+            break;
+        case AssistantApi::kOllama: endpoint_out.url = OllamaChatUrl(base_url); break;
+        default:
+            endpoint_out.url = ChatCompletionsUrl(base_url, model, endpoint_out.flavour);
+            break;
+    }
     if(endpoint_out.url.empty())
     {
         return ASSISTANT_MISSING_DEPLOYMENT_ERROR;
@@ -1293,17 +945,26 @@ ResolveEndpoint(const AssistantChatRequest& request, ResolvedEndpoint& endpoint_
     return AssistantBlankModelReason(base_url, request.model, false);
 }
 
-// The auth header this endpoint shape expects, or none when no key is set.
+// The headers this API and endpoint shape expect: the key in the header it
+// takes, when one is set, and Anthropic's version, which it requires always.
 httplib::Headers
-AuthHeaders(const std::string& api_token, EndpointFlavour flavour)
+AuthHeaders(const std::string& api_token, AssistantApi api, EndpointFlavour flavour)
 {
     httplib::Headers headers;
+    if(api == AssistantApi::kAnthropic)
+    {
+        headers.emplace(ASSISTANT_ANTHROPIC_VERSION_HEADER, ASSISTANT_ANTHROPIC_VERSION);
+    }
     // Without the whitespace a paste brings along: httplib refuses a header
     // value that ends in a space or newline, so every request would fail.
     std::string token = Core::String::trim_copy(api_token);
     if(!token.empty())
     {
-        if(flavour == EndpointFlavour::kAzure)
+        if(api == AssistantApi::kAnthropic)
+        {
+            headers.emplace(ASSISTANT_ANTHROPIC_AUTH_HEADER, token);
+        }
+        else if(flavour == EndpointFlavour::kAzure && api != AssistantApi::kOllama)
         {
             headers.emplace(ASSISTANT_AZURE_AUTH_HEADER, token);
         }
@@ -1330,8 +991,8 @@ WipeAuthHeaders(httplib::Headers& headers)
 
 // Turns a response that did arrive into a reply or an error.
 void
-InterpretResponse(const httplib::Response& response, bool allow_tool_calls,
-                  AssistantChatResult& result)
+InterpretResponse(const httplib::Response& response, AssistantApi api,
+                  bool allow_tool_calls, AssistantChatResult& result)
 {
     if(response.status >= ASSISTANT_FIRST_REDIRECT_STATUS &&
        response.status < ASSISTANT_FIRST_ERROR_STATUS)
@@ -1339,36 +1000,29 @@ InterpretResponse(const httplib::Response& response, bool allow_tool_calls,
         result.error = ASSISTANT_REDIRECT_ERROR;
         return;
     }
-
-    std::pair<jt::Json::Status, jt::Json> parsed = jt::Json::parse(response.body);
-    if(parsed.first != jt::Json::success)
-    {
-        result.error = ResponseError(response.status, response.body);
-        spdlog::warn("Assistant response was not JSON (HTTP {}, {} bytes)",
-                     response.status, response.body.size());
-    }
-    else
-    {
-        ParseChatCompletion(parsed.second, allow_tool_calls, result);
-        // Lead with the status so a throttle, a bad key and a wrong URL do not
-        // read alike, then the provider's own words if it sent any.
-        if(!result.error.empty() && response.status >= ASSISTANT_FIRST_ERROR_STATUS)
-        {
-            const std::string detail = ErrorText(parsed.second);
-            result.error = "The endpoint returned HTTP " +
-                           std::to_string(response.status) +
-                           (detail.empty() ? std::string(".") : ": " + detail);
-        }
-    }
+    AssistantInterpretBody(api, response.status, response.body, allow_tool_calls,
+                           result);
 }
 
 // Where the endpoint lists its models. An OpenAI-style list sits beside the
 // chat route. An Azure-style URL is usually a gateway, which lists the names
-// its deployments take at the host's /v1/models.
+// its deployments take at the host's /v1/models. Anthropic lists at /v1/models
+// and Ollama at /api/tags.
 std::string
-ModelCatalogUrl(std::string base_url, EndpointFlavour flavour)
+ModelCatalogUrl(std::string base_url, AssistantApi api, EndpointFlavour flavour)
 {
+    if(api == AssistantApi::kAnthropic)
+    {
+        std::string query;
+        return AnthropicApiBase(base_url, query) + ASSISTANT_MODELS_SUFFIX + query;
+    }
+    if(api == AssistantApi::kOllama)
+    {
+        std::string query;
+        return OllamaApiBase(base_url, query) + ASSISTANT_OLLAMA_TAGS_SUFFIX + query;
+    }
     const std::string query = TakeQuery(base_url);
+    StripSuffix(base_url, ASSISTANT_RESPONSES_SUFFIX);
     if(flavour == EndpointFlavour::kAzure)
     {
         std::string origin;
@@ -1399,27 +1053,35 @@ IsModelName(const std::string& name)
            });
 }
 
-// The ids of an OpenAI-style list, {"data": [{"id": ...}, ...]}, in the order
-// a person scans them, without repeats or anything that is not a usable name.
+// The names in a model list, in the order a person scans them, without repeats
+// or anything that is not a usable name. OpenAI and Anthropic answer
+// {"data": [{"id": ...}, ...]}; Ollama answers {"models": [{"name": ...}, ...]}.
 std::vector<std::string>
 ParseModelCatalog(const std::string& body)
 {
     std::vector<std::string>              models;
     std::pair<jt::Json::Status, jt::Json> parsed = jt::Json::parse(body);
     jt::Json&                             root   = parsed.second;
-    if(parsed.first != jt::Json::success || !root.isObject() || !root.contains("data") ||
-       !root["data"].isArray())
+    if(parsed.first != jt::Json::success || !root.isObject())
+    {
+        return models;
+    }
+    const bool  openai_shape = root.contains("data") && root["data"].isArray();
+    const char* list_key     = openai_shape ? "data" : "models";
+    const char* name_key     = openai_shape ? "id" : "name";
+    if(!root.contains(list_key) || !root[list_key].isArray())
     {
         return models;
     }
 
-    for(jt::Json& entry : root["data"].getArray())
+    for(jt::Json& entry : root[list_key].getArray())
     {
         if(models.size() >= ASSISTANT_MAX_LISTED_MODELS)
         {
             break;
         }
-        const std::string id = entry.isObject() ? JsonString(entry, "id") : std::string();
+        const std::string id =
+            entry.isObject() ? JsonString(entry, name_key) : std::string();
         if(IsModelName(id))
         {
             models.push_back(id);
@@ -1539,12 +1201,14 @@ ReleaseModelCatalogClient(
 // receiver is where a cancel lands once the response has started.
 std::vector<std::string>
 FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
+                  AssistantApi                                              api,
                   const std::shared_ptr<assistant_model_catalog_request_t>& request)
 {
     const model_catalog_finish_t finish{ request };
     const std::string            base_url = Core::String::trim_copy(endpoint_url);
+    const AssistantApi           resolved = AssistantResolveApi(api, base_url);
     const EndpointFlavour        flavour  = FlavourFromUrl(base_url);
-    std::string                  url      = ModelCatalogUrl(base_url, flavour);
+    std::string                  url      = ModelCatalogUrl(base_url, resolved, flavour);
     std::string                  origin;
     std::string                  path;
     if(url.empty() || !SplitUrl(url, origin, path) ||
@@ -1570,9 +1234,12 @@ FetchModelCatalog(const std::string& endpoint_url, const std::string& api_token,
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    std::string      token = Core::String::trim_copy(api_token);
-    httplib::Headers headers =
-        OriginMayCarryToken(origin) ? AuthHeaders(token, flavour) : httplib::Headers();
+    std::string token = Core::String::trim_copy(api_token);
+    if(!OriginMayCarryToken(origin))
+    {
+        AssistantWipeSecret(token);
+    }
+    httplib::Headers headers = AuthHeaders(token, resolved, flavour);
     struct secret_cleanup_t
     {
         std::string&      token;
@@ -1685,6 +1352,49 @@ AssistantUrlIsCleartext(const std::string& url)
 {
     const std::string origin = AssistantUrlOrigin(url);
     return origin.compare(0, 7, "http://") == 0 && !OriginIsLoopback(origin);
+}
+
+// Only paths that are Ollama's own count: /api/v1 is how OpenRouter and other
+// OpenAI-compatible gateways mount their API.
+AssistantApi
+AssistantResolveApi(AssistantApi api, const std::string& url)
+{
+    if(api != AssistantApi::kAuto)
+    {
+        return api;
+    }
+    const std::string origin = AssistantUrlOrigin(url);
+    const std::string host   = HostFromOrigin(origin);
+    if(host == ASSISTANT_ANTHROPIC_HOST)
+    {
+        return AssistantApi::kAnthropic;
+    }
+    if(host == ASSISTANT_OPENAI_HOST)
+    {
+        return AssistantApi::kOpenAiResponses;
+    }
+
+    std::string       unused;
+    std::string       path;
+    const std::string trimmed = Core::String::trim_copy(url);
+    if(SplitUrl(trimmed.substr(0, trimmed.find_first_of("?#")), unused, path))
+    {
+        path = Core::String::to_lower_copy(path);
+        while(path.size() > 1 && path.back() == '/')
+        {
+            path.pop_back();
+        }
+    }
+    const std::string ollama_api  = ASSISTANT_OLLAMA_API_PATH;
+    const bool        ollama_path = path == ollama_api ||
+                             path == ollama_api + ASSISTANT_OLLAMA_CHAT_SUFFIX;
+    const bool openai_path = path.compare(0, std::strlen(ASSISTANT_SELF_HOSTED_API_PATH),
+                                          ASSISTANT_SELF_HOSTED_API_PATH) == 0;
+    if(ollama_path || (EndsWith(origin, ASSISTANT_OLLAMA_PORT) && !openai_path))
+    {
+        return AssistantApi::kOllama;
+    }
+    return AssistantApi::kOpenAiChat;
 }
 
 bool
@@ -1844,17 +1554,21 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    httplib::Headers headers = AuthHeaders(request.api_token, endpoint.flavour);
+    httplib::Headers headers =
+        AuthHeaders(request.api_token, endpoint.api, endpoint.flavour);
     // The model goes with the URL: another model behind the same route may take
-    // tools beside its reasoning.
+    // what this one refused.
     const std::string route =
         endpoint.url + '\n' + Core::String::trim_copy(request.model);
-    bool without_reasoning =
-        request.enable_tools && RouteNeedsToolsWithoutReasoning(route);
-    std::string body =
-        BuildRequestBody(request, endpoint.flavour, without_reasoning).toString();
+    assistant_wire_t wire;
+    wire.api                        = endpoint.api;
+    wire.azure                      = endpoint.flavour == EndpointFlavour::kAzure;
+    assistant_request_shape_t shape = RouteShape(route);
+    shape.without_reasoning         = endpoint.api == AssistantApi::kOpenAiChat &&
+                              request.enable_tools && RouteNeedsToolsWithoutReasoning(route);
+    std::string       body     = AssistantBuildRequestBody(request, wire, shape);
     const std::string loggable = LoggableUrl(endpoint.url);
-    spdlog::info("Assistant POST {}", loggable);
+    spdlog::info("Assistant POST {} ({})", loggable, AssistantApiId(endpoint.api));
 
     if(!Adopt(&client))
     {
@@ -1868,8 +1582,11 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     const httplib::UploadProgress unless_cancelled = [this](size_t, size_t) {
         return !Cancelled();
     };
-    httplib::Result response = client.Post(endpoint.path, headers, body,
-                                           ASSISTANT_JSON_CONTENT_TYPE, unless_cancelled);
+    const auto post = [&](const std::string& post_body) {
+        return client.Post(endpoint.path, headers, post_body, ASSISTANT_JSON_CONTENT_TYPE,
+                           unless_cancelled);
+    };
+    httplib::Result response = post(body);
     // The client stays adopted across the retry so Cancel() can stop that too.
     const int wait_seconds = RetryWaitSeconds(response, started);
     if(wait_seconds > 0 && !Cancelled())
@@ -1887,8 +1604,7 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
         }
         if(!Cancelled())
         {
-            response = client.Post(endpoint.path, headers, body,
-                                   ASSISTANT_JSON_CONTENT_TYPE, unless_cancelled);
+            response = post(body);
         }
     }
     // Asked once more with the effort set to none, as such a refusal suggests,
@@ -1896,20 +1612,50 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     // starts without the field again next time. A route that never refuses
     // never sees the field.
     if(response && response->status == ASSISTANT_HTTP_BAD_REQUEST &&
-       request.enable_tools && !without_reasoning && !Cancelled() &&
-       RefusesToolsBesideReasoning(response->body))
+       wire.api == AssistantApi::kOpenAiChat && AssistantSendsTools(request, wire, shape) &&
+       !shape.without_reasoning && !Cancelled() &&
+       AssistantRefusesToolsBesideReasoning(response->body))
     {
         spdlog::info("Assistant endpoint refuses tools beside its default reasoning "
                      "effort; asking again with reasoning_effort none");
-        without_reasoning = true;
-        body = BuildRequestBody(request, endpoint.flavour, without_reasoning)
-                   .toString();
-        response = client.Post(endpoint.path, headers, body, ASSISTANT_JSON_CONTENT_TYPE,
-                               unless_cancelled);
+        shape.without_reasoning = true;
+        body                    = AssistantBuildRequestBody(request, wire, shape);
+        response                = post(body);
         if(response && response->status == ASSISTANT_HTTP_OK)
         {
             RememberToolsWithoutReasoning(route);
         }
+    }
+    // A refusal of an optional part is sent again without it, one part at a
+    // time, until it is answered or nothing optional is left. The refusal the
+    // user sees, when none is answered, is the one for the plainest request.
+    const assistant_request_shape_t first_shape = shape;
+    bool                            adapted     = false;
+    for(int retry = 0; retry < ASSISTANT_MAX_SHAPE_RETRIES && response &&
+                       response->status != ASSISTANT_HTTP_OK && !Cancelled();
+        ++retry)
+    {
+        assistant_request_shape_t plainer = shape;
+        if(!AssistantAdvanceShape(request, wire, response->status, response->body,
+                                  plainer))
+        {
+            break;
+        }
+        spdlog::info("Assistant endpoint refused part of the request (HTTP {}); "
+                     "asking again without it",
+                     response->status);
+        httplib::Result retried = post(AssistantBuildRequestBody(request, wire, plainer));
+        if(!retried)
+        {
+            break;
+        }
+        response = std::move(retried);
+        shape    = plainer;
+        adapted  = true;
+    }
+    if(adapted && response && response->status == ASSISTANT_HTTP_OK)
+    {
+        RememberRouteShape(route, shape);
     }
     Release();
     WipeAuthHeaders(headers);
@@ -1936,11 +1682,21 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
         return result;
     }
 
-    InterpretResponse(*response, request.enable_tools, result);
+    // Calls are read only off a round that offered tools: on the write-up any
+    // "to=" in the prose is the model's own text, not a call.
+    InterpretResponse(*response, wire.api,
+                      request.enable_tools && AssistantSendsTools(request, wire, shape),
+                      result);
+    if(result.error.empty() && adapted)
+    {
+        result.notice = AssistantShapeNotice(request, wire, first_shape, shape);
+    }
     // An endpoint that echoes the key would otherwise put it in the transcript,
     // a toast, the log, and any export, or hand it to a tool as an argument.
     ScrubErrorText(request.api_token, result.error);
     AssistantRedactKey(request.api_token, result.reply);
+    AssistantRedactKey(request.api_token, result.thinking);
+    AssistantRedactKey(request.api_token, result.provider_state);
     for(AssistantToolCall& call : result.tool_calls)
     {
         AssistantRedactKey(request.api_token, call.id);
@@ -2015,7 +1771,7 @@ AssistantModelCatalog::~AssistantModelCatalog()
 
 void
 AssistantModelCatalog::Request(const std::string& endpoint_url,
-                               const std::string& api_token)
+                               const std::string& api_token, AssistantApi api)
 {
     // Only a hash of the key is kept, computed in place without copying it.
     const size_t           first = api_token.find_first_not_of(ASSISTANT_KEY_BLANKS);
@@ -2028,7 +1784,8 @@ AssistantModelCatalog::Request(const std::string& endpoint_url,
     const size_t key_hash = std::hash<std::string_view>()(trimmed_token);
     if(m_lookup.valid())
     {
-        if(m_lookup_url == endpoint_url && m_lookup_key_hash == key_hash)
+        if(m_lookup_url == endpoint_url && m_lookup_key_hash == key_hash &&
+           m_lookup_api == api)
         {
             return;
         }
@@ -2048,6 +1805,7 @@ AssistantModelCatalog::Request(const std::string& endpoint_url,
 
     m_lookup_url      = endpoint_url;
     m_lookup_key_hash = key_hash;
+    m_lookup_api      = api;
     if(Core::String::trim_copy(endpoint_url).empty())
     {
         m_request.reset();
@@ -2060,9 +1818,9 @@ AssistantModelCatalog::Request(const std::string& endpoint_url,
                           std::chrono::seconds(ASSISTANT_CATALOG_TOTAL_TIMEOUT_SECONDS);
     m_lookup = std::async(
         std::launch::async,
-        [endpoint_url, token = api_token, request = m_request]() mutable {
+        [endpoint_url, token = api_token, api, request = m_request]() mutable {
             std::vector<std::string> models =
-                FetchModelCatalog(endpoint_url, token, request);
+                FetchModelCatalog(endpoint_url, token, api, request);
             AssistantWipeSecret(token);
             return models;
         });

@@ -339,6 +339,8 @@ if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 list(APPEND VIEW_FILES
     src/view/src/agenticprofiling/rocprofvis_ai_actions.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_actions.h
+    src/view/src/agenticprofiling/rocprofvis_ai_api.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_api.h
     src/view/src/agenticprofiling/rocprofvis_ai_assistant.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_assistant.h
     src/view/src/agenticprofiling/rocprofvis_ai_assistant_render.cpp
@@ -594,6 +596,7 @@ if(BUILD_TESTING)
         set(ASSISTANT_CLIENT_TEST_NAME ${TARGET_NAME}-assistant-client-tests)
         add_executable(${ASSISTANT_CLIENT_TEST_NAME}
             src/view/test/rocprofvis_ai_client_tests.cpp
+            src/view/src/agenticprofiling/rocprofvis_ai_api.cpp
             src/view/src/agenticprofiling/rocprofvis_ai_client.cpp)
         target_include_directories(${ASSISTANT_CLIENT_TEST_NAME} PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src

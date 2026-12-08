@@ -2709,6 +2709,18 @@ turn starts (`CanAskTrace`, `SendCurrentInput`), with
 behind it. System traces behave the same either way. A new compute path that does not run through one of
 those three needs a guard of its own.
 
+**`roc-optiq-cli` has a gate of its own, `ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI`**,
+a `cmake_dependent_option` that defaults to `ROCPROFVIS_DEVELOPER_MODE`
+and is forced OFF without Ask Optiq. It builds a second, console
+executable that runs Ask Optiq from a terminal, and puts nothing in the
+app: the answer-key and eval sources (`ASK_OPTIQ_EVAL_FILES`) compile
+only into it and the UI tests. The CLI is the whole view run headless on
+Dear ImGui's null backend (`imgui_impl_null`) - no window, GPU, or GLFW -
+so a question goes through the same `AssistantPanel`, tools, settings,
+saved key, and endpoint as one typed into the app. It has to be its own
+executable because `roc-optiq` is a GUI-subsystem program on Windows,
+which a shell neither waits for nor reads stdout from.
+
 Layered, transport at the bottom and the panel at the top:
 
 - `rocprofvis_ai_client.{h,cpp}` - `AssistantChatCall`. One POST over
@@ -2913,6 +2925,52 @@ panel shows as a status line.
   view** on an empty chat, then replaces it with up to three stacked
   next-step buttons from `offer_next_steps`. Clicking a step sends that
   text as the next user message.
+- `rocprofvis_ai_cli.cpp` (with `src/view/inc/rocprofvis_view_cli.h` and
+  `src/app/src/cli_main.cpp`) - `roc-optiq-cli`, built only with
+  `ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI`. `cli_main.cpp` owns the null-backend
+  frame loop and keeps the run from touching the user's setup (no
+  `imgui.ini`, a placeholder texture backend); `AssistantCli` opens one
+  trace through `AppWindow::OpenFile` (restoring the recent-files list
+  afterwards), waits for it to load, and runs one job: `--ask` or
+  `--explain` through `AssistantPanel::AskScripted`, `--tool` straight
+  through `StartAssistantTool` after the same summary warmup a question
+  gets, `--eval` through `AssistantEval`, or `--fingerprint`, which prints
+  what an answer key records. Results go to stdout, progress to stderr,
+  and its log is `roc-optiq-cli.log` beside the app's. A `--model`
+  override is in memory only; nothing saves settings.
+- `rocprofvis_ai_answer_key.{h,cpp}` - `AssistantAnswerKey`, the JSON a
+  `--eval` grades against: one trace's fingerprint and questions, each
+  with the figures and kernel names its answer has to hold. A key is made
+  once from the trace's raw rocpd tables by
+  `src/app/test/ask_optiq/make_answer_key.py` and checked in beside it, so
+  its truth does not move when Optiq's reading of the trace does: a defect
+  in `SummaryModel` fails a run instead of redefining the answer. Covered
+  by `roc-optiq-assistant-tests`.
+- `rocprofvis_ai_eval.{h,cpp}` - `AssistantEval`, the run behind
+  `--eval`. It refuses a trace whose `AssistantTraceFingerprint` does not
+  match the key's, loads the summary so every question starts from the
+  same briefing, then asks each question as a fresh conversation through
+  `AssistantPanel::AskScripted` and checks every figure with
+  `rocprofvis_ai_fact_check`, for as many passes as asked, then reports
+  per answer and as Markdown. It spends real tokens on whatever endpoint
+  Preferences names.
+- `rocprofvis_ai_fact_check.{h,cpp}` - the pure half of `--eval`,
+  covered by `roc-optiq-assistant-tests`. `ExtractFactCheckNumbers` reads
+  figures with their units (any time unit to nanoseconds, %, K/M and
+  million, ranges like `12-15 ms`) and skips digits in names, versions, and
+  list markers. `CheckFact` passes a figure when the truth rounds to it at
+  the precision written, plus 0.1% or 1 ns for a time (tools truncate to
+  whole nanoseconds) and 0.05 points for a share; counts are exact unless
+  written with a magnitude, and a kernel counts as named in any short form
+  (no parameters, return type, template arguments, namespaces, or the
+  `.kd` of a descriptor symbol). A miss by a power of 1000 is reported as
+  a unit slip. `FindUngroundedNumbers` lists figures that neither a fact
+  nor anything the model read (briefing and tool replies) vouches for,
+  which marks an answer unverified rather than failed, since a derived
+  ratio lands there too. The UI test `sys_ask_optiq_eval` runs a whole
+  eval against `src/app/test/fake_chat_endpoint.{h,cpp}`, a loopback Chat
+  Completions server, under a provider name of its own so no saved key is
+  read.
 
 Integration points:
 
@@ -4213,6 +4271,19 @@ All under `agenticprofiling/`, compiled only with
 - `AssistantChatCall`, `AssistantChatRequest`, `AssistantChatResult`,
   `AssistantMessage`, `AssistantToolCall`, `AssistantModelCatalog` ->
   `agenticprofiling/rocprofvis_ai_client.h`.
+- `rocprofvis_view_cli_start`, `rocprofvis_view_cli_update` ->
+  `rocprofvis_view_cli.h` -> The one job a `roc-optiq-cli` run does
+  (`ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI` only).
+- `AssistantEval` -> `agenticprofiling/rocprofvis_ai_eval.h` -> Grades Ask
+  Optiq against an answer key on the trace it was made from. Asks through
+  `AssistantPanel::AskScripted` and reads back an `AssistantScriptedAnswer`.
+- `AssistantAnswerKey`, `LoadAssistantAnswerKey` ->
+  `agenticprofiling/rocprofvis_ai_answer_key.h` -> A frozen key: fingerprint
+  plus questions with their expected figures.
+- `FactCheckNumber`, `FactCheckExpectation`, `FactCheckOutcome`,
+  `ExtractFactCheckNumbers`, `CheckFact`, `FindUngroundedNumbers` ->
+  `agenticprofiling/rocprofvis_ai_fact_check.h` -> Reads the figures in an
+  answer and checks them, free of the data model.
 - `AssistantSettings`, `AssistantProvider` ->
   `rocprofvis_settings_manager.h` -> Saved URL and model; the token
   itself lives in `SecretStore`.

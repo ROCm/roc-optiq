@@ -65,6 +65,12 @@ cmake_dependent_option(ROCPROFVIS_ENABLE_VENDOR_PYTHON
 cmake_dependent_option(ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
     "Let the Ask Optiq assistant read compute traces (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT}
     "ROCPROFVIS_ENABLE_AGENTIC_PROFILING" OFF)
+# Only meaningful with Ask Optiq: roc-optiq-cli asks it questions from a
+# terminal and grades its answers against an answer key. It compiles the view
+# a second time, so only developer builds get it by default.
+cmake_dependent_option(ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI
+    "Build roc-optiq-cli, which runs Ask Optiq from the command line" ${ROCPROFVIS_DEVELOPER_MODE}
+    "ROCPROFVIS_ENABLE_AGENTIC_PROFILING" OFF)
 
 # The two flags are independent: profiler launch builds without remote (the
 # SSH connection UI inside the launcher is compiled out via
@@ -368,6 +374,18 @@ list(APPEND VIEW_FILES
 )
 endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 
+# Answer-key evals: how a figure in an answer is read, the key format, and the
+# run that grades Ask Optiq against a key. Built into roc-optiq-cli and the UI
+# tests, never into the app.
+set(ASK_OPTIQ_EVAL_FILES
+    src/view/src/agenticprofiling/rocprofvis_ai_answer_key.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_answer_key.h
+    src/view/src/agenticprofiling/rocprofvis_ai_eval.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_eval.h
+    src/view/src/agenticprofiling/rocprofvis_ai_fact_check.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_fact_check.h
+)
+
 # TEMPORARY (remote profiling): the remote profiler session bridges the
 # profiler and remote features, so it needs both flags.
 if(ROCPROFVIS_ENABLE_PROFILER AND ROCPROFVIS_ENABLE_REMOTE)
@@ -518,6 +536,69 @@ if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
     endif()
 endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 
+# roc-optiq-cli: Ask Optiq from a terminal. It is the view itself, run headless
+# on Dear ImGui's null backend, so a question goes through the same panel,
+# tools, settings and endpoint as in the app, without a window, a GPU, or GLFW.
+if(ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI)
+    set(ASK_OPTIQ_CLI_TARGET ${TARGET_NAME}-cli)
+    add_executable(${ASK_OPTIQ_CLI_TARGET}
+        src/app/src/cli_main.cpp
+        src/app/src/rocprofvis_cli_parser.cpp
+        src/view/inc/rocprofvis_view_cli.h
+        src/view/src/agenticprofiling/rocprofvis_ai_cli.cpp
+        thirdparty/imgui/backends/imgui_impl_null.cpp
+        ${ASK_OPTIQ_EVAL_FILES}
+        ${VIEW_FILES})
+    add_dependencies(${ASK_OPTIQ_CLI_TARGET} generate_icon_header)
+    add_dependencies(${ASK_OPTIQ_CLI_TARGET} generate_memory_chart_layouts)
+    target_compile_options(${ASK_OPTIQ_CLI_TARGET} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_include_directories(${ASK_OPTIQ_CLI_TARGET} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/resources
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/controller/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/model
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/icons
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/model/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc)
+    if(ROCPROFVIS_ENABLE_PROFILER)
+        target_include_directories(${ASK_OPTIQ_CLI_TARGET} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/profiler)
+    endif()
+    target_link_libraries(${ASK_OPTIQ_CLI_TARGET} PRIVATE
+        imgui
+        implot
+        ${TARGET_NAME}-controller
+        datamodel
+        ${TARGET_NAME}-core
+        spdlog
+        sqlite3
+        json
+        cpp-httplib
+        ImGuiFileDialog)
+    # The view's file dialogs are compiled in even though nothing headless opens one.
+    if(USE_NATIVE_FILE_DIALOG)
+        target_link_libraries(${ASK_OPTIQ_CLI_TARGET} PRIVATE nfd)
+        target_compile_definitions(${ASK_OPTIQ_CLI_TARGET} PRIVATE
+            ROCPROFVIS_HAVE_NATIVE_FILE_DIALOG)
+    endif()
+    if(ROCPROFVIS_ENABLE_REMOTE)
+        if(CRYPTO_BACKEND STREQUAL "mbedTLS")
+            target_link_libraries(${ASK_OPTIQ_CLI_TARGET} PRIVATE libssh2_static)
+        endif()
+        if(CRYPTO_BACKEND STREQUAL "OpenSSL")
+            target_link_libraries(${ASK_OPTIQ_CLI_TARGET} PRIVATE
+                libssh2_static OpenSSL::SSL OpenSSL::Crypto)
+        endif()
+    endif()
+    if(APPLE)
+        target_link_libraries(${ASK_OPTIQ_CLI_TARGET} PRIVATE "-framework AppKit")
+    endif()
+endif()
+
 if(BUILD_TESTING)
     # Parser-only Memory Chart tests: need no GPU, database, or UI, so every
     # embedded layout is validated on each test run rather than when someone
@@ -572,12 +653,17 @@ if(BUILD_TESTING)
     target_link_libraries(${MARKDOWN_TEST_NAME} PRIVATE imgui Catch2::Catch2WithMain)
     add_test(NAME ${MARKDOWN_TEST_NAME} COMMAND ${MARKDOWN_TEST_NAME})
 
-    # The trace link store, the run diff behind compare_traces, and what of an
-    # endpoint URL may be saved need no GPU, trace, UI, endpoint, or feature
-    # define, so every test build covers them.
+    # The trace link store, the run diff behind compare_traces, what of an
+    # endpoint URL may be saved, and how an answer key and the figures in an
+    # answer are read need no GPU, trace, UI, endpoint, or feature define, so
+    # every test build covers them.
     set(ASSISTANT_TEST_NAME ${TARGET_NAME}-assistant-tests)
     add_executable(${ASSISTANT_TEST_NAME}
+        src/view/test/rocprofvis_ai_answer_key_tests.cpp
         src/view/test/rocprofvis_ai_assistant_tests.cpp
+        src/view/test/rocprofvis_ai_fact_check_tests.cpp
+        src/view/src/agenticprofiling/rocprofvis_ai_answer_key.cpp
+        src/view/src/agenticprofiling/rocprofvis_ai_fact_check.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_compare.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_links.cpp
         src/view/src/rocprofvis_assistant_url.cpp
@@ -690,6 +776,20 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
         target_link_libraries(${TEST_TARGET} PRIVATE cpp-httplib)
     endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    # Answer-key evals, and the loopback chat endpoint the eval UI test answers
+    # from.
+    if(ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI)
+        target_sources(${TEST_TARGET} PRIVATE
+            ${ASK_OPTIQ_EVAL_FILES}
+            src/app/test/fake_chat_endpoint.cpp
+            src/app/test/fake_chat_endpoint.h)
+        target_compile_definitions(${TEST_TARGET} PRIVATE ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI)
+        # httplib.h is one 21k-line header, which overruns the default section limit.
+        if(MSVC)
+            set_source_files_properties(src/app/test/fake_chat_endpoint.cpp
+                                        PROPERTIES COMPILE_OPTIONS "/bigobj")
+        endif()
+    endif()
     if(USE_NATIVE_FILE_DIALOG)
         target_link_libraries(${TEST_TARGET} PRIVATE nfd)
         target_compile_definitions(${TEST_TARGET} PRIVATE ROCPROFVIS_HAVE_NATIVE_FILE_DIALOG)
@@ -726,6 +826,9 @@ if(ROCPROFVIS_ENABLE_REMOTE OR ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 set(ROCPROFVIS_SECRET_STORE_TARGETS ${TARGET_NAME})
 if(TARGET ${TARGET_NAME}-tests)
     list(APPEND ROCPROFVIS_SECRET_STORE_TARGETS ${TARGET_NAME}-tests)
+endif()
+if(TARGET ${TARGET_NAME}-cli)
+    list(APPEND ROCPROFVIS_SECRET_STORE_TARGETS ${TARGET_NAME}-cli)
 endif()
 if(WIN32)
     foreach(secret_target ${ROCPROFVIS_SECRET_STORE_TARGETS})

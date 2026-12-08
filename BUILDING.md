@@ -298,6 +298,33 @@ or not the option is on, so switching between builds does not discard an
 assistant configuration. The API token itself lives in the OS credential store
 and is only reachable from a build with the option enabled.
 
+### Ask Optiq from the command line (`roc-optiq-cli`)
+
+`-DROCPROFVIS_ENABLE_ASK_OPTIQ_CLI=ON` (the default in developer builds, and
+only available with Ask Optiq) builds `roc-optiq-cli` next to `roc-optiq`. It
+runs Ask Optiq headless - no window or GPU - with the endpoint, model and
+token saved in the app's Preferences, so set those up in the app first.
+
+```bash
+# Ask a question, or Explain this view, and print the answer
+roc-optiq-cli --file trace.db --ask "Which kernel took the most GPU time?"
+roc-optiq-cli --file trace.db --explain
+
+# Print exactly what one tool hands the model
+roc-optiq-cli --file trace.db --tool get_summary_event_metrics --args '{"name":"attn_fwd"}'
+
+# Grade Ask Optiq against an answer key, three times over
+roc-optiq-cli --file rocpd-154714-orig.db --eval src/app/test/ask_optiq/rocpd-154714.answers.json --passes 3 --report eval.md
+```
+
+Answers go to stdout and progress to stderr. `--eval` exits 0 when every check
+passes, 1 when an answer is wrong, and 2 when it cannot run, including when the
+trace is not the one the key was made from. An answer key holds the expected
+figures for one trace, taken from its raw tables rather than from Optiq: make
+one with `src/app/test/ask_optiq/make_answer_key.py` and the trace's
+`roc-optiq-cli --fingerprint`. Optiq caches its own tables inside a trace it
+opens, so run evals on a copy.
+
 ## Remote / SSH support
 
 Remote/SSH connectivity and remote profiling are opt-in and **disabled by

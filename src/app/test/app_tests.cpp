@@ -37,6 +37,10 @@
 #    include "agenticprofiling/rocprofvis_ai_assistant.h"
 #    include "agenticprofiling/rocprofvis_ai_tools.h"
 #    include "agenticprofiling/rocprofvis_ai_trace_links.h"
+#    ifdef ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI
+#        include "agenticprofiling/rocprofvis_ai_eval.h"
+#        include "fake_chat_endpoint.h"
+#    endif
 #endif
 using namespace RocProfVis::View;
 
@@ -3628,5 +3632,162 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         IM_CHECK(CancelAssistantSettings(ctx));
     };
+
+#    ifdef ROCPROFVIS_ENABLE_ASK_OPTIQ_CLI
+    // roc-optiq-cli --eval asks an answer key's questions through the real panel
+    // and grades each answer against the key. A loopback endpoint stands in for
+    // the model: answers that quote no figures fail every check, answers that
+    // quote the key's figures pass them all, and a key made from another trace
+    // is turned away before anything is asked.
+    t           = IM_REGISTER_TEST(e, "app", "sys_ask_optiq_eval");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        namespace fs   = std::filesystem;
+        AppWindow* app = AppWindow::GetInstance();
+        IM_CHECK(app != nullptr);
+        if(app == nullptr)
+        {
+            return;
+        }
+        TabContainer* tc = AppWindowTestPeer{ *app }.TabContainerPtr();
+        IM_CHECK(tc != nullptr);
+        if(tc == nullptr)
+        {
+            return;
+        }
+        TabStateGuard tab_guard(ctx, tc);
+
+        const fs::path    sample("sample/rocpd-transpose.db");
+        const std::string id = fs::weakly_canonical(sample).string();
+        if(!fs::exists(sample) || app->GetProject(id) == nullptr)
+        {
+            ctx->LogWarning("SKIP: start the UI tests with sample/rocpd-transpose.db");
+            return;
+        }
+        tc->SetActiveTab(id);
+        for(int i = 0; i < 3000 && !AssistantTraceReady(id); i++)
+        {
+            ctx->Yield();
+        }
+        IM_CHECK(AssistantTraceReady(id));
+
+        FakeChatEndpoint endpoint;
+        IM_CHECK(endpoint.IsRunning());
+        if(!endpoint.IsRunning())
+        {
+            return;
+        }
+
+        // A provider of its own, under a name no key is stored for, so the
+        // user's saved key is never read for, or bound to, the loopback URL.
+        AssistantSettingsRestore settings_restore;
+        AssistantPanelOpen       panel_open;
+        AssistantSettings&       assistant =
+            SettingsManager::GetInstance().GetUserSettings().assistant;
+        AssistantProvider provider = MakeDefaultAssistantProvider();
+        provider.name              = "ask-optiq-eval-ui-test";
+        provider.endpoint_url      = endpoint.Url();
+        provider.model             = "fake-model";
+        assistant.providers.push_back(provider);
+        assistant.active = assistant.providers.size() - 1;
+
+        // The fake model quotes whatever the key says, so its figures need only
+        // be plausible. The fingerprint has to be this trace's.
+        AssistantAnswerKey key;
+        key.trace_file_name = sample.filename().string();
+        key.fingerprint     = AssistantTraceFingerprint(MakeAssistantToolContext(id));
+        IM_CHECK(key.fingerprint.IsSet());
+        AssistantEvalQuestion busiest;
+        busiest.id       = "busiest-kernel";
+        busiest.title    = "Busiest kernel";
+        busiest.question = "Which kernel took the most GPU time, and how much?";
+        busiest.checks.resize(3);
+        busiest.checks[0].label = "busiest kernel";
+        busiest.checks[0].kind  = FactCheckKind::kName;
+        busiest.checks[0].name  = "transpose_kernel";
+        busiest.checks[1].label = "its total time";
+        busiest.checks[1].kind  = FactCheckKind::kDuration;
+        busiest.checks[1].value = 12345678.0;
+        busiest.checks[2].label = "its calls";
+        busiest.checks[2].kind  = FactCheckKind::kCount;
+        busiest.checks[2].value = 4096.0;
+        AssistantEvalQuestion share;
+        share.id       = "busiest-share";
+        share.title    = "Busiest kernel's share";
+        share.question = "What share of GPU time did the busiest kernel take?";
+        share.checks.resize(1);
+        share.checks[0].label = "its share";
+        share.checks[0].kind  = FactCheckKind::kPercent;
+        share.checks[0].value = 62.5;
+        AssistantEvalQuestion explain;
+        explain.id    = "explain";
+        explain.title = "Explain this view";
+        key.questions = { busiest, share, explain };
+
+        AssistantEval      eval;
+        std::string        error;
+        AssistantAnswerKey other_trace = key;
+        other_trace.fingerprint.track_count += 1;
+        IM_CHECK(!eval.Start(id, other_trace, 1, error));
+        IM_CHECK(error.find("not the trace the answer key was made from") !=
+                 std::string::npos);
+        IM_CHECK(!eval.IsRunning());
+
+        const auto run_to_end = [&](const std::string& reply) {
+            endpoint.SetReply(reply);
+            const bool started = eval.Start(id, key, 1, error);
+            IM_CHECK(started);
+            if(!started)
+            {
+                ctx->LogError("The eval did not start: %s", error.c_str());
+            }
+            for(int i = 0; i < 6000 && eval.IsRunning(); i++)
+            {
+                ctx->Yield();
+                eval.Update();
+            }
+            IM_CHECK(!eval.IsRunning());
+            IM_CHECK(eval.Failure().empty());
+            IM_CHECK(eval.Results().size() == key.questions.size());
+        };
+
+        // Quoting no figures fails every question that has a figure to check.
+        run_to_end("I could not read the trace this time.");
+        IM_CHECK(!eval.Passed());
+        for(const AssistantEval::Result& result : eval.Results())
+        {
+            const bool has_checks = !key.questions[result.question_index].checks.empty();
+            IM_CHECK(result.verdict == (has_checks ? AssistantEval::Verdict::kFail
+                                                   : AssistantEval::Verdict::kPass));
+        }
+
+        // Quoting every figure in the key passes every check.
+        std::string facts = "Here is what the trace holds:";
+        for(const AssistantEvalQuestion& question : key.questions)
+        {
+            for(const FactCheckExpectation& check : question.checks)
+            {
+                facts += "\n- " + check.label + ": " + FormatFactCheckExpectation(check);
+            }
+        }
+        run_to_end(facts);
+        IM_CHECK(eval.Passed());
+        for(const AssistantEval::Result& result : eval.Results())
+        {
+            IM_CHECK(result.verdict == AssistantEval::Verdict::kPass);
+            IM_CHECK(result.prompt_tokens > 0);
+            for(const AssistantEval::CheckResult& check : result.checks)
+            {
+                IM_CHECK(check.outcome.verdict == FactCheckVerdict::kPass);
+            }
+        }
+        IM_CHECK(endpoint.RequestCount() >= static_cast<int>(2 * key.questions.size()));
+
+        const std::string report = eval.BuildReport();
+        IM_CHECK(report.find("# Ask Optiq eval report") != std::string::npos);
+        IM_CHECK(report.find("fake-model") != std::string::npos);
+
+        AssistantPanelTestPeer{ *AssistantPanel::GetInstance() }.DropConversation(id);
+    };
+#    endif
 #endif
 }

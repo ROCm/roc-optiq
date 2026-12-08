@@ -1,0 +1,147 @@
+{
+  "format": "ask-optiq-answer-key",
+  "version": 1,
+  "trace": {
+    "file_name": "rocpd-154714-orig.db",
+    "fingerprint": {
+      "start_ns": 0,
+      "end_ns": 159126726724,
+      "track_count": 167
+    }
+  },
+  "provenance": {
+    "made_by": "src/app/test/ask_optiq/make_answer_key.py",
+    "source": "raw rocpd tables, every GUID; kernels named by display_name",
+    "kernel_dispatches": 63678,
+    "kernel_names": 92,
+    "kernel_time_ns": 2069730285,
+    "memory_copies": 335
+  },
+  "questions": [
+    {
+      "id": "kernel-totals",
+      "title": "Kernel dispatches and kernel time",
+      "question": "How many kernel dispatches does this trace have, and how much GPU time did all kernels take together?",
+      "checks": [
+        {
+          "label": "kernel dispatches",
+          "kind": "count",
+          "value": 63678
+        },
+        {
+          "label": "total kernel time",
+          "kind": "duration_ns",
+          "value": 2069730285
+        }
+      ]
+    },
+    {
+      "id": "busiest-kernel",
+      "title": "Busiest kernel",
+      "question": "Which kernel took the most total GPU time in this trace? Give its name, how many times it was dispatched, and its total time.",
+      "checks": [
+        {
+          "label": "busiest kernel",
+          "kind": "name",
+          "name": "ncclDevKernel_Generic(ncclDevKernelArgsStorage<4096ul>) [clone .kd]"
+        },
+        {
+          "label": "ncclDevKernel_Generic dispatches",
+          "kind": "count",
+          "value": 126
+        },
+        {
+          "label": "ncclDevKernel_Generic total time",
+          "kind": "duration_ns",
+          "value": 898109244
+        }
+      ]
+    },
+    {
+      "id": "busiest-kernel-share",
+      "title": "Busiest kernel's share of kernel time",
+      "question": "What share of all GPU kernel time did the busiest kernel take?",
+      "checks": [
+        {
+          "label": "ncclDevKernel_Generic share of kernel time",
+          "kind": "percent",
+          "value": 43.3926
+        }
+      ]
+    },
+    {
+      "id": "second-kernel",
+      "title": "Second kernel by total time",
+      "question": "Which kernel ranks second by total GPU time? How many times was it dispatched, and what was its average duration?",
+      "checks": [
+        {
+          "label": "second kernel",
+          "kind": "name",
+          "name": "attn_fwd.kd"
+        },
+        {
+          "label": "attn_fwd dispatches",
+          "kind": "count",
+          "value": 1909
+        },
+        {
+          "label": "attn_fwd average",
+          "kind": "duration_ns",
+          "value": 230012.003
+        }
+      ]
+    },
+    {
+      "id": "second-kernel-extremes",
+      "title": "Shortest and longest attn_fwd",
+      "question": "What were the shortest and the longest single dispatch of the attn_fwd kernel?",
+      "checks": [
+        {
+          "label": "attn_fwd shortest",
+          "kind": "duration_ns",
+          "value": 10856
+        },
+        {
+          "label": "attn_fwd longest",
+          "kind": "duration_ns",
+          "value": 4015682
+        }
+      ]
+    },
+    {
+      "id": "busiest-kernel-longest",
+      "title": "Longest ncclDevKernel_Generic",
+      "question": "How long was the single longest dispatch of ncclDevKernel_Generic?",
+      "checks": [
+        {
+          "label": "ncclDevKernel_Generic longest",
+          "kind": "duration_ns",
+          "value": 752634483
+        }
+      ]
+    },
+    {
+      "id": "memory-copies",
+      "title": "Memory copies",
+      "question": "How many memory copies does this trace have, and how much time did they take in total?",
+      "checks": [
+        {
+          "label": "memory copies",
+          "kind": "count",
+          "value": 335
+        },
+        {
+          "label": "memory copy time",
+          "kind": "duration_ns",
+          "value": 148845873
+        }
+      ]
+    },
+    {
+      "id": "explain-this-view",
+      "title": "Explain this view",
+      "question": "",
+      "checks": []
+    }
+  ]
+}

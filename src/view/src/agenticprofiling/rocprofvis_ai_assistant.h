@@ -26,6 +26,25 @@ class MarkdownView;
 
 enum class Colors;
 
+// What one question asked through AssistantPanel::AskScripted produced, read
+// back once its turn has ended.
+struct AssistantScriptedAnswer
+{
+    // The written answer. Empty when the turn ended without one.
+    std::string reply;
+    // The status lines the turn left: an endpoint error, a setting the endpoint
+    // refused, an answer cut off at the output limit, or a stop.
+    std::vector<std::string> notices;
+    // Every tool the model called, in order.
+    std::vector<AssistantToolCall> tool_calls;
+    // The briefing and every tool reply the model was given: what each figure
+    // in the answer ought to trace back to.
+    std::string evidence;
+    int32_t     prompt_tokens     = 0;
+    int32_t     completion_tokens = 0;
+    int32_t     rounds            = 0;
+};
+
 class AssistantPanel : public RocWidget
 {
 public:
@@ -53,6 +72,21 @@ public:
 
     // Ask for models again the next time we render the saved endpoint.
     void RefreshModelCatalog();
+
+    // roc-optiq-cli asks through these, so a question from the command line runs
+    // the same turn loop, prompt, tools, and endpoint as one typed into the
+    // composer.
+    //
+    // Clears project_id's conversation and asks question there as Send would.
+    // An empty question asks Explain this view. False, with the panel's own
+    // reason, when a turn is already running or this one did not start.
+    bool AskScripted(const std::string& project_id, const std::string& question,
+                     std::string& error_out);
+    bool IsAnswering() const;
+    // Ends the running turn the way the Stop button does.
+    void StopScripted();
+    // What the last turn on project_id produced. Meaningful once it has ended.
+    AssistantScriptedAnswer ScriptedAnswer(const std::string& project_id) const;
 
 private:
     friend struct AssistantPanelTestPeer;

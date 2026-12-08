@@ -484,6 +484,94 @@ AssistantPanel::StopTurn()
     AppendLine(Speaker::kStatus, "Stopped before an answer was written.");
 }
 
+bool
+AssistantPanel::AskScripted(const std::string& project_id, const std::string& question,
+                            std::string& error_out)
+{
+    if(Busy())
+    {
+        error_out = "Ask Optiq is already answering a question.";
+        return false;
+    }
+    // SendCurrentInput asks about the conversation on screen. A closed panel
+    // never drew this trace's tab, so point it here first; the next draw puts
+    // back whichever tab is in front.
+    m_view_project_id = project_id;
+    ClearConversation();
+    Conversation& conversation = ViewConversation();
+    conversation.input         = question;
+    SendCurrentInput(question.empty());
+    if(Busy())
+    {
+        return true;
+    }
+    // Refused before anything went out. SendCurrentInput gave the reason as the
+    // last line of the chat.
+    conversation.input.clear();
+    error_out = "Ask Optiq did not start the question.";
+    if(!conversation.lines.empty() &&
+       conversation.lines.back().speaker == Speaker::kStatus)
+    {
+        error_out = conversation.lines.back().text;
+    }
+    return false;
+}
+
+bool
+AssistantPanel::IsAnswering() const
+{
+    return Busy();
+}
+
+void
+AssistantPanel::StopScripted()
+{
+    StopTurn();
+}
+
+AssistantScriptedAnswer
+AssistantPanel::ScriptedAnswer(const std::string& project_id) const
+{
+    AssistantScriptedAnswer answer;
+    const std::unordered_map<std::string, std::unique_ptr<Conversation>>::const_iterator
+        found = m_conversations.find(project_id);
+    if(found == m_conversations.end())
+    {
+        return answer;
+    }
+    const Conversation& conversation = *found->second;
+    for(const ChatLine& line : conversation.lines)
+    {
+        if(line.speaker == Speaker::kAssistant)
+        {
+            answer.reply = line.text;
+        }
+        else if(line.speaker == Speaker::kStatus)
+        {
+            answer.notices.push_back(line.text);
+        }
+    }
+    // The system prompt is not kept in the history, so every message that is
+    // not the model's own is the question, its briefing, or a tool reply.
+    for(const AssistantMessage& message : conversation.messages)
+    {
+        if(message.role == "assistant")
+        {
+            answer.tool_calls.insert(answer.tool_calls.end(), message.tool_calls.begin(),
+                                     message.tool_calls.end());
+        }
+        else
+        {
+            answer.evidence += message.content;
+            answer.evidence += "\n";
+        }
+    }
+    answer.prompt_tokens     = conversation.session_prompt_tokens;
+    answer.completion_tokens = conversation.session_completion_tokens;
+    answer.rounds            = conversation.session_rounds;
+    return answer;
+}
+
 // Cancels the requests the parked tool started itself, on the provider they
 // went to. A wait behind someone else's request leaves that request alone.
 void

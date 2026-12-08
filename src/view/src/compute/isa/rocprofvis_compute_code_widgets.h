@@ -101,6 +101,15 @@ public:
                         const IsaDataBuilder::PreparedSamplingData& sampling);
     // Takes effect at the next Load or UpdateSampling.
     void SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope);
+    // Replaces the empty state with a warning when the kernel's ISA has no
+    // source mapping, so there is no file of its own to open.
+    void SetSourceMappingMissing(bool missing);
+
+    static constexpr const char* MAPPING_MISSING_TITLE =
+        "No source mapping is available for this kernel's ISA.";
+    static constexpr const char* MAPPING_MISSING_ADVICE =
+        "Compile the kernel with debug symbols (for example -g) and profile again "
+        "to see its source lines.";
 
 private:
     enum class SourceColumn : int32_t
@@ -121,6 +130,7 @@ private:
     void SetupColumns();
     void RenderHeaders();
     void RenderLine(uint32_t index);
+    void RenderMappingWarning();
 
     using SourceRow = IsaDataBuilder::SourceRow;
 
@@ -131,6 +141,7 @@ private:
     // The requested scope, and the one the loaded sampling could provide.
     SourceSamplingScope m_sampling_scope = SourceSamplingScope::kWorkload;
     SourceSamplingScope m_shown_scope    = SourceSamplingScope::kKernel;
+    bool                m_mapping_missing = false;
 
     friend struct SourceCodeWidgetTestPeer;
 

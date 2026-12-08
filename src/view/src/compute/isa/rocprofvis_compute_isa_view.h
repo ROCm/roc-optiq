@@ -86,6 +86,10 @@ private:
     // Lists the current kernel's files, or the files of other kernels.
     void RenderSourceFileItems(bool kernel_files);
     [[nodiscard]] bool IsKernelSourceFile(uint64_t source_file_uuid) const;
+    // True once the source layer shows that no instruction of the kernel maps
+    // to a source file. Unknown, and false, before that layer has loaded.
+    [[nodiscard]] bool SourceMappingMissing() const;
+    void               RenderSourceVisibilityButton();
     void RenderSourceScopeToggle();
     void SetSourceScope(IsaDataBuilder::SourceSamplingScope scope);
     void SubscribeToEvents();

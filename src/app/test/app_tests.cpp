@@ -1212,17 +1212,37 @@ void RegisterAppTests(ImGuiTestEngine* e)
                 IM_CHECK_EQ(state.source_line_uuid, 0u);
             for (const PcSampleState& state : data.source_line_sample_states)
                 IM_CHECK_EQ(state.instruction_uuid, 0u);
+            if (peer.SourceLoaded() && !peer.HasKernelSourceFiles())
+            {
+                // No ISA-to-source mapping: the pane warns instead of opening a
+                // file of another kernel, until the user picks one.
+                kernels_without_files++;
+                IM_CHECK(source.Lines().empty());
+                IM_CHECK(source.MappingWarningShown());
+                const uint64_t browsed_file = peer.FirstOtherKernelFile();
+                if (browsed_file != 0)
+                {
+                    peer.SelectSourceFile(browsed_file);
+                    ctx->Yield(3);
+                    for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                        ctx->Yield(2);
+                    ctx->Yield(3);
+                    IM_CHECK(peer.SourceLoaded());
+                    IM_CHECK_EQ(source.SourceFileUuid(), browsed_file);
+                    IM_CHECK(!source.MappingWarningShown());
+                }
+                continue;
+            }
             if (!peer.SourceLoaded() || source.Lines().empty()) continue;
             kernels_with_source++;
+            IM_CHECK(!source.MappingWarningShown());
 
             // The default follows the kernel: workload scope when the trace has
             // stored source-line states, the kernel aggregation otherwise.
             IM_CHECK(peer.RequestedScope() == Scope::kWorkload);
-            // The pane opens on one of the kernel's own files. Only a kernel
-            // without any opens on a file that other kernels reach.
-            IM_CHECK(peer.IsKernelSourceFile(source.SourceFileUuid()) ==
-                     peer.HasKernelSourceFiles());
-            if (!peer.HasKernelSourceFiles()) kernels_without_files++;
+            // The pane opens on one of the kernel's own files, never on a file
+            // that only other kernels reach.
+            IM_CHECK(peer.IsKernelSourceFile(source.SourceFileUuid()));
             files_listed = static_cast<int>(peer.SourceFileCount());
             const bool stored = !data.source_line_sample_states.empty();
             IM_CHECK(shows_scope(data, stored ? Scope::kWorkload : Scope::kKernel));
@@ -1273,8 +1293,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
                      "source lines differing between scopes: %d",
                      kernels_with_source, kernels_with_stored, lines_differing);
         ctx->LogInfo("files listed: %d, kernels listing files of other kernels: %d, "
-                     "sampled lines seen in those files: %d, kernels with no file of "
-                     "their own: %d",
+                     "sampled lines seen in those files: %d, kernels warning about a "
+                     "missing source mapping: %d",
                      files_listed, other_kernel_files, other_file_samples,
                      kernels_without_files);
         if (kernels_with_source == 0)

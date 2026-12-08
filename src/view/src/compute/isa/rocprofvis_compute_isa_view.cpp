@@ -384,11 +384,18 @@ ComputeIsaView::OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
     }
     if(layer == PcSamplingLayer::kSource)
     {
-        m_source.selected_uuid = source_file_uuid;
+        const bool opened_by_default = m_source.selected_uuid == 0;
+        m_source.selected_uuid       = source_file_uuid;
         LoadSourceFileList(kernel_info->pc_sampling_data);
-        if(m_source.selected_uuid != 0)
+        if(source_file_uuid != 0)
         {
-            m_source.loaded_uuids.insert(m_source.selected_uuid);
+            m_source.loaded_uuids.insert(source_file_uuid);
+        }
+        if(opened_by_default && m_source.kernel_file_uuids.empty())
+        {
+            // The default file belongs to another kernel. Leave the pane on the
+            // missing-mapping warning until the user picks a file.
+            m_source.selected_uuid = 0;
         }
     }
     RefreshCodeWidgets(layer);
@@ -451,13 +458,19 @@ ComputeIsaView::LoadSourceFileList(const PcSamplingData& data)
     const auto last  = m_source.file_uuid_by_path.end();
     if(std::none_of(first, last, has_uuid(m_source.selected_uuid)))
     {
-        // Open on one of the kernel's own files when it has any.
+        // Open on one of the kernel's own files. A kernel without any opens none.
         const auto kernel_file = std::find_if(first, last, [this](const auto& file) {
             return IsKernelSourceFile(file.second);
         });
-        m_source.selected_uuid = kernel_file != last ? kernel_file->second
-                                                     : (first != last ? first->second : 0);
+        m_source.selected_uuid = kernel_file != last ? kernel_file->second : 0;
     }
+}
+
+bool
+ComputeIsaView::SourceMappingMissing() const
+{
+    return m_source.fetch.status == CodeLoadState::kLoaded &&
+           m_source.kernel_file_uuids.empty();
 }
 
 bool
@@ -575,6 +588,9 @@ ComputeIsaView::UpdateWidgetLoadStates()
 {
     m_isa.widget->SetLoadState(m_isa.fetch.status);
     m_source.widget->SetLoadState(m_source.fetch.status);
+    // A file of another kernel picked by the user replaces the warning.
+    m_source.widget->SetSourceMappingMissing(SourceMappingMissing() &&
+                                             m_source.selected_uuid == 0);
 
     using SamplingLoadState = SamplingStateRenderer::LoadState;
 
@@ -647,9 +663,6 @@ ComputeIsaView::Render()
 void
 ComputeIsaView::RenderControlPanel()
 {
-    constexpr const char* hide_source_code_str = "Hide Source Code";
-    constexpr const char* show_source_code_str = "Show Source Code";
-
     const float fallback_height =
         ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
 
@@ -665,32 +678,7 @@ ComputeIsaView::RenderControlPanel()
     RenderSourceFileDropdown();
     RenderSourceScopeToggle();
 
-    const float button_source_code_width =
-        std::max(ImGui::CalcTextSize(show_source_code_str).x,
-                 ImGui::CalcTextSize(hide_source_code_str).x) +
-        ImGui::GetStyle().FramePadding.x * 2.0f;
-    RenderDevelopmentNotice(button_source_code_width);
-
-    if(ImGui::Button(m_source_layout_item->m_visible ? hide_source_code_str
-                                                     : show_source_code_str))
-    {
-        m_source_layout_item->m_visible = !m_source_layout_item->m_visible;
-        if(m_source_layout_item->m_visible)
-        {
-            if(!m_source.loaded_uuids.count(m_source.selected_uuid))
-            {
-                QueuePcSamplingFetch(PcSamplingLayer::kSource);
-            }
-            else
-            {
-                RefreshSourceWidget();
-            }
-        }
-        else
-        {
-            m_source.fetch.queued = false;
-        }
-    }
+    RenderSourceVisibilityButton();
 
     ImGui::EndGroup();
 
@@ -700,6 +688,54 @@ ComputeIsaView::RenderControlPanel()
     m_control_panel_height = content_height + ImGui::GetStyle().WindowPadding.y * 2.0f;
 
     ImGui::EndChild();
+}
+
+void
+ComputeIsaView::RenderSourceVisibilityButton()
+{
+    constexpr const char* HIDE_SOURCE_CODE_LABEL = "Hide Source Code";
+    constexpr const char* SHOW_SOURCE_CODE_LABEL = "Show Source Code";
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    // With the pane hidden its warning is out of sight, so flag it at the button.
+    const bool  warn_hidden  = !m_source_layout_item->m_visible && SourceMappingMissing();
+    const float button_width = std::max(ImGui::CalcTextSize(SHOW_SOURCE_CODE_LABEL).x,
+                                        ImGui::CalcTextSize(HIDE_SOURCE_CODE_LABEL).x) +
+                               style.FramePadding.x * 2.0f;
+    const float warning_width =
+        warn_hidden ? style.FontSizeBase + style.ItemInnerSpacing.x : 0.0f;
+    RenderDevelopmentNotice(button_width + warning_width);
+
+    if(warn_hidden)
+    {
+        ImGui::AlignTextToFramePadding();
+        PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings,
+                  style.FontSizeBase);
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        {
+            SetTooltipStyled("%s\n%s", SourceCodeWidget::MAPPING_MISSING_TITLE,
+                             SourceCodeWidget::MAPPING_MISSING_ADVICE);
+        }
+        ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    }
+    if(ImGui::Button(m_source_layout_item->m_visible ? HIDE_SOURCE_CODE_LABEL
+                                                     : SHOW_SOURCE_CODE_LABEL))
+    {
+        m_source_layout_item->m_visible = !m_source_layout_item->m_visible;
+        if(!m_source_layout_item->m_visible)
+        {
+            m_source.fetch.queued = false;
+        }
+        else if(m_source.loaded_uuids.count(m_source.selected_uuid))
+        {
+            RefreshSourceWidget();
+        }
+        else if(!SourceMappingMissing())
+        {
+            // A kernel known to have no mapping has no file of its own to fetch.
+            QueuePcSamplingFetch(PcSamplingLayer::kSource);
+        }
+    }
 }
 
 void

@@ -261,6 +261,7 @@ struct SourceCodeWidgetTestPeer
     const std::vector<IsaDataBuilder::SourceRow>& Lines() const { return v.m_lines; }
     uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
     IsaDataBuilder::SourceSamplingScope ShownScope() const { return v.m_shown_scope; }
+    bool MappingWarningShown() const { return v.m_mapping_missing && v.m_lines.empty(); }
 };
 
 struct ComputeIsaViewTestPeer

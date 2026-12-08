@@ -10,6 +10,7 @@
 
 #include "imgui_internal.h"
 
+#include "icons/rocprovfis_icon_defines.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 
 namespace RocProfVis
@@ -343,11 +344,40 @@ SourceCodeWidget::SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope)
 }
 
 void
+SourceCodeWidget::SetSourceMappingMissing(bool missing)
+{
+    m_mapping_missing = missing;
+}
+
+void
+SourceCodeWidget::RenderMappingWarning()
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
+    ImGui::TextUnformatted(MAPPING_MISSING_TITLE);
+    ImGui::PopStyleColor();
+    ImGui::TextUnformatted(MAPPING_MISSING_ADVICE);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+}
+
+void
 SourceCodeWidget::Render()
 {
     if(m_lines.empty())
     {
-        RenderEmptyState("source code", "No file loaded");
+        if(m_mapping_missing)
+        {
+            RenderMappingWarning();
+        }
+        else
+        {
+            RenderEmptyState("source code", "No file loaded");
+        }
         return;
     }
 

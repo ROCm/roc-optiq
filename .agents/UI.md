@@ -1808,6 +1808,18 @@ kernel's own when one of its instruction/source frames reaches it
 `SourcePane::kernel_file_uuids`); the separator is omitted when there are no
 other files. The pane opens on a kernel file when the kernel has any. A file of
 another kernel shows samples only in the whole-workload scope.
+When the source layer has loaded and no instruction of the kernel maps to a
+source file (`ComputeIsaView::SourceMappingMissing()`), the pane opens no file.
+`SourceCodeWidget::RenderMappingWarning()` replaces the "No file loaded" empty
+state with a persistent warning (`MAPPING_MISSING_TITLE` / `MAPPING_MISSING_ADVICE`)
+that recommends compiling the kernel with debug symbols. It is not a toast: it
+would repeat on every kernel switch. The dropdown still offers the files from
+other kernels, and picking one replaces the warning. While the pane is hidden,
+`RenderSourceVisibilityButton()` draws a warning-tinted icon with the same text
+as a tooltip before the "Show Source Code" button. The source layer is fetched
+only while the pane is visible, so the icon appears only for a kernel whose
+source layer was loaded before the pane was hidden. Instructions that lack a
+mapping in a kernel that has some are not flagged.
 Source-file dropdown items use the complete source UUID in their ImGui ID scope,
 so equal basenames remain independently selectable without truncating 64-bit IDs.
 Hovering an entry or the closed selector shows the full source path.

@@ -1030,6 +1030,16 @@ that opt-out because it does not consume the metadata. Per-table flags on
 `PcSampling` prevent repeated queries while `m_source_line_cache` stores source
 lines separately by file UUID.
 
+A sample state has exactly one owner. `kRPVControllerPCSamplingPcSampleStateInstructionUuid`
+is set for a state of one ISA line of the kernel. Schema 2.5.0 adds states owned
+by a source line and aggregated over the whole workload; those carry
+`kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0. Both
+kinds arrive in the same state list from the same stall fetch, with their stall
+reasons and lookups. The controller only transfers the owner IDs. It does not
+split, filter, or aggregate by owner; the view decides which rows to show. The
+source-line property reads 0 for every state on older schemas. It is appended to
+the property bank after the completion properties to preserve existing IDs.
+
 Sample states retain issued/stalled counts and wave-occupancy / active-thread
 percentages as optional values. The existing percentage `GetDouble` properties
 return `kRocProfVisResultNotLoaded` without writing the output for a SQL NULL;

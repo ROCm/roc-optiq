@@ -209,6 +209,9 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount) == 100);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateIssueCount) == 30);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateStallCount) == 70);
+    // Schemas before 2.5.0 have no source-line owner. Every state is an instruction's.
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateInstructionUuid) == 10);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateSourceLineUuid) == 0);
     const std::pair<rocprofvis_property_t, bool> metrics[] = {
         { kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, occupancy_present },
         { kRPVControllerPCSamplingPcSampleStateActiveThreadPercent,
@@ -274,6 +277,66 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount) == 9538);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateIssueCount) == 2012);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateStallCount) == 7526);
+}
+
+TEST_CASE_METHOD(PcSamplingFailureFixture,
+                 "PC sampling transfers the states owned by a source line",
+                 "[pc-sampling][source-line-states]")
+{
+    // Schema 2.5.0 stores whole-workload states per source line next to the
+    // instruction states. Line 101 belongs to the kernel's file, line 201 does not.
+    Initialize("", R"sql(
+        UPDATE compute_metadata SET schema_version = '2.5.0';
+        ALTER TABLE compute_pc_sample_state ADD COLUMN source_line_uuid INTEGER;
+        CREATE TABLE compute_source_line(source_line_uuid INTEGER,
+            source_file_uuid INTEGER, line_number INTEGER, content TEXT);
+        CREATE TABLE compute_instruction_source_line(instruction_source_line_uuid INTEGER,
+            instruction_uuid INTEGER, source_line_uuid INTEGER, frame_index INTEGER);
+        INSERT INTO compute_source_line VALUES
+            (101, 11, 7, 'a += b;'), (102, 11, 8, 'c += d;'), (201, 12, 3, 'other();');
+        INSERT INTO compute_instruction_source_line VALUES(1, 10, 102, 0);
+        INSERT INTO compute_pc_sample_state VALUES
+            (2, NULL, 500, 200, 300, 50, 75, NULL, 101),
+            (3, NULL, 40, 40, 0, NULL, NULL, NULL, 201);
+        INSERT INTO compute_pc_sample_stall_reason VALUES(2, 2, 1, 300), (3, 3, 1, 9);
+    )sql");
+    REQUIRE(Fetch() == kRocProfVisResultSuccess);
+
+    struct ExpectedState
+    {
+        uint64_t state_uuid;
+        uint64_t instruction_uuid;
+        uint64_t source_line_uuid;
+        uint64_t total_count;
+    };
+    constexpr ExpectedState EXPECTED[] = { { 1, 10, 0, 100 }, { 2, 0, 101, 500 } };
+    REQUIRE(Get(kRPVControllerPCSamplingNumPcSampleStates) == std::size(EXPECTED));
+    for(size_t i = 0; i < std::size(EXPECTED); i++)
+    {
+        INFO("State row: " << i);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateUuid, i) ==
+              EXPECTED[i].state_uuid);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateInstructionUuid, i) ==
+              EXPECTED[i].instruction_uuid);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateSourceLineUuid, i) ==
+              EXPECTED[i].source_line_uuid);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount, i) ==
+              EXPECTED[i].total_count);
+    }
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateIssueCount, 1) == 200);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateStallCount, 1) == 300);
+    CHECK(GetDouble(kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, 1) ==
+          Catch::Approx(75.0));
+
+    // Stall reasons follow their state, whichever owner it has.
+    REQUIRE(Get(kRPVControllerPCSamplingNumPcSampleStallReasons) == 2);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStallReasonStateUuid, 1) == 2);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStallReasonCount, 1) == 300);
+
+    uint64_t value = 0;
+    CHECK(rocprofvis_controller_get_uint64(
+              sampling, kRPVControllerPCSamplingPcSampleStateSourceLineUuid,
+              std::size(EXPECTED), &value) == kRocProfVisResultInvalidArgument);
 }
 
 TEST_CASE_METHOD(PcSamplingFailureFixture,

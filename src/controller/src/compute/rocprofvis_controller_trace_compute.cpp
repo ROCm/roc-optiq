@@ -667,6 +667,7 @@ ComputeTrace::FetchPcSampleStates(rocprofvis_dm_database_t db, Future* future,
             { kRPVComputeColumnPcSampleStateActiveThreadPercent,   std::nullopt },
             { kRPVComputeColumnPcSampleStateWaveOccupancyPercent,  std::nullopt },
             { kRPVComputeColumnPcSampleStateDispatchUuid,           std::nullopt },
+            { kRPVComputeColumnPcSampleStateSourceLineUuid,         std::nullopt },
         }, {}
     };
     rocprofvis_dm_result_t result = ExecuteQuery(

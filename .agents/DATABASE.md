@@ -1249,9 +1249,29 @@ unknown-line frames, so the UI can navigate mappings across files.
 `kRPVComputeParamSourceFileUuid`; the others use
 `kRPVComputeParamKernelId`.
 
+From compute schema 2.5.0 a `compute_pc_sample_state` row is owned either by
+one instruction (`instruction_uuid`) or by one source line (`source_line_uuid`),
+never both. The source-line rows are the profiler's own per-line aggregation
+over the whole workload. `GetComputeKernelPcSampleStates` returns both owners
+in one result: the kernel's instruction-owned states, then (`UNION ALL`) the
+states owned by a source line of any file the kernel reaches, using the same
+file set as `GetComputeKernelSourceFiles`. Each row carries
+`pc_sample_state_source_line_uuid`
+(`kRPVComputeColumnPcSampleStateSourceLineUuid`); the owner a row does not have
+is reported as 0. `GetComputeKernelPcSampleStallReasons` and
+`GetComputeKernelPcSampleStallReasonLookups` are widened the same way, so the
+reasons and lookup texts of the source-line states come along. Rows on a line
+with no line number are returned as stored. The model does not choose between
+the two aggregations; the View does.
+`ComputeQueryFactory::HasPcSourceLineOwner` gates the widening on schema 2.5.0
+and on the `source_line_uuid` column, which metadata loading probes together
+with the percentage columns (`CallbackDetectPcSampleStateColumns`). Without it
+the queries return only instruction-owned rows with source-line UUID 0.
+
 `CreateIndexes` probes `compute_pc_sample_state` before adding indexes for
 instruction-to-symbol, symbol-to-kernel, symbol-to-code-object,
-state-to-instruction, and stall-reason-to-state joins.
+state-to-instruction, and stall-reason-to-state joins, plus
+state-to-source-line when the owner column exists.
 
 `GetComputeKernelInstructionLines` selects the fields needed for the
 initial ISA display (formerly "Code View"), including the resolved instruction
@@ -1755,6 +1775,9 @@ The compute model test covers the PC-sample-state query for schema 2.2 and 2.3.
 CTE fixtures exercise the real query factory, kernel filtering, and generic-table
 results without modifying the input database. They distinguish NULL percentages,
 measured zero, independent metric availability, and populated hotspot values.
+A schema-2.5.0 fixture covers the source-line-owned states: both owners in the
+state result, their stall reasons and lookups, files of other kernels left out,
+and the instruction-only result for an older schema.
 Other PC-sampling query use cases still need matching fixtures when changed.
 
 Both accept `--input_file <path>` (Catch2 + Clara). When you add a

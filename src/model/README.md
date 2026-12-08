@@ -460,6 +460,14 @@ through the universal table property API. The controller is responsible for
 converting those strings into its typed PC-sampling handle and deleting the
 temporary table.
 
+From compute schema 2.5.0 a `compute_pc_sample_state` row belongs either to one
+instruction or to one source line. The sample-state, stall-reason, and
+stall-reason-lookup queries return both: the kernel's instruction rows and the
+rows owned by a source line of any file the kernel reaches. The
+`pc_sample_state_source_line_uuid` column names the owning line and is 0 for an
+instruction row; `pc_sample_state_instruction_uuid` is 0 for a source-line row.
+Older schemas return instruction rows only.
+
 Source-file discovery follows instruction/source correlations for the selected
 kernel. Source-line and correlation queries exclude NULL or zero line numbers;
 correlation rows include the owning source-file UUID for cross-file UI

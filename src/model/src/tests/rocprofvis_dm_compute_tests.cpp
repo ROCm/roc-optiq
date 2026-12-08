@@ -322,7 +322,124 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
             CHECK(std::stod(result.rows[3][active_threads]) == 100.0);
             CHECK(std::stod(result.rows[4][occupancy]) == Catch::Approx(24.7));
             CHECK(result.rows[4][active_threads].empty());
+            // Schemas without source-line owners report every state as instruction-owned.
+            const int source_line =
+                result.columns.at(kRPVComputeColumnPcSampleStateSourceLineUuid);
+            for(const std::vector<std::string>& row : result.rows)
+            {
+                CHECK(row[source_line] == "0");
+            }
         }
+    }
+
+    SECTION("PC sample states include the rows owned by a source line")
+    {
+        // Kernel 42 reaches file 7 through instruction 10; kernel 43 reaches file 8.
+        // Line 101 has no line number and is still returned as stored.
+        const char* fixture = R"sql(
+            WITH compute_pc_sample_state(pc_sample_state_uuid, instruction_uuid,
+                source_line_uuid, total_count, issue_count, stall_count,
+                active_thread_percent, wave_occupancy_percent, dispatch_uuid) AS (VALUES
+                (1, 10, NULL, 100, 60, 40, 100, 50, 0),
+                (2, 20, NULL, 30, 30, 0, 100, 50, 0),
+                (3, NULL, 100, 150, 90, 60, 75.5, 25, NULL),
+                (4, NULL, 101, 7, NULL, NULL, NULL, NULL, NULL),
+                (5, NULL, 200, 9, 4, 5, 100, 100, NULL)),
+            compute_instruction_line(instruction_uuid, kernel_symbol_uuid)
+                AS (VALUES (10, 1), (20, 2)),
+            compute_kernel_symbol(kernel_symbol_uuid, kernel_uuid)
+                AS (VALUES (1, 42), (2, 43)),
+            compute_source_line(source_line_uuid, source_file_uuid, line_number)
+                AS (VALUES (100, 7, 5), (101, 7, NULL), (200, 8, 3)),
+            compute_instruction_source_line(instruction_uuid, source_line_uuid)
+                AS (VALUES (10, 100), (20, 200)),
+            compute_pc_sample_stall_reason(pc_sample_stall_reason_uuid,
+                pc_sample_state_uuid, pc_sample_stall_reason_lookup_uuid, count)
+                AS (VALUES (1, 1, 1, 40), (2, 3, 2, 60), (3, 5, 3, 5)),
+            compute_pc_sample_stall_reason_lookup(pc_sample_stall_reason_lookup_uuid,
+                text) AS (VALUES (1, 'A'), (2, 'B'), (3, 'C'))
+        )sql";
+        rocprofvis_db_compute_param_t kernel = { kRPVComputeParamKernelId, "42" };
+        auto run = [&](rocprofvis_db_compute_use_case_enum_t use_case, std::string query)
+        {
+            query.insert(0, fixture);
+            std::unique_ptr<void, decltype(&rocprofvis_db_future_free)> future(
+                rocprofvis_db_future_alloc(db_progress), &rocprofvis_db_future_free);
+            REQUIRE(future);
+            rocprofvis_dm_table_id_t table_id = 0;
+            REQUIRE(rocprofvis_db_execute_compute_query_async(
+                        m_db, use_case, query.c_str(), future.get(), &table_id) ==
+                    kRocProfVisDmResultSuccess);
+            REQUIRE(rocprofvis_db_future_wait(future.get(), 30) ==
+                    kRocProfVisDmResultSuccess);
+            return ParseComputeQueryResult(m_trace, table_id);
+        };
+
+        RocProfVis::DataModel::ComputeQueryFactory factory(nullptr);
+        factory.SetVersion("2.5.0");
+        std::string query;
+
+        REQUIRE(factory.GetComputeKernelPcSampleStates(
+                    1, &kernel, query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult states =
+            run(kRPVComputeFetchKernelPcSampleStates, query);
+        REQUIRE(states.rows.size() == 3);
+        const int uuid = states.columns.at(kRPVComputeColumnPcSampleStateUuid);
+        const int instruction =
+            states.columns.at(kRPVComputeColumnPcSampleStateInstructionUuid);
+        const int source_line =
+            states.columns.at(kRPVComputeColumnPcSampleStateSourceLineUuid);
+        const int total   = states.columns.at(kRPVComputeColumnPcSampleStateTotalCount);
+        const int issued  = states.columns.at(kRPVComputeColumnPcSampleStateIssueCount);
+        const int threads =
+            states.columns.at(kRPVComputeColumnPcSampleStateActiveThreadPercent);
+        CHECK(states.rows[0][uuid] == "1");
+        CHECK(states.rows[0][instruction] == "10");
+        CHECK(states.rows[0][source_line] == "0");
+        CHECK(states.rows[1][uuid] == "3");
+        CHECK(states.rows[1][instruction] == "0");
+        CHECK(states.rows[1][source_line] == "100");
+        CHECK(states.rows[1][total] == "150");
+        CHECK(states.rows[1][issued] == "90");
+        CHECK(std::stod(states.rows[1][threads]) == Catch::Approx(75.5));
+        CHECK(states.rows[2][uuid] == "4");
+        CHECK(states.rows[2][instruction] == "0");
+        CHECK(states.rows[2][source_line] == "101");
+        CHECK(states.rows[2][issued].empty());
+        CHECK(states.rows[2][threads].empty());
+
+        REQUIRE(factory.GetComputeKernelPcSampleStallReasons(
+                    1, &kernel, query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult reasons =
+            run(kRPVComputeFetchKernelPcSampleStallReasons, query);
+        REQUIRE(reasons.rows.size() == 2);
+        const int reason_state =
+            reasons.columns.at(kRPVComputeColumnPcSampleStallReasonStateUuid);
+        CHECK(reasons.rows[0][reason_state] == "1");
+        CHECK(reasons.rows[1][reason_state] == "3");
+
+        REQUIRE(factory.GetComputeKernelPcSampleStallReasonLookups(
+                    1, &kernel, query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult lookups =
+            run(kRPVComputeFetchKernelPcSampleStallReasonLookups, query);
+        REQUIRE(lookups.rows.size() == 2);
+        const int lookup_text =
+            lookups.columns.at(kRPVComputeColumnPcSampleStallReasonLookupText);
+        CHECK(lookups.rows[0][lookup_text] == "A");
+        CHECK(lookups.rows[1][lookup_text] == "B");
+
+        // Before schema 2.5.0 the owner column is not read at all.
+        factory.SetVersion("2.4.0");
+        REQUIRE(factory.GetComputeKernelPcSampleStates(
+                    1, &kernel, query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult instruction_states =
+            run(kRPVComputeFetchKernelPcSampleStates, query);
+        REQUIRE(instruction_states.rows.size() == 1);
+        CHECK(instruction_states.rows[0][uuid] == "1");
     }
 
     // Queries all available workloads and stores their id/name in the fixture.

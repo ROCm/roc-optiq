@@ -639,6 +639,10 @@ typedef enum rocprofvis_db_compute_column_enum_t
 
     kRPVComputeColumnRooflineL0CacheData,
     kRPVComputeColumnWorkloadRooflineBenchL0Bw,
+
+    // Source line that owns a PC sample state, or 0 when an instruction owns it.
+    // Appended to preserve the numeric values of this public enum.
+    kRPVComputeColumnPcSampleStateSourceLineUuid,
 } rocprofvis_db_compute_column_enum_t;
 
 // Compute database query use case enumerations

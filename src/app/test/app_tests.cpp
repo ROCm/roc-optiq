@@ -1166,6 +1166,27 @@ void RegisterAppTests(ImGuiTestEngine* e)
             }
             return true;
         };
+        // Stored samples of the shown file that sit on a row without a line
+        // number: what the unattributed-samples strip reports for the workload.
+        auto stored_unattributed = [&](const PcSamplingData& data) {
+            std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+                stored_total_by_line[state.source_line_uuid] = state.total_count;
+            uint64_t total = 0;
+            for (const SourceFile& file : data.source_files)
+            {
+                if (file.source_file_uuid != source.SourceFileUuid()) continue;
+                for (const SourceLine& line : file.source_lines)
+                {
+                    const auto stored_total =
+                        stored_total_by_line.find(line.source_line_uuid);
+                    if (line.line_number == 0 &&
+                        stored_total != stored_total_by_line.end())
+                        total += stored_total->second;
+                }
+            }
+            return total;
+        };
         auto click_toggle = [&]() {
             ImGuiWindow* control_panel = nullptr;
             for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
@@ -1249,8 +1270,17 @@ void RegisterAppTests(ImGuiTestEngine* e)
             if (!stored) continue;
             kernels_with_stored++;
 
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+            const uint64_t workload_unattributed = source.UnattributedSamples();
+
             if (!click_toggle()) break;
             toggle_clicked = true;
+            ctx->LogInfo("kernel %u file %llu: samples without a line: workload %llu, "
+                         "kernel %llu",
+                         kernel_id,
+                         static_cast<unsigned long long>(source.SourceFileUuid()),
+                         static_cast<unsigned long long>(workload_unattributed),
+                         static_cast<unsigned long long>(source.UnattributedSamples()));
             IM_CHECK(peer.RequestedScope() == Scope::kKernel);
             IM_CHECK(shows_scope(data, Scope::kKernel));
             const std::vector<IsaDataBuilder::SourceRow> kernel_scope_lines =
@@ -1281,6 +1311,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
             ctx->Yield(3);
             IM_CHECK_EQ(source.SourceFileUuid(), other_file);
             IM_CHECK(shows_scope(data, Scope::kWorkload));
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
             for (const IsaDataBuilder::SourceRow& line : source.Lines())
             {
                 if (line.sample_counts.total_count > 0) other_file_samples++;

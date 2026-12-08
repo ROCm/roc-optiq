@@ -262,6 +262,8 @@ struct SourceCodeWidgetTestPeer
     uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
     IsaDataBuilder::SourceSamplingScope ShownScope() const { return v.m_shown_scope; }
     bool MappingWarningShown() const { return v.m_mapping_missing && v.m_lines.empty(); }
+    // The count the "could not be attributed to a source line" strip shows.
+    uint64_t UnattributedSamples() const { return v.m_unattributed_samples.total_count; }
 };
 
 struct ComputeIsaViewTestPeer

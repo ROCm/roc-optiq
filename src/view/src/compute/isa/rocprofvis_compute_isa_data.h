@@ -247,6 +247,12 @@ public:
         std::vector<SourceRow>& rows, const PcSamplingData& data,
         uint64_t source_file_uuid, const PreparedSamplingData& sampling,
         SourceSamplingScope scope = SourceSamplingScope::kKernel);
+    // Samples of the file that have no line number, in the resolved scope: the
+    // stored states of its line-less rows, or the kernel's instructions whose
+    // highest frame points into the file without a line. No source row shows them.
+    [[nodiscard]] static SampleCounts SumUnattributedSourceSamples(
+        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PreparedSamplingData& sampling, SourceSamplingScope scope);
     [[nodiscard]] static SamplingSummary SummarizeSampling(const SampleCounts& counts);
     [[nodiscard]] static StallReasonKind ResolveStallReasonKind(std::string_view text);
     [[nodiscard]] static const char*     GetStallReasonName(StallReasonKind kind);
@@ -324,6 +330,12 @@ private:
         uint64_t source_file_uuid, const PreparedSamplingData& prepared);
     static SourceSamplingByLine CollectWorkloadSourceSampling(
         const std::vector<SourceRow>& rows, const PreparedSamplingData& prepared);
+    static SampleCounts SumWorkloadUnattributedSamples(
+        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PreparedSamplingData& prepared);
+    static SampleCounts SumKernelUnattributedSamples(
+        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PreparedSamplingData& prepared);
     static uint64_t ApplySourceSampling(
         std::vector<SourceRow>& rows, const SourceSamplingByLine& sampling_by_line,
         const std::unordered_map<uint64_t, std::string>& reason_text);

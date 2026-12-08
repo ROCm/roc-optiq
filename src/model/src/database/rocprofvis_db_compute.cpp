@@ -461,7 +461,9 @@ namespace DataModel
 					"COALESCE(content, '') AS source_line_content FROM compute_source_line "
 					"WHERE source_file_uuid = ";
 				query_out += params[0].param_str;
-				query_out += " AND COALESCE(line_number, 0) > 0 ORDER BY line_number";
+				// Lines without a number come first, reported as line 0. They carry no
+				// text to show; a sample state may still be owned by one.
+				query_out += " ORDER BY COALESCE(line_number, 0), source_line_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}

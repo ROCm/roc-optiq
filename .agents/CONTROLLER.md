@@ -1025,7 +1025,8 @@ UUID so ISA View can switch files for cross-pane navigation. The source-file
 list holds the kernel's own files first and then the other files of its workload,
 in the order the model returns them; any listed file can be requested by UUID.
 Source file ID 0 selects the first available source file, which is one of the
-kernel's own when it has any. The stall fetch independently loads
+kernel's own when it has any. A file's lines include its rows without a line
+number, transferred as line 0. The stall fetch independently loads
 PC sample states and stall-reason counts. It also loads instruction-sample
 metadata by default for compatibility, unless the caller sets
 `kRPVControllerPcSamplingArgsIncludeInstructionSamples` to zero. ISA View uses

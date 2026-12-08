@@ -825,6 +825,61 @@ IsaDataBuilder::CollectWorkloadSourceSampling(const std::vector<SourceRow>& rows
     return sampling_by_line;
 }
 
+IsaDataBuilder::SampleCounts
+IsaDataBuilder::SumWorkloadUnattributedSamples(const PcSamplingData&       data,
+                                               uint64_t                    source_file_uuid,
+                                               const PreparedSamplingData& prepared)
+{
+    SampleCounts total{ 0, 0, 0 };
+    for(const SourceFile& file : data.source_files)
+    {
+        if(file.source_file_uuid != source_file_uuid)
+        {
+            continue;
+        }
+        for(const SourceLine& line : file.source_lines)
+        {
+            const auto counts = prepared.counts_by_source_line.find(line.source_line_uuid);
+            if(line.line_number == 0 && counts != prepared.counts_by_source_line.end())
+            {
+                AccumulateSampleCounts(total, counts->second);
+            }
+        }
+        break;
+    }
+    return total;
+}
+
+IsaDataBuilder::SampleCounts
+IsaDataBuilder::SumKernelUnattributedSamples(const PcSamplingData&       data,
+                                             uint64_t                    source_file_uuid,
+                                             const PreparedSamplingData& prepared)
+{
+    SampleCounts total{ 0, 0, 0 };
+    for(const auto& [instruction_uuid, frame] : BuildHighestSourceFrames(data))
+    {
+        // A frame with an unknown line keeps its file and reports line UUID 0.
+        const auto counts = prepared.counts_by_instruction.find(instruction_uuid);
+        if(frame.source_file_uuid == source_file_uuid && frame.source_line_uuid == 0 &&
+           counts != prepared.counts_by_instruction.end())
+        {
+            AccumulateSampleCounts(total, counts->second);
+        }
+    }
+    return total;
+}
+
+IsaDataBuilder::SampleCounts
+IsaDataBuilder::SumUnattributedSourceSamples(const PcSamplingData&       data,
+                                             uint64_t                    source_file_uuid,
+                                             const PreparedSamplingData& sampling,
+                                             SourceSamplingScope         scope)
+{
+    return ResolveSourceScope(sampling, scope) == SourceSamplingScope::kWorkload
+               ? SumWorkloadUnattributedSamples(data, source_file_uuid, sampling)
+               : SumKernelUnattributedSamples(data, source_file_uuid, sampling);
+}
+
 uint64_t
 IsaDataBuilder::ApplySourceSampling(
     std::vector<SourceRow>& rows, const SourceSamplingByLine& sampling_by_line,

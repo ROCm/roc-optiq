@@ -300,7 +300,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
             UNION SELECT 11, workload_id, 'kernel.cpp', '' FROM compute_kernel;
         INSERT INTO compute_source_file VALUES(12, 999999, 'other_workload.cpp', '');
         INSERT INTO compute_source_line VALUES
-            (101, 11, 7, 'a += b;'), (102, 11, 8, 'c += d;'),
+            (101, 11, 7, 'a += b;'), (102, 11, 8, 'c += d;'), (103, 11, NULL, NULL),
             (201, 12, 3, 'other();'), (301, 13, 5, 'shared();');
         INSERT INTO compute_instruction_source_line VALUES(1, 10, 102, 0);
         INSERT INTO compute_pc_sample_state VALUES
@@ -361,8 +361,12 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     REQUIRE(Get(kRPVControllerPCSamplingNumSourceFiles) == 2);
     CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 0) == 11);
     CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 1) == 13);
-    REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 2);
+    // The line without a number is transferred too, first and as line 0.
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 3);
     CHECK(Get(kRPVControllerPCSamplingSourceLineSourceFileUuid, 0) == 11);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineUuid, 0) == 103);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineNumber, 0) == 0);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineNumber, 1) == 7);
 
     // A file of another kernel can be requested by its UUID.
     REQUIRE(rocprofvis_controller_set_uint64(args.get(),

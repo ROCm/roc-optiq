@@ -1384,6 +1384,48 @@ TEST_CASE("Kernel source files are the ones its instructions reach",
     CHECK(IsaDataBuilder::BuildKernelSourceFiles({}).empty());
 }
 
+TEST_CASE("Samples without a line number are summed per file and scope",
+          "[isa][source][unattributed]")
+{
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    // File 11 has the line-less row 104. Instruction 60's highest frame points
+    // into file 11 with an unknown line (line UUID 0).
+    PcSamplingData data = make_source_sampling_data();
+    data.instruction_source_lines.push_back({ 60, 0, 11, 5 });
+    data.pc_sample_states.push_back({ 6, 60, 40, 10, 30 });
+    data.source_line_sample_states = { { 31, 0, 700, 200, 500, {}, {}, 104 },
+                                       { 32, 0, 900, 900, 0, {}, {}, 101 } };
+    const auto prepared = IsaDataBuilder::PrepareSampling(data);
+
+    const IsaDataBuilder::SampleCounts workload =
+        IsaDataBuilder::SumUnattributedSourceSamples(data, 11, prepared,
+                                                     Scope::kWorkload);
+    CHECK(workload.total_count == 700);
+    CHECK(workload.issue_count == 200);
+    CHECK(workload.stall_count == 500);
+    const IsaDataBuilder::SampleCounts kernel =
+        IsaDataBuilder::SumUnattributedSourceSamples(data, 11, prepared, Scope::kKernel);
+    CHECK(kernel.total_count == 40);
+    CHECK(kernel.issue_count == 10);
+
+    // Another file has none, and no source row ever shows the line-less samples.
+    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(data, 12, prepared,
+                                                       Scope::kWorkload)
+              .total_count == 0);
+    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(data, 12, prepared, Scope::kKernel)
+              .total_count == 0);
+    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    REQUIRE(rows.size() == 3);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 900);
+
+    // Without stored states the workload request reports the kernel's figure.
+    data.source_line_sample_states.clear();
+    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(
+              data, 11, IsaDataBuilder::PrepareSampling(data), Scope::kWorkload)
+              .total_count == 40);
+}
+
 TEST_CASE("A trace without stored source-line states falls back to the kernel scope",
           "[isa][source][scope]")
 {

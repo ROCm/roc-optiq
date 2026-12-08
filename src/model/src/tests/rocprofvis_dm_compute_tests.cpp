@@ -355,8 +355,9 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                 AS (VALUES (10, 1), (20, 2)),
             compute_kernel_symbol(kernel_symbol_uuid, kernel_uuid)
                 AS (VALUES (1, 42), (2, 43)),
-            compute_source_line(source_line_uuid, source_file_uuid, line_number)
-                AS (VALUES (100, 7, 5), (101, 7, NULL), (200, 8, 3), (300, 9, 1)),
+            compute_source_line(source_line_uuid, source_file_uuid, line_number, content)
+                AS (VALUES (100, 7, 5, 'a();'), (101, 7, NULL, NULL),
+                           (200, 8, 3, 'b();'), (300, 9, 1, 'c();')),
             compute_instruction_source_line(instruction_uuid, source_line_uuid)
                 AS (VALUES (10, 100), (20, 200)),
             compute_pc_sample_stall_reason(pc_sample_stall_reason_uuid,
@@ -452,6 +453,22 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         CHECK(files.rows[0][file_uuid] == "7");
         CHECK(files.rows[0][file_path] == "a.cpp");
         CHECK(files.rows[1][file_uuid] == "8");
+        // Source lines keep the row without a line number, reported as line 0,
+        // so the states it owns can be matched to their file.
+        rocprofvis_db_compute_param_t file_seven = { kRPVComputeParamSourceFileUuid,
+                                                     "7" };
+        REQUIRE(factory.GetComputeSourceFileSourceLines(1, &file_seven, query) ==
+                kRocProfVisDmResultSuccess);
+        const ComputeQueryResult lines =
+            run(kRPVComputeFetchSourceFileSourceLines, query);
+        REQUIRE(lines.rows.size() == 2);
+        const int line_uuid = lines.columns.at(kRPVComputeColumnPcSamplingSourceLineUuid);
+        const int line_number =
+            lines.columns.at(kRPVComputeColumnPcSamplingSourceLineNumber);
+        CHECK(lines.rows[0][line_uuid] == "101");
+        CHECK(lines.rows[0][line_number] == "0");
+        CHECK(lines.rows[1][line_uuid] == "100");
+        CHECK(lines.rows[1][line_number] == "5");
         rocprofvis_db_compute_param_t malformed = { kRPVComputeParamKernelId, "42 OR 1" };
         CHECK(factory.GetComputeKernelSourceFiles(1, &malformed, query) ==
               kRocProfVisDmResultInvalidParameter);

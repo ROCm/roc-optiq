@@ -131,6 +131,7 @@ private:
     void RenderHeaders();
     void RenderLine(uint32_t index);
     void RenderMappingWarning();
+    void RenderUnattributedWarning();
 
     using SourceRow = IsaDataBuilder::SourceRow;
 
@@ -142,6 +143,9 @@ private:
     SourceSamplingScope m_sampling_scope = SourceSamplingScope::kWorkload;
     SourceSamplingScope m_shown_scope    = SourceSamplingScope::kKernel;
     bool                m_mapping_missing = false;
+    // Samples of the file with no line number, and the total its lines show.
+    IsaDataBuilder::SampleCounts m_unattributed_samples{ 0, 0, 0 };
+    uint64_t                     m_attributed_samples = 0;
 
     friend struct SourceCodeWidgetTestPeer;
 

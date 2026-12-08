@@ -309,6 +309,13 @@ BaseCodeWidget::RenderClippedRows(size_t row_count, std::optional<uint32_t> scro
     }
 }
 
+constexpr const char* UNATTRIBUTED_WARNING_FORMAT =
+    "%s PC samples (%.1f%%) in this file could not be attributed to a source line.";
+constexpr const char* UNATTRIBUTED_WARNING_TOOLTIP =
+    "The profile maps these samples to this file without a line number,\n"
+    "so no line below shows them. The percentage is their share of the\n"
+    "file's samples.";
+
 SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
 : BaseCodeWidget(selection)
 {}
@@ -335,6 +342,60 @@ SourceCodeWidget::UpdateSampling(const PcSamplingData&                       dat
     m_shown_scope     = IsaDataBuilder::ResolveSourceScope(sampling, m_sampling_scope);
     m_hottest_samples = IsaDataBuilder::UpdateSourceSampling(
         m_lines, data, m_source_file_uuid, sampling, m_shown_scope);
+    m_unattributed_samples = IsaDataBuilder::SumUnattributedSourceSamples(
+        data, m_source_file_uuid, sampling, m_shown_scope);
+    m_attributed_samples = 0;
+    for(const SourceRow& row : m_lines)
+    {
+        // Saturate: the sum only feeds a percentage.
+        const uint64_t samples = row.sample_counts.total_count;
+        m_attributed_samples   = samples > UINT64_MAX - m_attributed_samples
+                                     ? UINT64_MAX
+                                     : m_attributed_samples + samples;
+    }
+}
+
+void
+SourceCodeWidget::RenderUnattributedWarning()
+{
+    const uint64_t unattributed = m_unattributed_samples.total_count;
+    if(unattributed == 0)
+    {
+        return;
+    }
+    const uint64_t file_total = unattributed > UINT64_MAX - m_attributed_samples
+                                    ? UINT64_MAX
+                                    : unattributed + m_attributed_samples;
+    const std::string count   = IsaDataBuilder::FormatSampleCount(unattributed);
+    const ImGuiStyle& style   = ImGui::GetStyle();
+
+    ImGui::BeginGroup();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
+    ImGui::Text(UNATTRIBUTED_WARNING_FORMAT, count.c_str(),
+                IsaDataBuilder::CalculatePercentage(unattributed, file_total));
+    ImGui::PopStyleColor();
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        const bool whole_workload = m_shown_scope == SourceSamplingScope::kWorkload;
+        BeginTooltipStyled();
+        ImGui::TextUnformatted(UNATTRIBUTED_WARNING_TOOLTIP);
+        ImGui::Text("Scope: %s", whole_workload ? "whole workload" : "current kernel");
+        if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
+           !m_unattributed_samples.invalid_counts)
+        {
+            ImGui::Text("Issued: %s, stalled: %s",
+                        IsaDataBuilder::FormatSampleCount(
+                            *m_unattributed_samples.issue_count)
+                            .c_str(),
+                        IsaDataBuilder::FormatSampleCount(
+                            *m_unattributed_samples.stall_count)
+                            .c_str());
+        }
+        EndTooltipStyled();
+    }
 }
 
 void
@@ -368,6 +429,7 @@ SourceCodeWidget::RenderMappingWarning()
 void
 SourceCodeWidget::Render()
 {
+    RenderUnattributedWarning();
     if(m_lines.empty())
     {
         if(m_mapping_missing)

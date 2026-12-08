@@ -1244,8 +1244,11 @@ files reached by an instruction/source correlation of the kernel first, then
 (`compute_source_file.workload_id` matched through `compute_kernel`). The model
 does not label the two groups beyond that order; the consumer derives a kernel's
 own files from the correlation rows. `JoinKernelIds` validates the kernel IDs and
-builds the `IN` list. The source-line query omits
-rows whose line number is NULL or zero. The correlation query returns every
+builds the `IN` list. The source-line query returns every row of the file,
+ordered by line number. A row whose line number is NULL or zero comes first and
+is reported as line 0: it has no text to show, but a sample state can be owned
+by it, and the consumer needs the row to match that state to its file. The
+correlation query returns every
 inline frame of an instruction, ordered by `frame_index`, so a chain has no
 gaps; a frame whose line number is NULL or zero reports source-line UUID 0.
 Correlation rows also return the owning source-file UUID, including for those

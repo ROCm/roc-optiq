@@ -2066,7 +2066,14 @@ and Source code, hidden by default, and independently enabled through the header
 context menu. Source text remains selectable and copyable with any visible metrics.
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
-numbers). `UpdateSourceSampling` fills the lines from the resolved
+numbers). Samples that the profile maps to the file without a line number have no
+row, so `SourceCodeWidget::RenderUnattributedWarning()` reports them in a one-line
+warning strip above the table: count and share of the file's samples, with the
+scope and the issued/stalled split in the tooltip. The strip is hidden when the
+count is zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
+for the resolved scope: in the workload scope the stored states owned by the
+file's line-0 rows, in the kernel scope the kernel's instructions whose highest
+frame points into the file with line UUID 0. `UpdateSourceSampling` fills the lines from the resolved
 `SourceSamplingScope`. In the kernel scope it sums all sampled instructions with the
 same primary source line in the selected file, using the highest `frame_index` mapping
 per instruction, consistently with ISA correlation. In the workload scope it copies the

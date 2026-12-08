@@ -1263,5 +1263,142 @@ TEST_CASE("The maximum representable reason count remains valid at the boundary"
     CHECK(isa[0].stall_reasons[0].bar_share == 1.0);
 }
 
+static PcSamplingData
+make_source_line_state_data()
+{
+    // Line 101 holds a stored whole-workload state that is larger than the
+    // kernel's own 150 samples; line 102 has kernel samples and no stored state.
+    PcSamplingData data            = make_source_sampling_data();
+    data.source_line_sample_states = { { 11, 0, 400, 100, 300, 50.0, 80.0, 101 },
+                                       { 12, 0, 7, 7, 0, {}, {}, 201 } };
+    data.pc_sample_stall_reasons.push_back({ 11, 2, 200 });
+    data.pc_sample_stall_reasons.push_back({ 11, 3, 100 });
+    return data;
+}
+
+TEST_CASE("Workload scope shows the stored source-line states without summing",
+          "[isa][source][scope]")
+{
+    using Scope                 = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data     = make_source_line_state_data();
+    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
+    REQUIRE(prepared.has_source_line_states);
+    CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
+          Scope::kWorkload);
+    // A source-line state never becomes an instruction with ID 0.
+    CHECK(prepared.counts_by_instruction.count(0) == 0);
+
+    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    REQUIRE(rows.size() == 3);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 400);
+    CHECK(rows[0].sample_counts.total_count == 400);
+    CHECK(rows[0].sample_counts.issue_count == 100);
+    CHECK(rows[0].sample_counts.stall_count == 300);
+    CHECK(rows[0].sampling.availability == IsaDataBuilder::SamplingAvailability::kValid);
+    CHECK(rows[0].wave_occupancy.percent == Catch::Approx(50.0));
+    CHECK(rows[0].active_threads.percent == Catch::Approx(80.0));
+    REQUIRE(rows[0].stall_reasons.size() == 2);
+    CHECK(rows[0].stall_reasons[0].text == "ALU_DEPENDENCY");
+    CHECK(rows[0].stall_reasons[0].count == 200);
+    CHECK(rows[0].stall_reasons[1].text == "WAITCNT");
+    CHECK(rows[0].stall_reasons[1].count == 100);
+    // The kernel's instructions on line 102 do not leak into the workload scope.
+    CHECK(rows[1].sample_counts.total_count == 0);
+    CHECK(rows[1].sampling.availability ==
+          IsaDataBuilder::SamplingAvailability::kMissing);
+    CHECK(rows[1].stall_reasons.empty());
+
+    auto other_rows = IsaDataBuilder::BuildSourceLines(data, 12);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(other_rows, data, 12, prepared,
+                                               Scope::kWorkload) == 7);
+    CHECK(other_rows[0].wave_occupancy.availability ==
+          IsaDataBuilder::SamplingAvailability::kMissing);
+}
+
+TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows alone",
+          "[isa][source][scope]")
+{
+    using Scope                 = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data     = make_source_line_state_data();
+    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
+    auto                 rows     = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto                 isa      = IsaDataBuilder::BuildInstructions(data, 1);
+    const uint64_t       hottest_instruction =
+        IsaDataBuilder::UpdateSampling(isa, prepared);
+
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 400);
+    // The kernel scope is the aggregation a trace without stored states gets.
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kKernel) == 150);
+    CHECK(rows[0].sample_counts.total_count == 150);
+    CHECK(rows[0].sample_counts.issue_count == 90);
+    REQUIRE(rows[0].stall_reasons.size() == 3);
+    CHECK(rows[0].stall_reasons[0].count == 45);
+    CHECK(rows[1].sample_counts.total_count == 75);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 400);
+    CHECK(rows[0].sample_counts.total_count == 400);
+
+    PcSamplingData without_stored = data;
+    without_stored.source_line_sample_states.clear();
+    auto isa_without = IsaDataBuilder::BuildInstructions(without_stored, 1);
+    CHECK(IsaDataBuilder::UpdateSampling(
+              isa_without, IsaDataBuilder::PrepareSampling(without_stored)) ==
+          hottest_instruction);
+    REQUIRE(isa.size() == isa_without.size());
+    for(size_t i = 0; i < isa.size(); i++)
+    {
+        CHECK(isa[i].sample_counts.total_count ==
+              isa_without[i].sample_counts.total_count);
+        CHECK(isa[i].stall_reason_sample_count ==
+              isa_without[i].stall_reason_sample_count);
+    }
+}
+
+TEST_CASE("Kernel source files are the ones its instructions reach",
+          "[isa][source][files]")
+{
+    // The source list holds every file of the workload. Files 11 and 12 are
+    // reached by this kernel's frames; file 13 belongs to another kernel.
+    PcSamplingData data = make_source_sampling_data();
+    data.source_files.push_back({ 13, "other_kernel.cpp", { { 301, 1, "shared();" } } });
+    const std::unordered_set<uint64_t> kernel_files =
+        IsaDataBuilder::BuildKernelSourceFiles(data);
+    CHECK(kernel_files == std::unordered_set<uint64_t>{ 11, 12 });
+
+    // A file of another kernel has no kernel samples and still shows the
+    // stored whole-workload state of its lines.
+    using Scope                    = IsaDataBuilder::SourceSamplingScope;
+    data.source_line_sample_states = { { 21, 0, 90, 30, 60, {}, {}, 301 } };
+    const auto prepared            = IsaDataBuilder::PrepareSampling(data);
+    auto       rows                = IsaDataBuilder::BuildSourceLines(data, 13);
+    REQUIRE(rows.size() == 1);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 13, prepared,
+                                               Scope::kWorkload) == 90);
+    CHECK(rows[0].sample_counts.total_count == 90);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 13, prepared,
+                                               Scope::kKernel) == 0);
+    CHECK(rows[0].sample_counts.total_count == 0);
+    CHECK(IsaDataBuilder::BuildKernelSourceFiles({}).empty());
+}
+
+TEST_CASE("A trace without stored source-line states falls back to the kernel scope",
+          "[isa][source][scope]")
+{
+    using Scope                 = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data     = make_source_sampling_data();
+    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
+    CHECK_FALSE(prepared.has_source_line_states);
+    CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
+          Scope::kKernel);
+    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 150);
+    CHECK(rows[0].sample_counts.total_count == 150);
+    CHECK(rows[1].sample_counts.total_count == 75);
+}
+
 }  // namespace View
 }  // namespace RocProfVis

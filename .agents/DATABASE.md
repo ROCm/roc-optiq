@@ -1238,8 +1238,13 @@ version-gated at `2.2.0`. It reads twelve tables:
 | Sampling metadata | `compute_pc_sample_state`, `compute_pc_sample_stall_reason`, `compute_pc_sample_stall_reason_lookup`, `compute_instruction_type_lookup`, `compute_instruction_sample`, `compute_instruction_sample_lookup` |
 
 Every kernel-scoped query is restricted by `compute_kernel_symbol.kernel_uuid`,
-either directly or through joins. `GetComputeKernelSourceFiles` returns only
-files reached by an instruction/source correlation. The source-line query omits
+either directly or through joins. `GetComputeKernelSourceFiles` returns the
+files reached by an instruction/source correlation of the kernel first, then
+(`UNION ALL`, with `kernel_uuid` 0) the remaining files of the kernel's workload
+(`compute_source_file.workload_id` matched through `compute_kernel`). The model
+does not label the two groups beyond that order; the consumer derives a kernel's
+own files from the correlation rows. `JoinKernelIds` validates the kernel IDs and
+builds the `IN` list. The source-line query omits
 rows whose line number is NULL or zero. The correlation query returns every
 inline frame of an instruction, ordered by `frame_index`, so a chain has no
 gaps; a frame whose line number is NULL or zero reports source-line UUID 0.
@@ -1254,8 +1259,9 @@ one instruction (`instruction_uuid`) or by one source line (`source_line_uuid`),
 never both. The source-line rows are the profiler's own per-line aggregation
 over the whole workload. `GetComputeKernelPcSampleStates` returns both owners
 in one result: the kernel's instruction-owned states, then (`UNION ALL`) the
-states owned by a source line of any file the kernel reaches, using the same
-file set as `GetComputeKernelSourceFiles`. Each row carries
+states owned by a source line of any file of the kernel's workload
+(`WorkloadSourceLineStatesClause`), the same file set
+`GetComputeKernelSourceFiles` lists. Each row carries
 `pc_sample_state_source_line_uuid`
 (`kRPVComputeColumnPcSampleStateSourceLineUuid`); the owner a row does not have
 is reported as 0. `GetComputeKernelPcSampleStallReasons` and

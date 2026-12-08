@@ -331,8 +331,15 @@ void
 SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
-    m_hottest_samples =
-        IsaDataBuilder::UpdateSourceSampling(m_lines, data, m_source_file_uuid, sampling);
+    m_shown_scope     = IsaDataBuilder::ResolveSourceScope(sampling, m_sampling_scope);
+    m_hottest_samples = IsaDataBuilder::UpdateSourceSampling(
+        m_lines, data, m_source_file_uuid, sampling, m_shown_scope);
+}
+
+void
+SourceCodeWidget::SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope)
+{
+    m_sampling_scope = scope;
 }
 
 void
@@ -414,8 +421,11 @@ SourceCodeWidget::RenderHeaders()
         CenterNextTextItem("#");
         ImGui::TableHeader("#");
     }
-    m_sampling_renderer.RenderHeaders(ColumnIndex(SourceColumn::kSamplingState),
-                                      SamplingStateRenderer::CodePane::kSource);
+    m_sampling_renderer.RenderHeaders(
+        ColumnIndex(SourceColumn::kSamplingState),
+        m_shown_scope == SourceSamplingScope::kWorkload
+            ? SamplingStateRenderer::CodePane::kSourceWorkload
+            : SamplingStateRenderer::CodePane::kSource);
     SamplingStateRenderer::RenderHeaderWithTooltip(ColumnIndex(SourceColumn::kSourceText),
                                                    "Source code",
                                                    SOURCE_CODE_HEADER_TOOLTIP);

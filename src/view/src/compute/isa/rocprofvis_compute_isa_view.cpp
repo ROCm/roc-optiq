@@ -40,6 +40,17 @@ pc_sampling_request_id(PcSamplingLayer layer)
     return DataProvider::FETCH_PC_SAMPLING_ISA_REQUEST_ID;
 }
 
+constexpr const char* OTHER_KERNEL_FILES_LABEL  = "Files from other kernels";
+constexpr const char* SOURCE_SCOPE_TOGGLE_LABEL = "Current kernel only";
+constexpr const char* SOURCE_SCOPE_TOGGLE_TOOLTIP =
+    "Off: each source line shows its samples across the whole workload, as the "
+    "profiler stored them.\n"
+    "On: each source line shows the current kernel only, aggregated from its "
+    "instructions.";
+constexpr const char* SOURCE_SCOPE_UNAVAILABLE_TOOLTIP =
+    "This database file stores no per-source-line sampling, so source lines show "
+    "the current kernel's aggregated samples.";
+
 constexpr const char* ISA_VIEW_DISABLED_TOOLTIP =
     "This database file has no ISA lines, so ISA View is inactive.";
 
@@ -431,21 +442,28 @@ ComputeIsaView::LoadSourceFileList(const PcSamplingData& data)
         m_source.file_uuid_by_path.emplace(file.file_path, file.source_file_uuid);
     }
 
-    bool selection_valid = false;
-    for(const auto& [path, id] : m_source.file_uuid_by_path)
+    m_source.kernel_file_uuids = IsaDataBuilder::BuildKernelSourceFiles(data);
+
+    const auto has_uuid = [](uint64_t uuid) {
+        return [uuid](const auto& file) { return file.second == uuid; };
+    };
+    const auto first = m_source.file_uuid_by_path.begin();
+    const auto last  = m_source.file_uuid_by_path.end();
+    if(std::none_of(first, last, has_uuid(m_source.selected_uuid)))
     {
-        if(id == m_source.selected_uuid)
-        {
-            selection_valid = true;
-            break;
-        }
+        // Open on one of the kernel's own files when it has any.
+        const auto kernel_file = std::find_if(first, last, [this](const auto& file) {
+            return IsKernelSourceFile(file.second);
+        });
+        m_source.selected_uuid = kernel_file != last ? kernel_file->second
+                                                     : (first != last ? first->second : 0);
     }
-    if(!selection_valid)
-    {
-        m_source.selected_uuid = m_source.file_uuid_by_path.empty()
-                                     ? 0
-                                     : m_source.file_uuid_by_path.begin()->second;
-    }
+}
+
+bool
+ComputeIsaView::IsKernelSourceFile(uint64_t source_file_uuid) const
+{
+    return m_source.kernel_file_uuids.count(source_file_uuid) != 0;
 }
 
 void
@@ -645,6 +663,7 @@ ComputeIsaView::RenderControlPanel()
     ImGui::BeginGroup();
 
     RenderSourceFileDropdown();
+    RenderSourceScopeToggle();
 
     const float button_source_code_width =
         std::max(ImGui::CalcTextSize(show_source_code_str).x,
@@ -710,6 +729,96 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
 }
 
 void
+ComputeIsaView::SetSourceScope(IsaDataBuilder::SourceSamplingScope scope)
+{
+    m_source_scope = scope;
+    m_source.widget->SetSamplingScope(scope);
+    // Both scopes arrived with the stalls layer, so switching needs no new fetch.
+    const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
+        m_current_workload_id, m_current_kernel_id);
+    if(kernel_info)
+    {
+        m_source.widget->UpdateSampling(kernel_info->pc_sampling_data, m_sampling_data);
+    }
+}
+
+void
+ComputeIsaView::RenderSourceScopeToggle()
+{
+    using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
+    if(!m_source_layout_item->m_visible || m_source.file_uuid_by_path.empty())
+    {
+        return;
+    }
+
+    // Until sampling arrives the stored states are unknown: keep the user's choice.
+    const bool sampling_pending = !m_sample_counts_loaded &&
+                                  m_stalls.status == CodeLoadState::kLoading;
+    const bool stored_states    = m_sampling_data.has_source_line_states;
+    const SourceSamplingScope shown_scope =
+        sampling_pending
+            ? m_source_scope
+            : IsaDataBuilder::ResolveSourceScope(m_sampling_data, m_source_scope);
+    bool aggregated = shown_scope == SourceSamplingScope::kKernel;
+
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::BeginDisabled(!stored_states);
+    if(ToggleSwitch(SOURCE_SCOPE_TOGGLE_LABEL, &aggregated))
+    {
+        SetSourceScope(aggregated ? SourceSamplingScope::kKernel
+                                  : SourceSamplingScope::kWorkload);
+    }
+    ImGui::EndDisabled();
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip |
+                            ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        SetTooltipStyled("%s", stored_states || sampling_pending
+                                   ? SOURCE_SCOPE_TOGGLE_TOOLTIP
+                                   : SOURCE_SCOPE_UNAVAILABLE_TOOLTIP);
+    }
+}
+
+static const char*
+source_file_name(const std::string& path)
+{
+    const size_t separator = path.find_last_of("/\\");
+    return separator == std::string::npos ? path.c_str() : path.c_str() + separator + 1;
+}
+
+void
+ComputeIsaView::RenderSourceFileItems(bool kernel_files)
+{
+    // Copy the selection: choosing an item changes it while the list is drawn.
+    const uint64_t selected_uuid = m_source.selected_uuid;
+    for(const auto& [path, id] : m_source.file_uuid_by_path)
+    {
+        if(IsKernelSourceFile(id) != kernel_files)
+        {
+            continue;
+        }
+        const std::string item_id = std::to_string(id);
+        ImGui::PushID(item_id.c_str());
+        const bool selected = (id == selected_uuid);
+        if(ImGui::Selectable(source_file_name(path), selected) && !selected)
+        {
+            m_line_selection = {};
+            SelectSourceFile(id);
+        }
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        {
+            SetTooltipStyled("%s", path.c_str());
+        }
+        if(selected)
+        {
+            ImGui::SetItemDefaultFocus();
+        }
+        ImGui::PopID();
+    }
+}
+
+void
 ComputeIsaView::RenderSourceFileDropdown()
 {
     constexpr const float DROPDOWN_SIZE = 300.0f;
@@ -718,17 +827,12 @@ ComputeIsaView::RenderSourceFileDropdown()
         return;
     }
 
-    auto filename_of = [](const std::string& str) -> const char* {
-        const auto pos = str.find_last_of("/\\");
-        return pos == std::string::npos ? str.c_str() : str.c_str() + pos + 1;
-    };
-
     const auto selected_file_it = std::find_if(
         m_source.file_uuid_by_path.begin(), m_source.file_uuid_by_path.end(),
         [this](const auto& pair) { return pair.second == m_source.selected_uuid; });
 
     const char* preview = selected_file_it != m_source.file_uuid_by_path.end()
-                              ? filename_of(selected_file_it->first)
+                              ? source_file_name(selected_file_it->first)
                               : "<none>";
 
     ImGui::AlignTextToFramePadding();
@@ -738,25 +842,16 @@ ComputeIsaView::RenderSourceFileDropdown()
     ImGui::SetNextItemWidth(DROPDOWN_SIZE);
     if(ImGui::BeginCombo("##source_file", preview))
     {
-        for(const auto& [path, id] : m_source.file_uuid_by_path)
+        RenderSourceFileItems(true);
+        const bool has_other_files =
+            std::any_of(m_source.file_uuid_by_path.begin(),
+                        m_source.file_uuid_by_path.end(), [this](const auto& file) {
+                            return !IsKernelSourceFile(file.second);
+                        });
+        if(has_other_files)
         {
-            const std::string item_id = std::to_string(id);
-            ImGui::PushID(item_id.c_str());
-            const bool selected = (id == m_source.selected_uuid);
-            if(ImGui::Selectable(filename_of(path), selected) && !selected)
-            {
-                m_line_selection = {};
-                SelectSourceFile(id);
-            }
-            if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-            {
-                SetTooltipStyled("%s", path.c_str());
-            }
-            if(selected)
-            {
-                ImGui::SetItemDefaultFocus();
-            }
-            ImGui::PopID();
+            ImGui::SeparatorText(OTHER_KERNEL_FILES_LABEL);
+            RenderSourceFileItems(false);
         }
         ImGui::EndCombo();
     }

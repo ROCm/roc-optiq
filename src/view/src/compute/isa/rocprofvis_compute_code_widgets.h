@@ -99,6 +99,8 @@ public:
               const IsaDataBuilder::PreparedSamplingData& sampling);
     void UpdateSampling(const PcSamplingData&                       data,
                         const IsaDataBuilder::PreparedSamplingData& sampling);
+    // Takes effect at the next Load or UpdateSampling.
+    void SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope);
 
 private:
     enum class SourceColumn : int32_t
@@ -122,8 +124,15 @@ private:
 
     using SourceRow = IsaDataBuilder::SourceRow;
 
+    using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
+
     uint64_t m_source_file_uuid    = 0;
     uint64_t m_largest_line_number = 0;
+    // The requested scope, and the one the loaded sampling could provide.
+    SourceSamplingScope m_sampling_scope = SourceSamplingScope::kWorkload;
+    SourceSamplingScope m_shown_scope    = SourceSamplingScope::kKernel;
+
+    friend struct SourceCodeWidgetTestPeer;
 
     std::vector<SourceRow> m_lines;
 };

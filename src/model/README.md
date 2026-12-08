@@ -463,7 +463,9 @@ temporary table.
 From compute schema 2.5.0 a `compute_pc_sample_state` row belongs either to one
 instruction or to one source line. The sample-state, stall-reason, and
 stall-reason-lookup queries return both: the kernel's instruction rows and the
-rows owned by a source line of any file the kernel reaches. The
+rows owned by a source line of any file of the kernel's workload. The
+source-file query lists the kernel's own files first and then the remaining
+files of that workload. The
 `pc_sample_state_source_line_uuid` column names the owning line and is 0 for an
 instruction row; `pc_sample_state_instruction_uuid` is 0 for a source-line row.
 Older schemas return instruction rows only.

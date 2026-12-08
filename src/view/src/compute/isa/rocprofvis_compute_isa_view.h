@@ -7,6 +7,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 
 #include "compute/rocprofvis_compute_selection.h"
 #include "rocprofvis_compute_code_widgets.h"
@@ -63,7 +64,9 @@ private:
     {
         PcSamplingFetchState              fetch;
         uint64_t                          selected_uuid = 0;
+        // Every file of the workload, and the ones the current kernel reaches.
         std::map<std::string, uint64_t>   file_uuid_by_path;
+        std::unordered_set<uint64_t>      kernel_file_uuids;
         std::set<uint64_t>                loaded_uuids;
         std::shared_ptr<SourceCodeWidget> widget;
 
@@ -72,6 +75,7 @@ private:
             fetch         = {};
             selected_uuid = 0;
             file_uuid_by_path.clear();
+            kernel_file_uuids.clear();
             loaded_uuids.clear();
         }
     };
@@ -79,6 +83,11 @@ private:
     void RenderControlPanel();
     void RenderDevelopmentNotice(float button_width);
     void RenderSourceFileDropdown();
+    // Lists the current kernel's files, or the files of other kernels.
+    void RenderSourceFileItems(bool kernel_files);
+    [[nodiscard]] bool IsKernelSourceFile(uint64_t source_file_uuid) const;
+    void RenderSourceScopeToggle();
+    void SetSourceScope(IsaDataBuilder::SourceSamplingScope scope);
     void SubscribeToEvents();
     void SelectWorkload(uint32_t workload_id);
     void LoadData(uint32_t kernel_id);
@@ -121,6 +130,9 @@ private:
     PcSamplingFetchState m_stalls;
     IsaDataBuilder::PreparedSamplingData m_sampling_data;
     bool                                 m_sample_counts_loaded = false;
+    // A view preference: kept across kernel selections, not saved with the project.
+    IsaDataBuilder::SourceSamplingScope m_source_scope =
+        IsaDataBuilder::SourceSamplingScope::kWorkload;
 
     LineSelection m_line_selection;
 
@@ -128,6 +140,8 @@ private:
 
     EventManager::SubscriptionToken m_kernel_selection_changed_token;
     EventManager::SubscriptionToken m_workload_selection_changed_token;
+
+    friend struct ComputeIsaViewTestPeer;
 };
 
 }  // namespace View

@@ -59,9 +59,12 @@ namespace DataModel
         // (schema 2.5.0 and the source_line_uuid column is present). A factory
         // without a database trusts the schema version alone.
         bool HasPcSourceLineOwner();
-        // FROM/JOIN/WHERE selecting the sample states owned by a source line of a
-        // file the kernel reaches. compute_pc_sample_state is aliased as "s".
-        std::string KernelSourceLineStatesClause(const char* kernel_id) const;
+        // FROM/JOIN/WHERE selecting the sample states owned by a source line of any
+        // file of the kernel's workload. compute_pc_sample_state is aliased as "s".
+        std::string WorkloadSourceLineStatesClause(const char* kernel_id) const;
+        // Comma-separated kernel IDs for an IN list. False when a parameter is not
+        // a kernel ID made only of digits.
+        static bool JoinKernelIds(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, std::string& ids_out);
         ComputeDatabase * m_db;
     };
 

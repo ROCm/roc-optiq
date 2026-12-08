@@ -1021,8 +1021,11 @@ Each kernel also owns a `PcSampling` handle. The
 symbols, and ISA lines needed for the initial ISA View. The source fetch loads
 source-file metadata, instruction/source mappings, and the requested source
 file's lines. Each instruction/source mapping includes the owning source-file
-UUID so ISA View can switch files for cross-pane navigation. Source file ID 0
-selects the first available source file. The stall fetch independently loads
+UUID so ISA View can switch files for cross-pane navigation. The source-file
+list holds the kernel's own files first and then the other files of its workload,
+in the order the model returns them; any listed file can be requested by UUID.
+Source file ID 0 selects the first available source file, which is one of the
+kernel's own when it has any. The stall fetch independently loads
 PC sample states and stall-reason counts. It also loads instruction-sample
 metadata by default for compatibility, unless the caller sets
 `kRPVControllerPcSamplingArgsIncludeInstructionSamples` to zero. ISA View uses
@@ -1032,7 +1035,8 @@ lines separately by file UUID.
 
 A sample state has exactly one owner. `kRPVControllerPCSamplingPcSampleStateInstructionUuid`
 is set for a state of one ISA line of the kernel. Schema 2.5.0 adds states owned
-by a source line and aggregated over the whole workload; those carry
+by a source line and aggregated over the whole workload, for every file of the
+workload; those carry
 `kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0. Both
 kinds arrive in the same state list from the same stall fetch, with their stall
 reasons and lookups. The controller only transfers the owner IDs. It does not

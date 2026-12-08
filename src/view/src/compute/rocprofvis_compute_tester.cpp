@@ -49,12 +49,14 @@ ComputeTester::ComputeTester(DataProvider& data_provider, std::shared_ptr<Comput
           { kRPVControllerRooflineCeilingTypeBandwidthL2, "L2" },
           { kRPVControllerRooflineCeilingTypeBandwidthL1, "L1" },
           { kRPVControllerRooflineCeilingTypeBandwidthLDS, "LDS" },
+          { kRPVControllerRooflineCeilingTypeBandwidthL0, "L0" },
       },
       {
           { kRPVControllerRooflineKernelIntensityTypeHBM, "HBM" },
           { kRPVControllerRooflineKernelIntensityTypeL2, "L2" },
           { kRPVControllerRooflineKernelIntensityTypeL1, "L1" },
           { kRPVControllerRooflineKernelIntensityTypeLDS, "LDS" },
+          { kRPVControllerRooflineKernelIntensityTypeL0, "L0" },
       },
   })
 {}
@@ -767,6 +769,8 @@ ComputeTester::Render()
                       { kRPVControllerRooflineCeilingComputeMFMAFP32 } },
                     { kRPVControllerRooflineCeilingTypeBandwidthLDS,
                       { kRPVControllerRooflineCeilingComputeMFMAFP32 } },
+                    { kRPVControllerRooflineCeilingTypeBandwidthL0,
+                      { kRPVControllerRooflineCeilingComputeMFMAFP32 } },
                 };
                 for(const std::pair<const uint32_t, KernelInfo>& kernel :
                     workload.kernels)
@@ -797,6 +801,8 @@ ComputeTester::Render()
                     { kRPVControllerRooflineCeilingTypeBandwidthL1,
                       { kRPVControllerRooflineCeilingComputeMFMAFP64 } },
                     { kRPVControllerRooflineCeilingTypeBandwidthLDS,
+                      { kRPVControllerRooflineCeilingComputeMFMAFP64 } },
+                    { kRPVControllerRooflineCeilingTypeBandwidthL0,
                       { kRPVControllerRooflineCeilingComputeMFMAFP64 } },
                 };
                 for(const std::pair<const uint32_t, KernelInfo>& kernel :

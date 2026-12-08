@@ -87,9 +87,12 @@ struct PcSampleStallReasonLookup
     std::string text;
 };
 
+// One frame of an instruction's inline chain: frame_index 0 is where the code
+// was written and the highest index is the line in the kernel.
 struct InstructionSourceLine
 {
     uint64_t instruction_uuid = 0;
+    // Zero when the frame's line number is unknown; the file is still set.
     uint64_t source_line_uuid = 0;
     uint64_t source_file_uuid = 0;
     uint64_t frame_index      = 0;

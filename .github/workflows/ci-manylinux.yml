@@ -27,7 +27,7 @@ on:
       crypto_backend:
         description: 'Crypto backend for libssh2 (mbedTLS or OpenSSL)'
         type: string
-        default: 'mbedTLS'
+        default: 'OpenSSL'
       cmake_args:
         description: 'Extra CMake flags, space separated (e.g. -DROCPROFVIS_ENABLE_EXPERIMENTAL=ON)'
         type: string
@@ -79,7 +79,7 @@ on:
       crypto_backend:
         description: 'Crypto backend for libssh2 (mbedTLS or OpenSSL)'
         type: string
-        default: 'mbedTLS'
+        default: 'OpenSSL'
       cmake_args:
         description: 'Extra CMake flags, space separated (e.g. -DROCPROFVIS_ENABLE_EXPERIMENTAL=ON)'
         type: string
@@ -173,6 +173,17 @@ jobs:
           echo "Python3_ROOT_DIR=${SHARED_PY}" >> "${GITHUB_ENV}"
           echo "LD_LIBRARY_PATH=${SHARED_PY}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
 
+      - name: Set nightly package version
+        if: inputs.s3_bucket_env == 'nightly'
+        run: |
+          # Embed the date in the DEB/RPM version (e.g. 1.2.3.4~20261116-1)
+          # before packaging so package managers can order successive
+          # nightlies. The '~' sorts below the plain version, so a later stable
+          # build still upgrades a nightly.
+          BUILD_TIMESTAMP="$(date -u '+%Y%m%d')"
+          echo "BUILD_TIMESTAMP=${BUILD_TIMESTAMP}" >> "$GITHUB_ENV"
+          echo "PACKAGE_VERSION_SUFFIX=~${BUILD_TIMESTAMP}" >> "$GITHUB_ENV"
+
       - name: Build, Make, and Verify Installation
         env:
           CMAKE_CONFIG_PRESET: ${{ inputs.cmake_config_preset }}
@@ -187,6 +198,7 @@ jobs:
             ${OPENSSL_ROOT_DIR:+-DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}"} \
             ${Python3_ROOT_DIR:+-DPython3_ROOT_DIR="${Python3_ROOT_DIR}"} \
             -DCPACK_GENERATOR="TGZ;DEB;RPM" \
+            ${PACKAGE_VERSION_SUFFIX:+-DROCPROFVIS_PACKAGE_VERSION_SUFFIX="${PACKAGE_VERSION_SUFFIX}"} \
             -DROCM_PACKAGE_NAME="amdrocm${ROCM_VERSION}-roc-optiq" \
             -DCMAKE_EXE_LINKER_FLAGS="-ldl"
           cmake --build "${BUILD_DIR}" --parallel 4 --target package
@@ -249,7 +261,7 @@ jobs:
             nightly)
               echo "S3_BUCKET=${{ secrets.AWS_NIGHTLY_EXTRAS_S3_BUCKET }}" >> "$GITHUB_ENV"
               echo "S3_ROLE_ARN=${{ secrets.AWS_NIGHTLY_EXTRAS_ROLE_ARN }}" >> "$GITHUB_ENV"
-              echo "BUILD_TIMESTAMP=$(date -u '+%Y%m%d')" >> "$GITHUB_ENV"
+              echo "S3_PACKAGES_ROOT=packages/unsigned" >> "$GITHUB_ENV"
               ;;
             rc)
               echo "S3_BUCKET=${{ secrets.AWS_RC_EXTRAS_S3_BUCKET }}" >> "$GITHUB_ENV"
@@ -289,13 +301,9 @@ jobs:
         if: inputs.upload_to_s3 == true || inputs.upload_to_s3 == 'true'
         run: |
           DEB_SRC=$(ls ${{ env.DIST_DIR }}/*.deb | head -1)
-          DEB_BASE=$(basename "${DEB_SRC}")
-          if [[ -n "${BUILD_TIMESTAMP}" ]]; then
-            DEB_NAME="$(echo "${DEB_BASE}" | sed 's/_\([^_]*\.deb\)$/+'"${BUILD_TIMESTAMP}"'_\1/')"
-          else
-            DEB_NAME="${DEB_BASE}"
-          fi
-          S3_DEB_BASE="s3://${S3_BUCKET}/${{ env.S3_ROOT_DIRECTORY }}/packages/deb"
+          # The version, including any nightly release, is already in the name
+          DEB_NAME=$(basename "${DEB_SRC}")
+          S3_DEB_BASE="s3://${S3_BUCKET}/${{ env.S3_ROOT_DIRECTORY }}/${S3_PACKAGES_ROOT:-packages}/deb"
           aws s3 cp \
             "${DEB_SRC}" \
             "${S3_DEB_BASE}/pool/main/${DEB_NAME}" \
@@ -305,12 +313,7 @@ jobs:
         if: inputs.upload_to_s3 == true || inputs.upload_to_s3 == 'true'
         run: |
           DEB_SRC=$(ls ${{ env.DIST_DIR }}/*.deb | head -1)
-          DEB_BASE=$(basename "${DEB_SRC}")
-          if [[ -n "${BUILD_TIMESTAMP}" ]]; then
-            DEB_NAME="$(echo "${DEB_BASE}" | sed 's/_\([^_]*\.deb\)$/+'"${BUILD_TIMESTAMP}"'_\1/')"
-          else
-            DEB_NAME="${DEB_BASE}"
-          fi
+          DEB_NAME=$(basename "${DEB_SRC}")
           SUITE="stable"
           mkdir -p deb-repo/pool/main deb-repo/dists/${SUITE}/main/binary-amd64
           cp "${DEB_SRC}" \
@@ -341,7 +344,7 @@ jobs:
           EOF
 
           cd ..
-          S3_DEB_BASE="s3://${S3_BUCKET}/${{ env.S3_ROOT_DIRECTORY }}/packages/deb"
+          S3_DEB_BASE="s3://${S3_BUCKET}/${{ env.S3_ROOT_DIRECTORY }}/${S3_PACKAGES_ROOT:-packages}/deb"
           aws s3 cp --recursive deb-repo/dists \
             "${S3_DEB_BASE}/dists/" \
             --no-progress
@@ -350,24 +353,34 @@ jobs:
         if: inputs.upload_to_s3 == true || inputs.upload_to_s3 == 'true'
         run: |
           RPM_SRC=$(ls ${{ env.DIST_DIR }}/*.rpm | head -1)
-          if [[ -n "${BUILD_TIMESTAMP}" ]]; then
-            RPM_NAME="$(basename "${RPM_SRC}" | sed 's/\.el[0-9]\+//' | sed 's/\.\([^.]*\.rpm\)$/\.'"${BUILD_TIMESTAMP}"'\.\1/')"
-          else
-            RPM_NAME="$(basename "${RPM_SRC}" | sed 's/\.el[0-9]\+//')"
-          fi
-          S3_RPM_PREFIX="s3://${S3_BUCKET}/${{ env.S3_ROOT_DIRECTORY }}/packages/rpm/x86_64"
+          # Nightly builds carry no distro tag; strip it from other builds.
+          RPM_NAME="$(basename "${RPM_SRC}" | sed 's/\.el[0-9]\+//')"
+          S3_RPM_PREFIX="s3://${S3_BUCKET}/${{ env.S3_ROOT_DIRECTORY }}/${S3_PACKAGES_ROOT:-packages}/rpm/x86_64"
 
           # Use the renamed file so repodata <location href> matches the S3 key
           mkdir -p rpm-repo
           cp "${RPM_SRC}" "rpm-repo/${RPM_NAME}"
-          createrepo_c rpm-repo/
+          # Match ROCm core: no sqlite DBs and unhashed metadata filenames, so
+          # each run overwrites the previous metadata instead of leaving a
+          # stale <sha256>-* set behind (the CI role cannot delete from S3).
+          MD_OPTS="--no-database --simple-md-filenames"
+          createrepo_c ${MD_OPTS} rpm-repo/
 
+          # Publish only the current build's metadata, like the DEB repo.
+          # Nightly packages are re-indexed when they are signed, so the
+          # published repo keeps the history.
           aws s3 cp \
             "rpm-repo/${RPM_NAME}" \
             "${S3_RPM_PREFIX}/${RPM_NAME}" \
             --no-progress
+          # Upload repomd.xml last so it never points at metadata that has
+          # not been uploaded yet.
           aws s3 cp --recursive rpm-repo/repodata \
             "${S3_RPM_PREFIX}/repodata/" \
+            --exclude "repomd.xml" \
+            --no-progress
+          aws s3 cp rpm-repo/repodata/repomd.xml \
+            "${S3_RPM_PREFIX}/repodata/repomd.xml" \
             --no-progress
 
       - name: Upload Tarball to S3

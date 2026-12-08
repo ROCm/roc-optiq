@@ -59,6 +59,7 @@ namespace DataModel
 		{"l2_cache_data", kRPVComputeColumnRooflineL2CacheData},
 		{"hbm_cache_data", kRPVComputeColumnRooflineHBMCacheData},
 		{"lds_cache_data", kRPVComputeColumnRooflineLDSCacheData},
+		{"l0_cache_data", kRPVComputeColumnRooflineL0CacheData},
 		{"table_id", kRPVComputeColumnTableId},
 		{"sub_table_id", kRPVComputeColumnSubTableId},
 		{"entry_id", kRPVComputeColumnEntryId},
@@ -131,6 +132,7 @@ namespace DataModel
 		{"L2Bw", kRPVComputeColumnWorkloadRooflineBenchL2Bw},
 		{"L1Bw", kRPVComputeColumnWorkloadRooflineBenchL1Bw},
 		{"LDSBw", kRPVComputeColumnWorkloadRooflineBenchLDSBw},
+		{"L0Bw", kRPVComputeColumnWorkloadRooflineBenchL0Bw},
 		{"MFMAF4Flops", kRPVComputeColumnWorkloadRooflineBenchMFMAF4Flops},
 		{"MFMAF6Flops", kRPVComputeColumnWorkloadRooflineBenchMFMAF6Flops},
 		{"MFMAF8Flops", kRPVComputeColumnWorkloadRooflineBenchMFMAF8Flops},
@@ -337,6 +339,10 @@ namespace DataModel
 				{ 
 					query_out += ", lds_cache_data ";
 				}
+				if (IsVersionGreaterOrEqual("2.0.0"))
+				{
+					query_out += ", l0_cache_data ";
+				}
 				if (IsVersionGreaterOrEqual("1.3.0"))
 				{
 					query_out += " FROM compute_kernel_roofline_data CRD ";	
@@ -503,7 +509,10 @@ namespace DataModel
 				query_out =
 					"SELECT isl.instruction_source_line_uuid, "
 					"isl.instruction_uuid AS instruction_source_line_instruction_uuid, "
-					"isl.source_line_uuid AS instruction_source_line_source_line_uuid, "
+					// Every inline frame is returned so a chain has no gaps. A frame whose
+					// line number is unknown keeps its file and reports line UUID 0.
+					"CASE WHEN COALESCE(sl.line_number, 0) > 0 THEN isl.source_line_uuid "
+					"ELSE 0 END AS instruction_source_line_source_line_uuid, "
 					"COALESCE(isl.frame_index, 0) AS instruction_source_line_frame_index, "
 					"sl.source_file_uuid AS instruction_source_line_source_file_uuid "
 					"FROM compute_instruction_source_line isl "
@@ -512,8 +521,7 @@ namespace DataModel
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
 				query_out += params[0].param_str;
-				query_out += " AND COALESCE(sl.line_number, 0) > 0"
-					" ORDER BY isl.instruction_uuid, isl.frame_index";
+				query_out += " ORDER BY isl.instruction_uuid, isl.frame_index";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}
@@ -1169,8 +1177,12 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		while (true)
 		{			
 			if (kRocProfVisDmResultSuccess != ExecuteSQLQuery(future, &tmp_db_instance, "SELECT * FROM compute_metadata;", &CallbackParseMetadata)) break;
-			m_query_factory.SetVersion(m_db_version.c_str());
-			// Best-effort detection of the optional memory_chart_layout_extdata column so
+			if (!m_query_factory.SetVersion(m_db_version.c_str()))
+			{
+				spdlog::error("Unsupported schema version '{}'; the trace cannot be opened.", m_db_version);
+				break;
+			}
+			// Best-effort detection of the optional memory_chart_extdata column so
 			// the workload query includes it only when present.
 			ExecuteSQLQuery(future, &tmp_db_instance, "SELECT name FROM pragma_table_info('compute_workload') WHERE name = 'memory_chart_layout_extdata';", &CallbackDetectMemoryChartColumn);
             m_has_pc_wave_occupancy_percent = false;

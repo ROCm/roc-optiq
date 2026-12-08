@@ -8,9 +8,9 @@ project(${TARGET_NAME})
 
 # Define the version numbers
 set(PROJECT_VERSION_MAJOR 1)
-set(PROJECT_VERSION_MINOR 2)
+set(PROJECT_VERSION_MINOR 3)
 set(PROJECT_VERSION_PATCH 0)
-set(PROJECT_VERSION_BUILD 2)
+set(PROJECT_VERSION_BUILD 0)
 
 # Name and path of the icon font header
 set(ICON_HEADER ${CMAKE_SOURCE_DIR}/src/view/src/icons/rocprofvis_icon_data.h)
@@ -49,9 +49,9 @@ endif()
 # release builds exclude their UI and dependent sources (for remote, also the
 # libssh2/mbedtls stack and its submodules). Remove an option and unwrap its
 # guards when the feature graduates.
-option(ROCPROFVIS_ENABLE_PROFILER "Build with in-app profiler launch support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
-option(ROCPROFVIS_ENABLE_REMOTE "Build with remote/SSH support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
-option(ROCPROFVIS_ENABLE_AGENTIC_PROFILING "Build with the Ask Optiq assistant (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
+option(ROCPROFVIS_ENABLE_PROFILER "Build with in-app profiler launch support (Tech Preview)" ON)
+option(ROCPROFVIS_ENABLE_REMOTE "Build with remote/SSH support (Tech Preview)" ON)
+option(ROCPROFVIS_ENABLE_AGENTIC_PROFILING "Build with the Ask Optiq assistant (Tech Preview)" ON)
 option(ROCPROFVIS_ENABLE_SCRIPTING "Build with embedded Python analysis scripts (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 # Only meaningful with scripting: downloads a pinned CPython and ships it with
 # the app. OFF builds against this machine's Python, which then only runs here.
@@ -63,7 +63,7 @@ cmake_dependent_option(ROCPROFVIS_ENABLE_VENDOR_PYTHON
 # traces. OFF compiles the compute tools out, and Ask Optiq turns a compute tab
 # away.
 cmake_dependent_option(ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-    "Let the Ask Optiq assistant read compute traces (in development)" ON
+    "Let the Ask Optiq assistant read compute traces (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT}
     "ROCPROFVIS_ENABLE_AGENTIC_PROFILING" OFF)
 
 # The two flags are independent: profiler launch builds without remote (the
@@ -75,12 +75,10 @@ cmake_dependent_option(ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
 option(ROCPROFVIS_ENABLE_TRACE_COMPARE "Build with trace comparison support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 option(ROCPROFVIS_MULTI_WINDOW "Build with multi-window support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 
-# Deliberately NOT under the umbrella: the Hub is unstable (its system tests
-# abort with std::future_error and a filter error when it is on), and it clones
-# rocm-systems at configure time. Default OFF until it is stable; pass
-# -DROCPROFVIS_ENABLE_PROFILER_HUB=ON to build it, then move it under the
-# umbrella by defaulting it to ${ROCPROFVIS_EXPERIMENTAL_DEFAULT}.
-option(ROCPROFVIS_ENABLE_PROFILER_HUB "Build with Profiler Hub trace support (in development)" OFF)
+# TEMPORARY: gate the in-development Profiler Hub trace backend until it ships.
+# Default OFF so builds do not clone rocm-systems at configure time. Remove
+# this option and unwrap its guards when the feature graduates.
+option(ROCPROFVIS_ENABLE_PROFILER_HUB "Build with Profiler Hub trace support (in development)" ON)
 
 if(ROCPROFVIS_DEVELOPER_MODE)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DROCPROFVIS_DEVELOPER_MODE")
@@ -109,6 +107,9 @@ endif(ROCPROFVIS_ENABLE_TRACE_COMPARE)
 if(ROCPROFVIS_MULTI_WINDOW)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DROCPROFVIS_MULTI_WINDOW")
 endif(ROCPROFVIS_MULTI_WINDOW)
+if(ROCPROFVIS_ENABLE_PROFILER_HUB)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DROCPROFVIS_PROFILER_HUB_ENABLED")
+endif(ROCPROFVIS_ENABLE_PROFILER_HUB)
 
 # Set GLFW library type based on option
 if(GLFW_LINK_STATIC)
@@ -181,6 +182,7 @@ set(VIEW_FILES
     src/view/src/rocprofvis_timeline_arrow.cpp 
     src/view/src/rocprofvis_events_view.cpp 
     src/view/src/rocprofvis_settings_manager.cpp
+    src/view/src/rocprofvis_assistant_url.cpp
     src/view/src/rocprofvis_font_manager.cpp 
     src/view/src/rocprofvis_annotations.cpp
     src/view/src/rocprofvis_settings_panel.cpp
@@ -252,6 +254,12 @@ set(VIEW_FILES
     src/view/src/model/compute/rocprofvis_compute_data_model.cpp
     src/view/src/widgets/rocprofvis_compute_widget.cpp
     src/view/src/widgets/rocprofvis_query_builder.cpp
+    src/view/src/widgets/rocprofvis_markdown.cpp
+    src/view/src/widgets/rocprofvis_markdown.h
+    src/view/src/widgets/rocprofvis_markdown_layout.cpp
+    src/view/src/widgets/rocprofvis_markdown_layout.h
+    src/view/src/widgets/rocprofvis_markdown_parser.cpp
+    src/view/src/widgets/rocprofvis_markdown_parser.h
 )
 
 # TEMPORARY (trace compare): compare-files dialog. Remove this guard when the
@@ -293,6 +301,8 @@ list(APPEND VIEW_FILES
     src/view/src/profiler/rocprofvis_rocprof_sys_backend.h
     src/view/src/profiler/rocprofvis_rocprof_compute_backend.cpp
     src/view/src/profiler/rocprofvis_rocprof_compute_backend.h
+    src/view/src/profiler/rocprofvis_rocprofv3_backend.cpp
+    src/view/src/profiler/rocprofvis_rocprofv3_backend.h
     src/view/src/profiler/rocprofvis_launch_preset_manager.cpp
     src/view/src/profiler/rocprofvis_launch_preset_manager.h
     src/view/src/profiler/rocprofvis_launch_shared_tabs.cpp
@@ -353,8 +363,6 @@ list(APPEND VIEW_FILES
     src/view/src/agenticprofiling/rocprofvis_ai_trace_links.h
     src/view/src/agenticprofiling/rocprofvis_ai_trace_view_actions.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_ui_tools.cpp
-    # ImGuiTextSelect (MIT) submodule, used only by Ask Optiq message cards.
-    thirdparty/ImGuiTextSelect/textselect.cpp
 )
 endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 
@@ -480,10 +488,6 @@ target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sr
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/model)
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/icons)
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets)
-if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
-target_include_directories(${TARGET_NAME} PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ImGuiTextSelect)
-endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 # TEMPORARY (profiler launch): remove when the profiler feature graduates.
 if(ROCPROFVIS_ENABLE_PROFILER)
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/profiler)
@@ -537,19 +541,71 @@ if(BUILD_TESTING)
     target_link_libraries(${ISA_DATA_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
     add_test(NAME ${ISA_DATA_TEST_NAME} COMMAND ${ISA_DATA_TEST_NAME})
 
-    # The trace link store and run diff behind compare_traces need no GPU,
-    # trace, UI, endpoint, or feature define, so every test build covers them.
+    # View utilities (time formatting, paths) are plain functions with no UI or trace.
+    set(UTILS_TEST_NAME ${TARGET_NAME}-utils-tests)
+    add_executable(${UTILS_TEST_NAME}
+        src/view/test/rocprofvis_utils_tests.cpp
+        src/view/src/rocprofvis_utils.cpp)
+    target_include_directories(${UTILS_TEST_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+    target_link_libraries(${UTILS_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
+    add_test(NAME ${UTILS_TEST_NAME} COMMAND ${UTILS_TEST_NAME})
+
+    # Parsing is its own translation unit and does not call ImGui. The tests
+    # also read text through MarkdownView and lay it out headless on Dear
+    # ImGui's null backend.
+    set(MARKDOWN_TEST_NAME ${TARGET_NAME}-markdown-tests)
+    add_executable(${MARKDOWN_TEST_NAME}
+        src/view/test/rocprofvis_markdown_tests.cpp
+        src/view/src/widgets/rocprofvis_markdown.cpp
+        src/view/src/widgets/rocprofvis_markdown.h
+        src/view/src/widgets/rocprofvis_markdown_layout.cpp
+        src/view/src/widgets/rocprofvis_markdown_layout.h
+        src/view/src/widgets/rocprofvis_markdown_parser.cpp
+        src/view/src/widgets/rocprofvis_markdown_parser.h
+        thirdparty/imgui/backends/imgui_impl_null.cpp)
+    target_compile_options(${MARKDOWN_TEST_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_include_directories(${MARKDOWN_TEST_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets)
+    target_link_libraries(${MARKDOWN_TEST_NAME} PRIVATE imgui Catch2::Catch2WithMain)
+    add_test(NAME ${MARKDOWN_TEST_NAME} COMMAND ${MARKDOWN_TEST_NAME})
+
+    # The trace link store, the run diff behind compare_traces, and what of an
+    # endpoint URL may be saved need no GPU, trace, UI, endpoint, or feature
+    # define, so every test build covers them.
     set(ASSISTANT_TEST_NAME ${TARGET_NAME}-assistant-tests)
     add_executable(${ASSISTANT_TEST_NAME}
         src/view/test/rocprofvis_ai_assistant_tests.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_compare.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_links.cpp
+        src/view/src/rocprofvis_assistant_url.cpp
         src/view/src/rocprofvis_json_utils.cpp)
     target_include_directories(${ASSISTANT_TEST_NAME} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc)
     target_link_libraries(${ASSISTANT_TEST_NAME} PRIVATE json spdlog
                           Catch2::Catch2WithMain)
     add_test(NAME ${ASSISTANT_TEST_NAME} COMMAND ${ASSISTANT_TEST_NAME})
+
+    # The endpoint client against an HTTP server on loopback: model lists, the
+    # key's header, refused responses, and cancellation. Needs cpp-httplib,
+    # which only an assistant build has.
+    if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+        set(ASSISTANT_CLIENT_TEST_NAME ${TARGET_NAME}-assistant-client-tests)
+        add_executable(${ASSISTANT_CLIENT_TEST_NAME}
+            src/view/test/rocprofvis_ai_client_tests.cpp
+            src/view/src/agenticprofiling/rocprofvis_ai_client.cpp)
+        target_include_directories(${ASSISTANT_CLIENT_TEST_NAME} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc)
+        target_link_libraries(${ASSISTANT_CLIENT_TEST_NAME} PRIVATE cpp-httplib json spdlog
+                              Catch2::Catch2WithMain)
+        if(MSVC)
+            set_source_files_properties(src/view/test/rocprofvis_ai_client_tests.cpp
+                                        PROPERTIES COMPILE_OPTIONS "/bigobj")
+        endif()
+        add_test(NAME ${ASSISTANT_CLIENT_TEST_NAME} COMMAND ${ASSISTANT_CLIENT_TEST_NAME})
+    endif()
 endif()
 
 if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
@@ -609,10 +665,6 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/model/inc
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc
     )
-    if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
-    target_include_directories(${TEST_TARGET} PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ImGuiTextSelect)
-    endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
     # TEMPORARY (profiler launch): remove when the profiler feature graduates.
     if(ROCPROFVIS_ENABLE_PROFILER)
     target_include_directories(${TEST_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/profiler)
@@ -1052,6 +1104,13 @@ if(UNIX AND NOT APPLE)
     endif()
 endif()
 
+# Pre-release marker for DEB/RPM versions (nightly builds pass e.g.
+# -DROCPROFVIS_PACKAGE_VERSION_SUFFIX=~20261116). The '~' sorts below the plain
+# version, so a later stable build still upgrades a nightly.
+set(ROCPROFVIS_PACKAGE_VERSION_SUFFIX "" CACHE STRING "Suffix appended to the DEB/RPM package version (e.g. ~20261116)")
+set(CPACK_DEBIAN_PACKAGE_VERSION "${CPACK_PACKAGE_VERSION}${ROCPROFVIS_PACKAGE_VERSION_SUFFIX}")
+set(CPACK_RPM_PACKAGE_VERSION "${CPACK_PACKAGE_VERSION}${ROCPROFVIS_PACKAGE_VERSION_SUFFIX}")
+
 # Debian package specific variables
 set(CPACK_COMPONENTS_ALL RV_RUNTIME)
 set(CPACK_DEB_COMPONENT_INSTALL ON)
@@ -1118,7 +1177,10 @@ execute_process( COMMAND rpm --eval %{?dist}
                  RESULT_VARIABLE PROC_RESULT
                  OUTPUT_VARIABLE EVAL_RESULT
                  OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(PROC_RESULT EQUAL "0" AND NOT EVAL_RESULT STREQUAL "")
+# Nightly builds (version suffix set) are left without the distro tag so the
+# filename and embedded release match.
+if(PROC_RESULT EQUAL "0" AND NOT EVAL_RESULT STREQUAL ""
+   AND ROCPROFVIS_PACKAGE_VERSION_SUFFIX STREQUAL "")
   string(APPEND CPACK_RPM_PACKAGE_RELEASE "%{?dist}")
 endif()
 message(STATUS "Using CPACK_RPM_PACKAGE_RELEASE: ${CPACK_RPM_PACKAGE_RELEASE}")
@@ -1129,10 +1191,10 @@ set(CPACK_RPM_PACKAGE_AUTOREQPROV "yes")
 set(CPACK_RPM_PACKAGE_DESCRIPTION "${EXTENDED_PACKAGE_DESCRIPTION}")
 
 if("DEB" IN_LIST CPACK_GENERATOR)
-  message(STATUS "Expected DEB Filename: ${CPACK_DEBIAN_RV_RUNTIME_PACKAGE_NAME}_${CPACK_PACKAGE_VERSION}-${CPACK_DEBIAN_PACKAGE_RELEASE}_<ARCH>.deb")
+  message(STATUS "Expected DEB Filename: ${CPACK_DEBIAN_RV_RUNTIME_PACKAGE_NAME}_${CPACK_DEBIAN_PACKAGE_VERSION}-${CPACK_DEBIAN_PACKAGE_RELEASE}_<ARCH>.deb")
 endif()
 if("RPM" IN_LIST CPACK_GENERATOR)
-  message(STATUS "Expected RPM Filename: ${CPACK_RPM_RV_RUNTIME_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CPACK_RPM_PACKAGE_RELEASE}.<ARCH>.rpm")
+  message(STATUS "Expected RPM Filename: ${CPACK_RPM_RV_RUNTIME_PACKAGE_NAME}-${CPACK_RPM_PACKAGE_VERSION}-${CPACK_RPM_PACKAGE_RELEASE}.<ARCH>.rpm")
 endif()
 
 # Include packaging

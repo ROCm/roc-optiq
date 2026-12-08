@@ -17,12 +17,12 @@
 #include <unordered_map>
 #include <vector>
 
-class TextSelect;
-
 namespace RocProfVis
 {
 namespace View
 {
+
+class MarkdownView;
 
 enum class Colors;
 
@@ -51,6 +51,9 @@ public:
     // Toolbar control for the system trace toolbar.
     static void RenderToolbarButton();
 
+    // Ask for models again the next time we render the saved endpoint.
+    void RefreshModelCatalog();
+
 private:
     friend struct AssistantPanelTestPeer;
 
@@ -74,10 +77,16 @@ private:
     {
         Speaker     speaker;
         std::string text;
-        uint64_t    track_id = 0;  // kChart only
+        uint64_t    track_id    = 0;      // kChart only
+        bool        show_source = false;  // reply drawn with its markers
         // kChart only: the trace the chart draws, which a read of a linked
         // trace makes different from the conversation's own.
         std::string project_id;
+        // kChart only: the strip as last cut. The minimap is built once per
+        // load, so it is cut again only for another bin count or a closed tab.
+        size_t                            chart_bin_count = 0;
+        std::vector<double>               chart_bins;
+        std::vector<AssistantActivityRow> chart_rows;
     };
 
     /*
@@ -90,9 +99,8 @@ private:
         std::vector<ChatLine> lines;
         // Parallel to lines. Text rows create one; charts do not. Cleared with
         // the transcript so a new conversation does not keep an old highlight.
-        std::vector<std::unique_ptr<TextSelect>> message_select;
-        std::vector<std::vector<std::string>>    message_lines;
-        std::vector<AssistantMessage>            messages;
+        std::vector<std::unique_ptr<MarkdownView>> message_views;
+        std::vector<AssistantMessage>              messages;
         // Clickable follow-ups from offer_next_steps. Cleared on a new turn.
         std::vector<std::string> next_steps;
         std::string              input;
@@ -122,7 +130,11 @@ private:
         // False when the tool piggybacked on a fetch already in flight: the rows
         // that land answer someone else's query, so the tool must run again.
         bool started_fetch = false;
-        // This turn started the request ids, so Clear/tab close may cancel them.
+        // A track_statistics read that was voided while it waited, so the
+        // numbers in the shared slot are not this tool's.
+        bool stats_dropped = false;
+        // This turn started the request ids, so it may cancel them when it
+        // ends, or when a read that holds a slot outlives its deadline.
         bool owns_requests = false;
         // The summary preload, which has no tool call to answer and resumes the
         // queued turn instead.
@@ -131,6 +143,9 @@ private:
         AssistantFetchState   fetch;
         std::string           tool_name;
         std::string           prefix;
+        // What the slow-wait counter is appended to: the tool's own status
+        // line when it gave one.
+        std::string           status;
         std::chrono::steady_clock::time_point started;
         // Zero takes the default fetch deadline. A tool waiting on the user
         // rather than on a query sets its own, much longer.
@@ -139,6 +154,9 @@ private:
         // wait instead of asking the provider for the same summary again.
         bool summary_settled   = false;
         bool summary_succeeded = false;
+        // The user pressed Run on the script this waits on, which restarted
+        // the clock: reading it and running it are two waits.
+        bool script_running = false;
     };
 
     // A cancelled HTTP call reaped from Update() instead of joined in the tab
@@ -149,6 +167,16 @@ private:
         std::shared_ptr<AssistantChatCall> call;
         std::future<void>                  cancel;
         std::future<AssistantChatResult>   result;
+    };
+
+    // ModelNameWidth()'s last measurement, with the list revision, face, and
+    // size it was measured for.
+    struct ModelWidthCache
+    {
+        uint64_t revision  = 0;
+        ImFont*  font      = nullptr;
+        float    font_size = 0.0f;
+        float    width     = 0.0f;
     };
 
     AssistantPanel();
@@ -168,22 +196,36 @@ private:
 
     void AppendLine(Speaker speaker, const std::string& text);
     void        AppendChart(const std::string& project_id, uint64_t track_id);
-    void        RenderActivityChart(const std::string& project_id, uint64_t track_id);
+    void        RenderActivityChart(const std::string& project_id, ChatLine& line);
     void        RenderHeaderCard();
     void        RenderLinkMenu();
     // The model, context, and token-usage pill under the title.
     void        RenderContextChip(const std::string& model, const std::string& endpoint);
+    void        RenderSetupChip();
+    // The model editor under the pill: a text name, the endpoint's list when
+    // it has one, and the way to the URL and key. A pick, a finished edit, or
+    // closing the editor saves the name.
+    void        RenderModelMenu(const ImVec2& anchor, const std::string& endpoint);
+    // Writes the editor's text into the saved model, trimmed. An empty name
+    // clears it. Unchanged text is not written again.
+    void        CommitModelDraft();
+    // The widest listed name, measured again when the list or font changes.
+    float       ModelNameWidth();
     void        RenderTranscript();
     void        RenderMessageCard(Conversation& conversation, size_t index,
-                                  const ChatLine& line);
+                                  ChatLine& line);
     void        RenderSelectableMessage(Conversation& conversation, size_t index,
                                         const std::string& text, Colors text_color);
-    TextSelect* MessageSelect(Conversation& conversation, size_t index);
-    void        RenderComposer();
+    MarkdownView* MessageView(Conversation& conversation, size_t index);
+    // Selectable, and plain unless this is a reply left in its formatted view.
+    uint32_t MessageFlags(const ChatLine& line) const;
+    void     RenderComposer();
     // Explain this view on an empty chat, or the model's offered follow-ups
     // after a turn.
     void RenderSuggestedActions();
     void RenderSplitter();
+    // The panel width drawn: the dragged width, within what the window can spare.
+    float DockWidth() const;
     // Transient progress text, kept outside the transcript so it disappears
     // with the spinner when the turn ends.
     void SetStatus(const std::string& text);
@@ -195,6 +237,13 @@ private:
     void        ClearConversation();
     void SendCurrentInput(bool explain_view);
     void ResetTurn();
+    // The Stop button: ends the running turn and keeps the conversation.
+    void StopTurn();
+    // Declines a script still waiting on Run or Reject for a turn that is over,
+    // and lets go of one the user already answered.
+    void WithdrawScriptOffer();
+    // Cancels the requests the parked tool started itself.
+    void CancelOwnedFetch();
     // Non-blocking cancellation for a UI action. The future is reaped later.
     void AbandonPendingRequest();
     void ReapAbandonedRequests();
@@ -222,6 +271,8 @@ private:
     void PinTurnTrace();
     // What the tools may touch on the trace the turn is pinned to.
     AssistantToolContext MakeToolContext() const;
+    // The context a tool call runs under: the trace's, with the turn's limits.
+    AssistantToolContext MakeToolCallContext(const std::string& project_id);
     std::string          CurrentProjectId() const;
     std::string BuildUserPrompt(const std::string& question, bool include_briefing);
     bool                 NeedsBriefing();
@@ -245,10 +296,13 @@ private:
         size_t overhead_tokens       = 0;
     };
     ContextLoad MeasureContext() const;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+    // Hover card for the context pill. Release builds do not show it.
     void        RenderContextTooltip(const Conversation& conversation,
                                      const ContextLoad& load, float fill,
                                      const std::string& model,
                                      const std::string& endpoint) const;
+#endif
 
     static AssistantPanel* s_instance;
 
@@ -262,7 +316,7 @@ private:
     float m_composer_height;
 
     // Every open trace's conversation, keyed by Project::GetID(). Held by
-    // pointer so a TextSelect callback can keep its conversation's address.
+    // pointer so a Conversation& stays valid when another trace's is added.
     std::unordered_map<std::string, std::unique_ptr<Conversation>> m_conversations;
     // The trace whose conversation is on screen. Read while drawing, after the
     // tab bar has applied a switch: during Update() the active tab can still be
@@ -273,12 +327,16 @@ private:
     std::vector<AssistantToolCall> m_pending_calls;
     size_t                         m_next_call_index;
     uint32_t                       m_tool_round;
-    // Set when the tool budget runs out: the next request goes out without
-    // tools, so the model has to write up what it already gathered.
+    // Set for the write-up round, which goes out without tools so the model
+    // writes up what it gathered. A spent tool budget forces the same round.
     bool     m_force_final;
     // A trace switch ends this batch. Every remaining call still gets a tool
     // reply, but none of its body runs against a tab that has not switched yet.
     bool m_stop_tool_queue;
+    // Whether the batch offered next steps, and whether everything else in it
+    // was an action carried out as asked. Both true: the write-up comes next.
+    bool m_batch_offered_steps;
+    bool m_batch_settled;
     // Keeps contention retries on the first wait's timeout deadline.
     uint32_t m_fetch_retries;
     // The trace the turn belongs to. Its tools read this trace and its replies
@@ -289,8 +347,16 @@ private:
     // schema. Pinned with the project rather than read per round, so the schema
     // a round goes out with always matches the tools the dispatcher will run
     // for it.
-    bool      m_turn_is_compute;
-    FetchWait m_fetch_wait;
+    bool m_turn_is_compute;
+    // The endpoint, model, and key are pinned with the turn too. Preferences
+    // may change while tools run, but every round in one answer must go to the
+    // same host and model. Empty between turns.
+    std::string m_turn_endpoint_url;
+    std::string m_turn_model;
+    std::string m_turn_api_token;
+    // What this turn's tools have used up, handed to them with each call.
+    AssistantTurnLimits m_turn_limits;
+    FetchWait           m_fetch_wait;
 
     EventManager::SubscriptionToken m_tab_closed_token;
     EventManager::SubscriptionToken m_summary_event_token;
@@ -298,6 +364,18 @@ private:
     std::shared_ptr<AssistantChatCall> m_call;
     std::future<AssistantChatResult>   m_pending;
     std::vector<AbandonedRequest>      m_abandoned;
+
+    AssistantModelCatalog m_model_catalog;
+    // The name being typed in the header's model editor. Saved when the edit
+    // finishes, so a half-typed name is not what the next request sends.
+    std::string m_model_draft;
+    // Set while the editor is drawn, so the frame after it closes can save
+    // what was typed.
+    bool m_model_editor_open = false;
+    // Set once the open panel has asked for the saved endpoint's models.
+    // Cleared when the panel closes or the saved endpoint or key changes.
+    bool            m_models_requested;
+    ModelWidthCache m_model_width_cache;
 };
 
 }  // namespace View

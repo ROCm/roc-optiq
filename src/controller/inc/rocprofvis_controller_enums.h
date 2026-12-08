@@ -1238,6 +1238,7 @@ typedef enum rocprofvis_controller_roofline_ceiling_bandwidth_type_t : uint32_t
     kRPVControllerRooflineCeilingTypeBandwidthL2,
     kRPVControllerRooflineCeilingTypeBandwidthL1,
     kRPVControllerRooflineCeilingTypeBandwidthLDS,
+    kRPVControllerRooflineCeilingTypeBandwidthL0,
     __KRPVControllerRooflineCeilingBandwidthTypeLast
 } rocprofvis_controller_roofline_ceiling_bandwidth_type_t;
 
@@ -1251,6 +1252,7 @@ typedef enum rocprofvis_controller_roofline_kernel_intensity_type_t : uint32_t
     kRPVControllerRooflineKernelIntensityTypeL2,
     kRPVControllerRooflineKernelIntensityTypeL1,
     kRPVControllerRooflineKernelIntensityTypeLDS,
+    kRPVControllerRooflineKernelIntensityTypeL0,
     __kRPVControllerRooflineKernelIntensityTypeLast,
 } rocprofvis_controller_roofline_kernel_intensity_type_t;
 

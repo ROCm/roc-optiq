@@ -44,6 +44,10 @@ enum class MemChartColorKind : uint8_t
 // Memory-chart metrics are category 3, so their dotted ids are "3.x.x".
 constexpr uint32_t kMemChartMetricCategoryId = 3;
 
+// First layout version whose `scope` lists column ranges. Earlier versions
+// split one list of labels at block ids.
+constexpr int32_t kMemChartColumnScopeVersion = 2;
+
 // A reference to a metric by its full dotted id ("category.table.entry", e.g.
 // "3.1.0"), held in `metric_id` when `valid` is true. `metric_name` is the
 // database name used to find the real category-3 id when remapping is enabled.
@@ -146,6 +150,9 @@ struct MemChartArrow
     MemChartMetricRef metric;
     std::string       title;     // Optional label override; else the metric name.
     std::string       category;  // read/write/atomic/... selects color; else inferred.
+    // Optional. Arrows between the same two columns that share a group name are
+    // drawn inside one box titled with it.
+    std::string       group;
 
     // Render cache: resolved label/value strings, refreshed on layout load and
     // on metric fetch (not recomputed per frame).
@@ -169,17 +176,30 @@ struct MemChartGroupBox
     float       x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
 };
 
+// A labelled bracket drawn above the main row across the columns
+// [first_column, last_column], e.g. "GPU (XCD)" over the cache columns. Both
+// scope formats parse into this.
+struct MemChartScope
+{
+    std::string label;
+    int32_t     first_column = 0;
+    int32_t     last_column  = 0;
+};
+
 struct MemChartLayout
 {
+    // Major version. A string version such as "1.0.0" reads as its leading number.
     int version = 1;
 
     std::vector<MemChartBlock> blocks;
     std::vector<MemChartArrow> arrows;
+    std::vector<MemChartScope> scopes;
 
     // Parse a layout from JSON text. On success returns true and fills `out`;
     // on failure returns false and (when non-null) sets `error`. Fails when a
     // block's id is missing, not a string, or duplicated, or when an arrow's
-    // `from`/`to` doesn't name an existing block.
+    // `from`/`to` doesn't name an existing block. A `scope` that can't be
+    // resolved is dropped instead, since the chart is still correct without it.
     static bool ParseFromString(const std::string& json_text, MemChartLayout& out,
                                 std::string* error);
 

@@ -84,10 +84,16 @@ When humans and `CODING.md` disagree with this file, `CODING.md` wins.
   default, or a system OpenSSL when `-DCRYPTO_BACKEND=OpenSSL` (the same
   choice as remote/SSH). Targets the OpenAI chat-completions API. Built
   only under `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` (default OFF).
-- **Message selection (Ask Optiq):** ImGuiTextSelect
-  (`thirdparty/ImGuiTextSelect/`, a submodule pinned to v1.3.2). Compiled
-  as `textselect.cpp` into the app. Its CMakeLists is an example and is
-  not added. Built only under `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`.
+- **Markdown and selectable text:** `MarkdownView`
+  (`src/view/src/widgets/rocprofvis_markdown.h`). It is app code, not a
+  third-party library. Parsing lives in `rocprofvis_markdown_parser` and
+  layout and drawing in `rocprofvis_markdown_layout`, beside the widget.
+  Mouse input, selection, and copy/paste stay in the widget. All of it
+  depends only on Dear ImGui. It draws Markdown or plain text wrapped
+  to the window. Selection can be turned off per view
+  (`MARKDOWN_SELECTABLE`) or app-wide
+  (`MarkdownView::SetSelectionEnabled`). Compiled into the app in every
+  build; Ask Optiq messages are its first user.
 - **Logging:** spdlog (`thirdparty/spdlog/`). Use `spdlog::info/warn/error`,
   never `std::cout` / `printf` / `iostream`.
 - **File dialog:** Native via `nativefiledialog-extended` on most platforms,
@@ -461,7 +467,7 @@ AppWindow (singleton, RocWidget)
 |   +-- [2] status bar (RocCustomWidget calling AppWindow::RenderStatusBar)
 +-- WelcomePage              : empty-state landing page
 +-- CompareFilesDialog       : two-trace compare modal (File > Compare, ROCPROFVIS_ENABLE_TRACE_COMPARE)
-+-- m_settings_panel        : SettingsPanel (modal, opened via menu)
++-- m_settings_panel        : SettingsPanel (modal, opened via menu or AppWindow::ShowSettings(category))
 +-- m_confirmation_dialog   : ConfirmationDialog
 +-- m_message_dialog        : MessageDialog
 +-- ProfilerLauncherDialog   : optional profiler UI
@@ -885,7 +891,14 @@ Ask Optiq offers a script through `OptiqActions::ProposeScript`, which
 fills this tab and selects it; nothing runs until the user presses Run
 or Reject. `ScriptApproval` is that state machine, and
 `ScriptExecuteCompleteEvent` is filtered by trace source id because
-every editor hears every one of them.
+every editor hears every one of them. The source is read-only while an
+offer waits, and Run is disabled for `SCRIPT_OFFER_MIN_READ_SECONDS`
+after the offer first draws: it lands under a Run button that was
+already there, so a click aimed at the user's own script must not run
+the new one. A press that began before the offer drew is ignored for the
+same reason, however long it was held. Save writes the text as it was
+when Save was pressed, so an offer that lands while the dialog is open
+is not saved under the name the user picked for their own script.
 
 ## 8. Track Item Hierarchy
 
@@ -1576,6 +1589,26 @@ Each frame `Render()`:
    e.g. `3.x` Memory Chart, `17.x` L2 Cache) for the selected kernel;
    unresolved refs render as `N/A`.
 
+Two optional annotations:
+- **Scope** (`MemChartLayout::scopes`): labelled brackets drawn as
+  `|---- label ----|` in a band of their own just above the main row
+  (below rows stacked above it, such as xGMI), each across a column range.
+  Version 1 layouts write `"scope": { "labels": [...], "split": "<block id>" }`
+  (each split block starts the next label's columns); later versions write
+  `"scope": [ { "label": ..., "columns": [first, last] } ]`. The parser turns
+  both into column ranges and reads `version` as a major number (`"1.0.0"`
+  is 1). A scope it can't resolve is dropped rather than failing the layout.
+- **Arrow group** (`MemChartArrow::group`): adjacent-column arrows between
+  the same two columns with the same group name are drawn inside one titled
+  box (`BuildArrowGroupBoxes`, after `ResolveLabelOverlaps`). The port fan
+  keeps a group's arrows together and leaves room for each box's title.
+
+Arrow labels and group titles use the systems table's `ElideWithEllipsis`
+helper. Layout measures the shortened captions so long names do not widen
+the chart indefinitely. Arrow labels reserve room for the metric value;
+hovering a shortened caption shows the full text, alongside existing
+metric details for arrows. Grouping still uses the original names.
+
 To change the chart: edit the per-arch JSON under `resources/memory_chart/`
 (or the DB blob). C++ only needs to change for new routing behavior, not
 new blocks.
@@ -1991,10 +2024,26 @@ context menu. Source text remains selectable and copyable with any visible metri
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
 numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
-source line in the selected file, using the first `frame_index == 0` mapping per
-instruction, consistently with ISA correlation. Duplicate mappings and inline
-frames cannot double-count observations. Instructions without a primary mapping
-or belonging to other files do not contribute. Source aggregation operates on
+source line in the selected file, using the highest `frame_index` mapping per
+instruction, consistently with ISA correlation. `BuildSourceLocations` groups all
+recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
+stable-sorted by ascending `frame_index`, in a `SourceFramesByInstruction` map.
+Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs
+and sparse frame indices, so source-layer replacement cannot invalidate it.
+`HighestSourceFrame` chooses the current display and attribution default;
+`FindSourceFrame` resolves any recorded frame index for future frame selection.
+`BuildHighestSourceFrames` owns only each instruction's highest frame, for
+source sampling and Ask Optiq, which need no chain. All three share one frame
+ordering and keep the first recorded mapping when indices tie; the two pointer
+lookups stay valid until their owning frame vector changes. Frame 0 is where the
+code was written and the highest index is the line in the kernel. A frame whose
+line number is unknown stays in the chain with its file UUID and source-line
+UUID 0. When that is the highest frame the instruction is unmapped; it does not
+fall back to an inlined frame. Widgets use the highest frame for highlighting,
+scroll indexing, and clicks; they do not cache a second pair of source IDs.
+Sampling attributes each instruction to that one frame, so duplicate mappings
+and inline frames cannot double-count observations. Instructions without a
+primary mapping or belonging to other files do not contribute. Source aggregation operates on
 source correlations and sample states, so it also works when these layers arrive
 before the ISA instruction text. Issued-sample normalization occurs per sample
 state before reasons are combined. Source counts and reason counts are summed,
@@ -2108,9 +2157,10 @@ column controls are retained, and a failed sampling layer adds Refetch sampling 
 Normal table headers open this menu on right-click. Retry
 requests are consumed during Update, and only the failed layer is queued. No
 sampling-details visibility toggle is restored.
-Source records with unknown or zero line numbers are omitted. ISA instructions
-that lack a valid source line remain visible and mouse-hoverable but cannot be
-selected for source correlation; hovering them clears the source-line hover.
+Source lines with unknown or zero line numbers are omitted from the source pane.
+ISA instructions with no mapping, or whose highest frame has an unknown line,
+remain visible and mouse-hoverable but cannot be selected for source
+correlation; hovering them clears the source-line hover.
 The row selectable allows overlap so text cells can receive their copy-menu
 interactions. Both widgets combine the selectable's click with the
 `CopyableTextUnformatted` return value, so clicking instruction text, offsets,
@@ -2434,6 +2484,11 @@ The modal Settings UI. Categories: `Display`, `Units`, `Other`,
 `Reset*Options()` pair. Reuse this rather than building per-feature
 preferences UI.
 
+`Show()` opens it on `Display`; `ShowAtCategory(category)` opens it on
+any page. Other widgets reach it through
+`AppWindow::ShowSettings(category)` rather than adding an opener per
+feature.
+
 ### `PresetManager` and `PresetComponent` (`rocprofvis_presets.{h,cpp}`)
 
 Save/load named layouts per trace project. Used by Compute views
@@ -2624,8 +2679,8 @@ same way remote and profiler launch are gated. Everything in
 option is off, and so are `cpp-httplib`, its TLS backend, and
 `SecretStore` unless remote asks for them. The default backend is
 vendored mbedTLS; `-DCRYPTO_BACKEND=OpenSSL` links a system OpenSSL
-instead and does not build mbedTLS. A default clone needs neither the `thirdparty/cpp-httplib`,
-`thirdparty/ImGuiTextSelect`, nor the `thirdparty/mbedtls` submodule. Every
+instead and does not build mbedTLS. A default clone needs neither the `thirdparty/cpp-httplib`
+nor the `thirdparty/mbedtls` submodule. Every
 call site outside the folder is
 wrapped in `#ifdef`, so adding a new one means adding a guard: they are
 in `AppWindow` (destroy, `Update()`, the docked-render branch, the
@@ -2659,7 +2714,12 @@ Layered, transport at the bottom and the panel at the top:
 - `rocprofvis_ai_client.{h,cpp}` - `AssistantChatCall`. One POST to an
   OpenAI chat-completions endpoint over cpp-httplib, plus the reply
   parser (including a "harmony" inline tool-call fallback). Knows
-  nothing about traces.
+  nothing about traces. Also `AssistantModelCatalog`, the endpoint's
+  model list fetched on a worker thread: `{base}/models` beside the chat
+  route, or the host's `/v1/models` for an Azure-style gateway, with the
+  key in the chat request's own header and redirects refused. A
+  plain-http loopback URL with no path is a self-hosted server and gets
+  `/v1` for both chat and the list.
 - `rocprofvis_ai_tool_schema.{h,cpp}` - `BuildAssistantToolsJson`, the
   description of the tool set the model receives. Builds JSON out of
   string literals and touches no view state, which is what makes it
@@ -2679,7 +2739,10 @@ Layered, transport at the bottom and the panel at the top:
   operator whitelists rather than escaping, quoted string literals, and
   escaped `LIKE` wildcards paired with an explicit `ESCAPE` clause. Its
   columns must be names the returned rows carry (`node`, not the SQL
-  `nodeId`), since a filter on any other name matches nothing.
+  `nodeId`), since a filter on any other name matches nothing. `__uuid`
+  is refused for filters and `group_by` before the list is checked: the
+  table compares and groups through a `double`, which cannot hold a uuid
+  exactly, so neighbouring events would match or merge.
 - `rocprofvis_ai_tools.{h,cpp}` - the public executor surface plus
   `StartAssistantTool`, which parses the arguments, refuses everything
   but `offer_next_steps` when no trace is ready, parks while a trace is
@@ -2742,7 +2805,9 @@ Layered, transport at the bottom and the panel at the top:
   would). Every summary list is trimmed to the busiest names plus
   "Others", so the tools point at `top_events` for a full ranking.
   `AssistantSummaryLoaded` is the one "is the summary there" check,
-  shared with the panel's summary warmup. `BuildAssistantBriefing`
+  shared with the panel's summary warmup. A summary that loaded with
+  nothing in it (`AssistantSummaryCurrent`) is reported as empty by the
+  briefing and by `get_summary`, not fetched again. `BuildAssistantBriefing`
   lives here too and hands a compute trace straight to
   `BuildAssistantComputeBriefing`, so nothing system-shaped describes a
   workload.
@@ -2777,7 +2842,9 @@ Layered, transport at the bottom and the panel at the top:
   `scope="workload"`.
   `kernel_pc_samples` reads one kernel's PC samples - instructions ranked
   by samples, issued against stalled, the profiler's reasons, and the
-  `frame_index == 0` source line the ISA View would show - or says none
+  highest-`frame_index` source line the ISA View would show, through the shared
+  `IsaDataBuilder::BuildHighestSourceFrames` map (a highest frame with an
+  unknown line prints as `file:?`) - or says none
   were found, which is what a counter capture gives. A trace whose compute
   schema predates PC sampling (`kUnsupported`) is also reported as having
   none. A read that failed, whether it was this tool's or the ISA View's,
@@ -2845,8 +2912,15 @@ Integration points:
   `Update()` once a frame, reserves `DockedWidth()` on the right of the
   main view, and renders it with `RenderDocked()`. The View menu binds
   `VisiblePtr()`; the `TraceView` toolbar calls `RenderToolbarButton()`.
+- The model name in the header pill opens the model editor: a text
+  name, the endpoint's list under it when one came back, and
+  `Edit URL and key...`, which opens Preferences on the
+  Assistant page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`).
+  With no endpoint set, a `Not configured` pill takes the name's place
+  and opens that page directly. An empty model reads `No model`, or the
+  deployment id when the URL already names one.
 - `TraceView` and `AnalysisView` expose the plain accessors
-  `OptiqActions` needs (`ZoomToRange`, `SelectAnalysisTab`,
+  `OptiqActions` needs (`ResetView`, `SelectAnalysisTab`,
   `ListBookmarks`, and friends). Reuse those rather than reaching into
   their members.
 
@@ -2864,7 +2938,17 @@ Rules that are easy to get wrong here:
 - **Tool rounds and the answer are separate HTTP calls.** When the
   model stops calling tools, `BeginFinalAnswer` discards that draft and
   spends one more round with tools off, which is the only prose the
-  user reads.
+  user reads. The draft round is skipped when a batch offered next steps
+  and everything else in it was a UI action carried out as asked
+  (`AssistantToolStartResult::settled`): nothing in those replies calls
+  for another tool, so `ContinueAfterTools` goes straight to the
+  tools-off round. A batch that read data, or in which an action
+  missed, still gets its round. A UI tool sets `settled` only on the
+  path where it did exactly what was asked.
+- **The summary preload waits ten seconds, not for the summary.** Past
+  `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
+  says the summary is still loading instead of printing zero totals,
+  and `get_summary` parks on the request already in flight.
 - **The prompt is a shared base plus one body per trace kind.**
   `AssistantSystemPrompt(is_compute)` concatenates
   `ASSISTANT_SHARED_OPENING`, then either
@@ -2962,29 +3046,52 @@ Rules that are easy to get wrong here:
   itself, a play-by-play of each tool call) plus the required closing
   `Checked:` line, which gives tool attribution in one line instead of
   narration throughout.
-- **The settings page is URL, model, and API key.** There is no
-  shipped endpoint URL. The default model is `ASSISTANT_DEFAULT_MODEL`
-  (`gpt-5.6-luna`). Nothing about the endpoint shape is persisted:
+- **The settings page is URL and API key.** The model is set from the
+  Ask Optiq header, not from Preferences. OK saves the draft without
+  waiting on the network; connection errors appear when a question is
+  sent. There is no shipped endpoint URL or model. A turn will not
+  start with a blank model if the URL needs one: stock OpenAI sends
+  the name in the body, and a bare Azure base copies it into the path
+  as the deployment id. A path that already contains
+  `/deployments/<id>` or `/engines/<id>` does not read the name, and
+  the header pill shows that id instead of `No model` when the saved
+  model is blank. Saving a different endpoint clears the model, so a
+  name from the previous endpoint is not sent. Older settings may still
+  hold `gpt-5.6-luna`, which earlier builds wrote in on their own; that name
+  is dropped once on load, and choosing it again afterwards keeps it.
+  Nothing about the endpoint shape is persisted:
   `AssistantProvider` holds only name, URL, and model, and the client
   works the rest out from the URL.
 - **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI
   gets `/chat/completions` appended, names the model in the body, sends
   `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
   bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
-  segment in the URL, take the
-  deployment from the Model field into the path, send
+  segment in the URL or by a path that is `/openai` alone, take the
+  deployment from the model name into the path, send
   `Ocp-Apim-Subscription-Key`, omit `model` from the body, and use
   `max_tokens` at a lower cap - that is all their API version accepts,
   and it counts visible output only. `/azure` posts
   to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
   `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
+  A path that already contains `/engines/<id>` or `/deployments/<id>`
+  keeps that id and does not read the model name.
+  A longer path that merely ends in `/openai`, such as Gemini's
+  `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
   place, rather than being sniffed at each use.
-- **`temperature` and `reasoning_effort` are never sent.** Reasoning
-  models reject a non-default temperature, and each model's own default
-  effort is what we want. Keeping the body free of model-specific
-  parameters is what lets any chat model be configured without the
-  client knowing anything about it.
+- **`temperature` is never sent, and `reasoning_effort` only when a
+  route asks for it.** Reasoning models reject a non-default
+  temperature, and each model's own default effort is what we want.
+  Some reasoning models fill in an effort when the request names none,
+  and their chat route then refuses function tools with a 400 that
+  names `reasoning_effort` and tools. That request is sent once more
+  with `reasoning_effort` set to `none`, and once that works the route
+  and model send it from the first try for the rest of the session
+  (`RefusesToolsBesideReasoning`, `RouteNeedsToolsWithoutReasoning`).
+  The write-up round has no tools, so it keeps the model's own effort.
+  It is recognised by what the error says, not by model name, which is
+  what lets any chat model be configured without the client knowing
+  anything about it.
 - **Tools only ever run from `Update()`.** They toggle panel
   visibility and rebuild layout, so running them from `Render()` would
   mutate widgets halfway through the frame that draws them.
@@ -2994,7 +3101,10 @@ Rules that are easy to get wrong here:
   against the original timeout deadline. It returns a timeout rather
   than treating the other query's rows as its own.
 - **HTTP runs on a worker via `std::async`, and must stay cancellable.**
-  `AssistantChatCall::Cancel()` closes the socket. Clear and tab close move
+  `AssistantChatCall::Cancel()` closes the socket. One that lands before
+  httplib has a request in flight finds no socket to close, so `Send`
+  also passes an upload-progress callback that stops the body write
+  once `Cancel()` has been called. Clear and tab close move
   the cancelled future to `m_abandoned`, which `Update()` reaps when ready,
   rather than destroy a `std::async` future and block the UI; final panel
   destruction cancels and joins every remaining worker.
@@ -3021,7 +3131,60 @@ Rules that are easy to get wrong here:
   clients cannot enter the reserved band below it.
 - **The API key lives in `SecretStore`, never in settings JSON and
   never in a log line.** `AssistantProvider` is the saved record in
-  `UserSettings::assistant`, and holds only name, URL, and model.
+  `UserSettings::assistant`, and holds only name, URL, and model. A key
+  pasted into the URL is kept out too: `AssistantStorableUrl` drops
+  userinfo, a fragment, and every query parameter but an API version,
+  when the file is read, when OK is pressed, and when it is written, and
+  the hover cards show the URL without its query.
+- **Messages draw through `MarkdownView`.** Each conversation keeps one
+  view per transcript line (`Conversation::message_views`), made on first
+  draw with the line's text, which never changes.
+  Replies parse as Markdown; user messages and notices are `MARKDOWN_PLAIN`.
+  Show source on a reply draws that line plain too, and the choice stays on
+  the line. The view owns selection, Ctrl+A / Ctrl+C, and the
+  one-selection-at-a-time rule, so the panel adds only the right-click menu.
+  Copying a selection gives the text as shown; Copy message and export keep
+  the raw Markdown.
+  Only http(s) links are drawn as links. A click asks before the browser
+  opens, since a reply can name any path, and `open_url` quotes its argument
+  on Linux and macOS for the same reason.
+  The prompt says to write Markdown in the `VOICE` line, not in a paragraph
+  of its own.
+- **Two layers keep a key with its host.** The stored value records the
+  origin the key was saved for, and `GetAssistantToken` hands the key
+  out only while the endpoint's URL still has that origin. A key saved
+  before keys were bound is bound at its first read, and not handed out
+  while the store refuses that write: left unbound, it would follow an
+  edited URL. Preferences uses a draft that is not used for any network
+  request. Accepting another origin clears the old key before saving the
+  new URL; if that clear fails, the URL change is rejected.
+- **Nothing the model reads, and nothing it sends back, may carry the
+  key.** `AssistantRedactKey` blanks the turn's key in the question
+  before it is shown or kept (`SendCurrentInput`), in every tool reply
+  before it is logged or kept (`AppendToolReply`), in every message as
+  the client serializes it, and in the reply, error text and tool calls
+  an endpoint returns. A new path that puts text in front of the model
+  or on screen has to pass one of those points.
+- **A next step is shown as it is sent.** A click sends the step as the
+  user's own message, which is what unlocks notes, bookmarks and tab
+  switches, so `PrintableStep` removes the `##` that would hide part of
+  a button label.
+- **One model editor, on the header pill.** The panel owns the
+  `AssistantModelCatalog` and polls it in `Update()`, requesting a render
+  while a lookup runs, since the app draws on demand. The header asks for
+  models each time the panel opens and after a URL or key change is saved.
+  Clicking the model name opens a text field. Azure deployment ids usually
+  do not appear in a model list, and some servers do not answer it, so the
+  field stays free text. When this URL did list models, they are drawn
+  under the field and the arrow beside the name opens the same editor. A
+  pick, Enter, or closing the editor saves the name through
+  `SettingsManager::SetActiveAssistantModel`,
+  and the editor is refused mid-turn so one answer stays on one model.
+  The list's width comes from `AssistantPanel::ModelNameWidth()`, which
+  measures the names again only when the catalog's `Revision()`, the font
+  face, or the size changes. A turn pins its endpoint, model, and key
+  before any summary warmup, so a later edit cannot move the rest of that
+  answer to another host.
 
 ## 13. Remote / SSH and Profiler Launch UI
 
@@ -3084,8 +3247,19 @@ so a worker never sees a freed connection.
 
 Downloaded traces are cached under
 `{config}/remote_cache/<connection-and-path-hash>/<filename>`.
+`<filename>` is not the remote name as is: the server chooses that name
+(a directory listing, or a path scraped from profiler output), and on
+Windows `\`, `:` and a drive prefix in it are path syntax.
+`remote_cache_file_name` in `rocprofvis_utils.cpp` replaces path syntax and
+control characters on all platforms. Only on Windows, it also prefixes
+reserved device names with `_`, so `NUL.db` downloads as `_NUL.db`.
+`RemoteUri::GetLocalResultPathString()` is the only place a remote name
+becomes a local path. Do not join a remote name onto a local folder
+anywhere else.
 Permanent host-key trust uses the platform user's standard
-`.ssh/known_hosts`.
+`.ssh/known_hosts`, filed per host and port as OpenSSH does: the bare host
+for port 22 and `[host]:port` otherwise. Trusting a host appends that one
+entry without rewriting the file.
 
 ### 13.2 Profiler launch stack (`src/view/src/profiler/`)
 
@@ -3310,9 +3484,11 @@ normalizer. It owns a local `ProfilerSession` and, for SSH, a
 deferred teardown outlives the dialog's copy. `GetState()` reports a
 normalized `rocprofvis_profiler_state_t`; `GetRawOutput()` /
 `ConsumeOutputDirty()` expose stdout; `GetTracePath()` resolves the
-produced trace; `GetRemotePhaseBadge(...)` / `GetRemoteStatusMessage()`
-surface remote progress. `Update()` runs every frame to pump normalized
-state and output.
+produced trace; `GetRemotePhaseBadge(...)` surfaces remote progress.
+`GetOutcome()` returns the run's single `RunOutcome` (a
+`ConsoleStatusLevel` plus message): success, a warning, or an error with
+its reason, set when the run settles or fails to start.
+`Update()` runs every frame to pump normalized state and output.
 
 Local:
 
@@ -3368,10 +3544,16 @@ Key remote rules:
   The path is only requested when `LaunchRequest::auto_load_trace` is
   set, which the dialog clears when `IProfilerBackend::ProducesTrace` is
   false. NotSupported (no trace file for this tool) skips the
-  open/download. NotAvailable -> warning notification, manual open.
+  open/download. A path that does not resolve (NotAvailable) is a
+  warning, not a failure: the run still ends Completed (remote: phase
+  `Done`, reason in `GetTracePathResult()`) with a
+  `ConsoleStatusLevel::kWarning` outcome. The badge turns amber with
+  the reason, the console adds a `Warning:` line, the dialog shows a
+  warning notification.
 - Auto-open differs by path: local fires from the orchestrator's
-  terminal-state handler; remote fires from the download-complete
-  callback inside `RemoteProfilerSession`.
+  terminal-state handler; remote calls `DownloadPath()` on the run's
+  `RemoteTraceOrchestrator` once the run completes, and opens the file
+  from that downloader's `on_open_file` callback.
 
 ### 13.4 Async teardown for sessions
 
@@ -3649,6 +3831,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Render a vertical separator                   | `VerticalSeparator(settings)`                                                                  |
 | Get a themed color                            | `settings.GetColor(Colors::kSomething)` / `ThemeColor(settings, Colors::..., alpha)`           |
 | Add a copyable text cell                      | `CopyableTextUnformatted(text, unique_id, COPY_DATA_NOTIFICATION)`                             |
+| Draw Markdown or selectable wrapped text      | an owned `MarkdownView`                                                                        |
 | Add consistent table cell/row copy menus      | `CellMenuTarget` + `RenderRowHitbox` + `BeginCellContextMenu` helpers                          |
 | Bind an ImGui input to `std::string`          | `InputTextString` / `InputTextStringWithHint`                                                  |
 | Truncate text with tooltip                    | `ElidedText(text, available_width, tooltip_width, alignment)`                                  |
@@ -3973,7 +4156,7 @@ All under `agenticprofiling/`, compiled only with
   `agenticprofiling/rocprofvis_ai_tool_query.h` -> Model arguments to
   SQL fragments, via whitelists.
 - `AssistantChatCall`, `AssistantChatRequest`, `AssistantChatResult`,
-  `AssistantMessage`, `AssistantToolCall` ->
+  `AssistantMessage`, `AssistantToolCall`, `AssistantModelCatalog` ->
   `agenticprofiling/rocprofvis_ai_client.h`.
 - `AssistantSettings`, `AssistantProvider` ->
   `rocprofvis_settings_manager.h` -> Saved URL and model; the token
@@ -4054,7 +4237,10 @@ All under `agenticprofiling/`, compiled only with
   `compute/isa/rocprofvis_compute_code_widgets.h`.
 - `SamplingStateRenderer`, `HeaderTooltipText`, and static header renderer ->
   `compute/isa/rocprofvis_compute_sampling_state_renderer.h`.
-- `IsaDataBuilder` -> `compute/isa/rocprofvis_compute_isa_data.h`.
+- `IsaDataBuilder`, `IsaDataBuilder::SourceFrames`,
+  `IsaDataBuilder::SourceFramesByInstruction`,
+  `IsaDataBuilder::HighestSourceFrames` ->
+  `compute/isa/rocprofvis_compute_isa_data.h`.
 - `ComputeDataProvider`, `ComputeTableModel`, `ComputeTableCellModel`,
   `ComputePlotModel`, `ComputePlotAxisModel`, `ComputePlotSeriesModel`,
   `ComputeMetricModel` -> `compute/rocprofvis_compute_data_provider.h`.
@@ -4163,6 +4349,12 @@ All under `agenticprofiling/`, compiled only with
   `rocprofvis_utils.h`.
 - Icon constants and `icon_ranges[]` ->
   `icons/rocprovfis_icon_defines.h`, `icons/rocprofvis_icon_data.h`.
+- `MarkdownView`, `MarkdownStyle`,
+  `MarkdownView::SetSelectionEnabled` ->
+  `widgets/rocprofvis_markdown.h` -> Markdown and plain text with selection
+  and copy, for any ImGui window. Parsing ->
+  `widgets/rocprofvis_markdown_parser.h`. Layout and drawing ->
+  `widgets/rocprofvis_markdown_layout.h`. Copy stays in the widget.
 
 ---
 

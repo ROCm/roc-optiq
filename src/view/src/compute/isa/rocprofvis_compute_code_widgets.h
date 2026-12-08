@@ -106,6 +106,10 @@ public:
     // Replaces the empty state with a warning when the kernel's ISA has no
     // source mapping, so there is no file of its own to open.
     void SetSourceMappingMissing(bool missing);
+    // Renders an inline "<N> samples not attributed" label with full details in
+    // the tooltip. Called from the control panel row (not inside the source table).
+    // Does nothing when the unattributed count is zero.
+    void RenderUnattributedNotice();
 
     static constexpr const char* MAPPING_MISSING_TITLE =
         "No source mapping is available for this kernel's ISA.";
@@ -133,7 +137,6 @@ private:
     void RenderHeaders();
     void RenderLine(uint32_t index);
     void RenderMappingWarning();
-    void RenderUnattributedWarning();
 
     using SourceRow = IsaDataBuilder::SourceRow;
 

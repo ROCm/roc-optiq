@@ -759,6 +759,14 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
 
     RenderTechPreview();
 
+    // Show the unattributed-samples notice next to the tech-preview label
+    // whenever the source pane is open and has samples with no line mapping.
+    if(m_source_layout_item->m_visible && m_source.widget)
+    {
+        ImGui::SameLine();
+        m_source.widget->RenderUnattributedNotice();
+    }
+
     // Leave the cursor ready for the right-aligned visibility button.
     const float notice_right = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
     if(notice_right + style.ItemSpacing.x <= button_x)

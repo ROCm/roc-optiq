@@ -309,12 +309,9 @@ BaseCodeWidget::RenderClippedRows(size_t row_count, std::optional<uint32_t> scro
     }
 }
 
-constexpr const char* UNATTRIBUTED_WARNING_FORMAT =
+constexpr const char* UNATTRIBUTED_NOTICE_LABEL   = "%s samples not attributed";
+constexpr const char* UNATTRIBUTED_NOTICE_TOOLTIP_HEADER =
     "%s PC samples (%.1f%%) in this file could not be attributed to a source line.";
-constexpr const char* UNATTRIBUTED_WARNING_TOOLTIP =
-    "The profile maps these samples to this file without a line number,\n"
-    "so no line below shows them. The percentage is their share of the\n"
-    "file's samples.";
 
 SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
 : BaseCodeWidget(selection)
@@ -356,7 +353,7 @@ SourceCodeWidget::UpdateSampling(const PcSamplingData&                       dat
 }
 
 void
-SourceCodeWidget::RenderUnattributedWarning()
+SourceCodeWidget::RenderUnattributedNotice()
 {
     const uint64_t unattributed = m_unattributed_samples.total_count;
     if(unattributed == 0)
@@ -372,17 +369,17 @@ SourceCodeWidget::RenderUnattributedWarning()
     ImGui::BeginGroup();
     PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-    ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
-    ImGui::Text(UNATTRIBUTED_WARNING_FORMAT, count.c_str(),
-                IsaDataBuilder::CalculatePercentage(unattributed, file_total));
-    ImGui::PopStyleColor();
+    ImGui::AlignTextToFramePadding();
+    const ImU32 warn_color = m_settings.GetColor(Colors::kTextWarning);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warn_color),
+                       UNATTRIBUTED_NOTICE_LABEL, count.c_str());
     ImGui::EndGroup();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
         const bool whole_workload = m_shown_scope == SourceSamplingScope::kWorkload;
         BeginTooltipStyled();
-        ImGui::TextUnformatted(UNATTRIBUTED_WARNING_TOOLTIP);
-        ImGui::Text("Scope: %s", whole_workload ? "whole workload" : "current kernel");
+        ImGui::Text(UNATTRIBUTED_NOTICE_TOOLTIP_HEADER, count.c_str(),
+                    IsaDataBuilder::CalculatePercentage(unattributed, file_total));
         if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
            !m_unattributed_samples.invalid_counts)
         {
@@ -431,7 +428,6 @@ SourceCodeWidget::RenderMappingWarning()
 void
 SourceCodeWidget::Render()
 {
-    RenderUnattributedWarning();
     if(m_lines.empty())
     {
         if(m_mapping_missing)

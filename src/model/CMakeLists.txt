@@ -55,7 +55,6 @@ if(WIN32 AND PERFETTO_AVAILABLE)
 endif()
 
 target_link_libraries(${PROJECT_NAME} roc-optiq-core)
-target_link_libraries(${PROJECT_NAME} sqlite3)
 target_link_libraries(${PROJECT_NAME} spdlog)
 target_link_libraries(${PROJECT_NAME} yaml-cpp)
 target_link_libraries(${PROJECT_NAME} json)
@@ -65,6 +64,9 @@ if(ROCPROFVIS_ENABLE_PROFILER_HUB)
    target_link_libraries(${PROJECT_NAME} profiler-hub_queries)
    target_link_libraries(${PROJECT_NAME} fmt::fmt)
 endif(ROCPROFVIS_ENABLE_PROFILER_HUB)
+# profiler-hub-static does not carry its sqlite3 dependency, so sqlite3 must
+# follow it on the link line.
+target_link_libraries(${PROJECT_NAME} sqlite3)
 if(PERFETTO_AVAILABLE)
     target_link_libraries(${PROJECT_NAME} perfetto_trace_processor)
     target_compile_definitions(${PROJECT_NAME} PRIVATE ROCPROFVIS_PERFETTO_ENABLED )

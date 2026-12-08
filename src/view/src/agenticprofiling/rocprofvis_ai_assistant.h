@@ -101,7 +101,8 @@ private:
         // the transcript so a new conversation does not keep an old highlight.
         std::vector<std::unique_ptr<MarkdownView>> message_views;
         std::vector<AssistantMessage>              messages;
-        // Clickable follow-ups from offer_next_steps. Cleared on a new turn.
+        // Clickable follow-ups from offer_next_steps, set with the answer they
+        // follow. Cleared on a new turn.
         std::vector<std::string> next_steps;
         std::string              input;
         // Whether messages already carry this trace's briefing.
@@ -357,6 +358,9 @@ private:
     // What this turn's tools have used up, handed to them with each call.
     AssistantTurnLimits m_turn_limits;
     FetchWait           m_fetch_wait;
+    // The follow-ups this turn's offer_next_steps chose, held back until the
+    // answer is written so the buttons never sit under a turn still running.
+    std::vector<std::string> m_turn_next_steps;
 
     EventManager::SubscriptionToken m_tab_closed_token;
     EventManager::SubscriptionToken m_summary_event_token;

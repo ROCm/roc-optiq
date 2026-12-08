@@ -542,6 +542,7 @@ AssistantPanel::ResetTurn()
     m_stop_tool_queue = false;
     m_fetch_retries   = 0;
     m_fetch_wait      = FetchWait();
+    m_turn_next_steps.clear();
     m_status.clear();
     m_queued_question.clear();
 }
@@ -1142,6 +1143,9 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
     // calls into an error, and no tool call survives to this point.
     const std::string& reply = result.reply;
 
+    // Taken before ResetTurn drops them, and set below with the answer, so the
+    // buttons and the answer they follow appear in the same frame.
+    std::vector<std::string> next_steps = std::move(m_turn_next_steps);
     ResetTurn();
     AppendLine(Speaker::kAssistant, reply);
     // Say so, or a write-up that stops short reads as the whole thing.
@@ -1155,7 +1159,10 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
     AssistantMessage assistant_message;
     assistant_message.role    = "assistant";
     assistant_message.content = reply;
-    TurnConversation().messages.push_back(assistant_message);
+
+    Conversation& conversation = TurnConversation();
+    conversation.messages.push_back(assistant_message);
+    conversation.next_steps = std::move(next_steps);
 }
 
 // Queues one round of tool calls, or gives up on gathering once the budget for
@@ -1191,11 +1198,25 @@ AssistantPanel::BeginToolQueue(const std::vector<AssistantToolCall>& calls,
 void
 AssistantPanel::BeginFinalAnswer()
 {
-    AssistantMessage nudge;
-    nudge.role    = "user";
-    nudge.content =
+    std::string content =
         "Do not call any more tools. Write your answer now, reading the numbers you "
         "already gathered and saying what they mean for this workload.";
+    // The buttons were chosen before this answer is written, so remind the model
+    // what they offer, or the answer can drift from the threads it left open.
+    if(!m_turn_next_steps.empty())
+    {
+        content += " These follow-ups will be shown as buttons under your answer, "
+                   "as the threads you chose to leave for later, so do not list "
+                   "them again in the prose:";
+        for(const std::string& step : m_turn_next_steps)
+        {
+            content += "\n- " + step;
+        }
+    }
+
+    AssistantMessage nudge;
+    nudge.role    = "user";
+    nudge.content = content;
     TurnConversation().messages.push_back(nudge);
     m_force_final = true;
     SetStatus("Working out what it means...");
@@ -1239,8 +1260,8 @@ AssistantPanel::RunNextTool()
     }
     if(started.set_next_steps)
     {
-        TurnConversation().next_steps = started.next_steps;
-        m_batch_offered_steps         = true;
+        m_turn_next_steps     = started.next_steps;
+        m_batch_offered_steps = true;
     }
     else if(!started.settled)
     {

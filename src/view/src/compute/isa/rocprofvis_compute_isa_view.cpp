@@ -40,8 +40,9 @@ pc_sampling_request_id(PcSamplingLayer layer)
     return DataProvider::FETCH_PC_SAMPLING_ISA_REQUEST_ID;
 }
 
-constexpr const char* OTHER_KERNEL_FILES_LABEL  = "Files from other kernels";
-constexpr const char* SOURCE_SCOPE_TOGGLE_LABEL = "Current kernel only";
+constexpr const char* OTHER_KERNEL_FILES_LABEL = "Files from other kernels";
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+constexpr const char* SOURCE_SCOPE_TOGGLE_LABEL = "Aggregated mode";
 constexpr const char* SOURCE_SCOPE_TOGGLE_TOOLTIP =
     "Off: each source line shows its samples across the whole workload, as the "
     "profiler stored them.\n"
@@ -50,6 +51,7 @@ constexpr const char* SOURCE_SCOPE_TOGGLE_TOOLTIP =
 constexpr const char* SOURCE_SCOPE_UNAVAILABLE_TOOLTIP =
     "This database file stores no per-source-line sampling, so source lines show "
     "the current kernel's aggregated samples.";
+#endif
 
 constexpr const char* ISA_VIEW_DISABLED_TOOLTIP =
     "This database file has no ISA lines, so ISA View is inactive.";
@@ -676,7 +678,9 @@ ComputeIsaView::RenderControlPanel()
     ImGui::BeginGroup();
 
     RenderSourceFileDropdown();
+#ifdef ROCPROFVIS_DEVELOPER_MODE
     RenderSourceScopeToggle();
+#endif
 
     RenderSourceVisibilityButton();
 
@@ -764,6 +768,7 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
     ImGui::SetCursorPosX(button_x);
 }
 
+#ifdef ROCPROFVIS_DEVELOPER_MODE
 void
 ComputeIsaView::SetSourceScope(IsaDataBuilder::SourceSamplingScope scope)
 {
@@ -815,6 +820,7 @@ ComputeIsaView::RenderSourceScopeToggle()
                                    : SOURCE_SCOPE_UNAVAILABLE_TOOLTIP);
     }
 }
+#endif
 
 static const char*
 source_file_name(const std::string& path)

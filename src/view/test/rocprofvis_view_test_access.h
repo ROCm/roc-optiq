@@ -279,7 +279,9 @@ struct ComputeIsaViewTestPeer
     bool SamplingLoaded() const { return v.m_stalls.status == CodeLoadState::kLoaded; }
     bool SourceLoaded() const { return v.m_source.fetch.status == CodeLoadState::kLoaded; }
     const SourceCodeWidget& SourceWidget() const { return *v.m_source.widget; }
+#ifdef ROCPROFVIS_DEVELOPER_MODE
     IsaDataBuilder::SourceSamplingScope RequestedScope() const { return v.m_source_scope; }
+#endif
     bool IsKernelSourceFile(uint64_t uuid) const { return v.IsKernelSourceFile(uuid); }
     // The first listed file no instruction of the current kernel reaches, or 0.
     uint64_t FirstOtherKernelFile() const

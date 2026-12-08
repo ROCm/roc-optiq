@@ -90,8 +90,12 @@ private:
     // to a source file. Unknown, and false, before that layer has loaded.
     [[nodiscard]] bool SourceMappingMissing() const;
     void               RenderSourceVisibilityButton();
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+    // Developer-only switch of the source pane to the current kernel's
+    // aggregation. Without it the pane always asks for the whole workload.
     void RenderSourceScopeToggle();
     void SetSourceScope(IsaDataBuilder::SourceSamplingScope scope);
+#endif
     void SubscribeToEvents();
     void SelectWorkload(uint32_t workload_id);
     void LoadData(uint32_t kernel_id);
@@ -134,9 +138,11 @@ private:
     PcSamplingFetchState m_stalls;
     IsaDataBuilder::PreparedSamplingData m_sampling_data;
     bool                                 m_sample_counts_loaded = false;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
     // A view preference: kept across kernel selections, not saved with the project.
     IsaDataBuilder::SourceSamplingScope m_source_scope =
         IsaDataBuilder::SourceSamplingScope::kWorkload;
+#endif
 
     LineSelection m_line_selection;
 

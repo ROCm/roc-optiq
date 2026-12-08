@@ -99,8 +99,10 @@ public:
               const IsaDataBuilder::PreparedSamplingData& sampling);
     void UpdateSampling(const PcSamplingData&                       data,
                         const IsaDataBuilder::PreparedSamplingData& sampling);
+#ifdef ROCPROFVIS_DEVELOPER_MODE
     // Takes effect at the next Load or UpdateSampling.
     void SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope);
+#endif
     // Replaces the empty state with a warning when the kernel's ISA has no
     // source mapping, so there is no file of its own to open.
     void SetSourceMappingMissing(bool missing);

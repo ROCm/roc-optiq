@@ -1837,7 +1837,14 @@ data-dependent tab states.
 `RenderControlPanel()` hosts the source-file dropdown, the source scope toggle,
 an always-visible Experimental notice, and the source-code visibility control,
 in that order.
-`RenderSourceScopeToggle()` draws the "Current kernel only" `ToggleSwitch`
+The source scope toggle is developer-only: `RenderSourceScopeToggle()`,
+`SetSourceScope`, `m_source_scope`, the toggle strings and
+`SourceCodeWidget::SetSamplingScope` are compiled only with
+`ROCPROFVIS_DEVELOPER_MODE`. Without the flag the source pane always requests
+`kWorkload` and relies on the `ResolveSourceScope` fallback below; the kernel
+aggregation in `IsaDataBuilder` stays in every build because that fallback
+needs it.
+`RenderSourceScopeToggle()` draws the "Aggregated mode" `ToggleSwitch`
 next to the dropdown while the source pane is visible. It selects
 `IsaDataBuilder::SourceSamplingScope` for the source pane only: off (default,
 `kWorkload`) shows the states the trace stores per source line for the whole

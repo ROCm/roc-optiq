@@ -398,11 +398,13 @@ SourceCodeWidget::RenderUnattributedWarning()
     }
 }
 
+#ifdef ROCPROFVIS_DEVELOPER_MODE
 void
 SourceCodeWidget::SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope)
 {
     m_sampling_scope = scope;
 }
+#endif
 
 void
 SourceCodeWidget::SetSourceMappingMissing(bool missing)

@@ -225,7 +225,7 @@ constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
 
 constexpr HeaderTooltipText SOURCE_WORKLOAD_SAMPLING_STATE_HEADER_TOOLTIP{
     nullptr,
-    "Scope: whole workload. Turn on \"Current kernel only\" to change it.\n"
+    "Scope: whole workload. Turn on \"Aggregated mode\" to change it.\n"
     "DB: compute_pc_sample_state rows owned by a source line (source_line_uuid),\n"
     "with compute_pc_sample_stall_reason and the reason lookup.\n"
     "The profiler stores one state per line, covering every kernel and every inline\n"

@@ -1187,6 +1187,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
             }
             return total;
         };
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        // The toggle is a developer-mode control.
         auto click_toggle = [&]() {
             ImGuiWindow* control_panel = nullptr;
             for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
@@ -1196,11 +1198,12 @@ void RegisterAppTests(ImGuiTestEngine* e)
             }
             IM_CHECK_RETV(control_panel != nullptr, false);
             SetRefWindow(ctx, control_panel);
-            ctx->ItemClick("Current kernel only/##switch");
+            ctx->ItemClick("Aggregated mode/##switch");
             ctx->Yield(3);
             ctx->SetRef("//Main Window");
             return true;
         };
+#endif
 
         int files_listed         = 0;
         int kernels_without_files = 0;
@@ -1208,8 +1211,10 @@ void RegisterAppTests(ImGuiTestEngine* e)
         int other_file_samples   = 0;
         int kernels_with_source  = 0;
         int kernels_with_stored  = 0;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
         int lines_differing      = 0;
         bool toggle_clicked      = false;
+#endif
         for (const KernelInfo* listed :
              cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload))
         {
@@ -1260,7 +1265,9 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
             // The default follows the kernel: workload scope when the trace has
             // stored source-line states, the kernel aggregation otherwise.
+#ifdef ROCPROFVIS_DEVELOPER_MODE
             IM_CHECK(peer.RequestedScope() == Scope::kWorkload);
+#endif
             // The pane opens on one of the kernel's own files, never on a file
             // that only other kernels reach.
             IM_CHECK(peer.IsKernelSourceFile(source.SourceFileUuid()));
@@ -1271,8 +1278,9 @@ void RegisterAppTests(ImGuiTestEngine* e)
             kernels_with_stored++;
 
             IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
-            const uint64_t workload_unattributed = source.UnattributedSamples();
 
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+            const uint64_t workload_unattributed = source.UnattributedSamples();
             if (!click_toggle()) break;
             toggle_clicked = true;
             ctx->LogInfo("kernel %u file %llu: samples without a line: workload %llu, "
@@ -1296,6 +1304,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
                     source.Lines()[i].sample_counts.total_count)
                     lines_differing++;
             }
+#endif
 
             // A file of another kernel: no samples from this kernel, and the
             // stored whole-workload states of its lines are shown.
@@ -1320,9 +1329,11 @@ void RegisterAppTests(ImGuiTestEngine* e)
         sel->SelectKernel(auto_kernel);
         ctx->Yield(3);
 
-        ctx->LogInfo("kernels with source: %d, with stored source-line states: %d, "
-                     "source lines differing between scopes: %d",
-                     kernels_with_source, kernels_with_stored, lines_differing);
+        ctx->LogInfo("kernels with source: %d, with stored source-line states: %d",
+                     kernels_with_source, kernels_with_stored);
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        ctx->LogInfo("source lines differing between scopes: %d", lines_differing);
+#endif
         ctx->LogInfo("files listed: %d, kernels listing files of other kernels: %d, "
                      "sampled lines seen in those files: %d, kernels warning about a "
                      "missing source mapping: %d",
@@ -1330,8 +1341,10 @@ void RegisterAppTests(ImGuiTestEngine* e)
                      kernels_without_files);
         if (kernels_with_source == 0)
             ctx->LogWarning("SKIP: no kernel has source lines to show");
+#ifdef ROCPROFVIS_DEVELOPER_MODE
         else if (!toggle_clicked)
             ctx->LogWarning("SKIP: no stored source-line states, toggle is disabled");
+#endif
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_timeline_pan_hotkey");

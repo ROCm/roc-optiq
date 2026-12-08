@@ -471,9 +471,10 @@ instruction row; `pc_sample_state_instruction_uuid` is 0 for a source-line row.
 Older schemas return instruction rows only.
 
 Source-file discovery follows instruction/source correlations for the selected
-kernel. Source-line and correlation queries exclude NULL or zero line numbers;
-correlation rows include the owning source-file UUID for cross-file UI
-navigation.
+kernel. The source-line query returns every row of a file; a row with a NULL
+or zero line number is reported as line 0. Correlation rows report source-line
+UUID 0 for such a line and include the owning source-file UUID for cross-file
+UI navigation.
 
 The authoritative model-layer reference is
 [`.agents/DATABASE.md`](../../.agents/DATABASE.md). Controller and UI behavior

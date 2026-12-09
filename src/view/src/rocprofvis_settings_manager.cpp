@@ -6,8 +6,10 @@
 #include "imgui.h"
 #include "implot.h"
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+#    include "agenticprofiling/rocprofvis_ai_client.h"
 #    include "remote/rocprofvis_secret_store.h"
 #endif
+#include "profiler/rocprofvis_launch_config.h"
 #include "rocprofvis_core.h"
 #include "rocprofvis_event_manager.h"
 #include "rocprofvis_font_manager.h"
@@ -345,13 +347,12 @@ inline constexpr const char* FLAME_LIGHT_COLORMAP_NAME   = "flame_light";
 inline constexpr const char* CONTRAST_DARK_COLORMAP_NAME = "contrast_dark";
 inline constexpr const char* CONTRAST_LIGHT_COLORMAP_NAME = "contrast_light";
 inline constexpr const char* SETTINGS_FILE_NAME           = "settings_application.json";
-// Joins the parts of a recent-targets key; profiler ids contain no ':'.
-inline constexpr const char* RECENT_TARGETS_KEY_SEPARATOR = ":";
-inline constexpr float       COMPACT_EVENT_HEIGHT         = 6.0f;
-inline constexpr float       EVENT_LEVEL_VERTICAL_MARGIN  = 6.0f;
-inline constexpr float       EVENT_LEVEL_SPACING          = 1.0f;
-inline constexpr float       COMPACT_SCROLLBAR_SIZE      = 10.0f;
-inline constexpr float       COMPACT_SCROLLBAR_ROUNDING  = 5.0f;
+inline constexpr const char* PROFILER_RECENT_TARGETS_LOCAL_ID = "local";
+inline constexpr float       COMPACT_EVENT_HEIGHT             = 6.0f;
+inline constexpr float       EVENT_LEVEL_VERTICAL_MARGIN      = 6.0f;
+inline constexpr float       EVENT_LEVEL_SPACING              = 1.0f;
+inline constexpr float       COMPACT_SCROLLBAR_SIZE           = 10.0f;
+inline constexpr float       COMPACT_SCROLLBAR_ROUNDING       = 5.0f;
 
 SettingsManager&
 SettingsManager::GetInstance()
@@ -614,11 +615,18 @@ SettingsManager::LoadSettingsJson()
         DeserializeOtherSettings(result.second);
         DeserializeHotkeySettings(result.second);
         DeserializeProfilerSettings(result.second);
-        DeserializeAssistantSettings(result.second);
+        const bool assistant_settings_rewritten =
+            DeserializeAssistantSettings(result.second);
         DeserializeAppWindowSettings(result.second);
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
         MigrateLegacyAssistantToken();
 #endif
+        // The file held a key inside an assistant URL, or the model name an
+        // earlier build saved on its own. Rewritten now, as just read.
+        if(assistant_settings_rewritten)
+        {
+            SaveSettingsJson();
+        }
     }
     else
     {
@@ -718,14 +726,23 @@ SettingsManager::SettingsManager()
         TrackSettings{ TrackDecoratorMode::kTrackType, TRACK_DECORATOR_WIDTH_DEFAULT },
         false, false, LOG_VIEWER_MAX_ENTRIES_DEFAULT,
         LogViewerSettings{ LOG_VIEWER_DEFAULT_LEVEL_MASK, true, false, false, false },
-        AssistantSettings{}, false,
+        AssistantSettings{}, false, false,
         get_default_remote_cache_path() })
 , m_usersettings(m_usersettings_default)
 , m_appwindowsettings({ AppWindowSettings{ true, true, true, true, false } })
 , m_json_path(GetStandardConfigPath())
 {}
 
-SettingsManager::~SettingsManager() { SaveSettingsJson(); }
+SettingsManager::~SettingsManager()
+{
+    SaveSettingsJson();
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+    for(std::pair<const std::string, std::string>& entry : m_assistant_token_session)
+    {
+        AssistantWipeSecret(entry.second);
+    }
+#endif
+}
 
 bool
 SettingsManager::Init()
@@ -907,6 +924,7 @@ SettingsManager::SerializeOtherSettings(jt::Json& json)
     os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_TAB_CLOSE] =
         m_usersettings.dont_ask_before_tab_closing;
     os[JSON_KEY_SETTINGS_OTHER_LINUX_DRAG_REPAIR] = m_usersettings.linux_drag_repair;
+    os[JSON_KEY_SETTINGS_OTHER_ENABLE_PROFILER_HUB] = m_usersettings.enable_profiler_hub;
     os[JSON_KEY_SETTINGS_OTHER_REMOTE_CACHE_PATH] = m_usersettings.remote_cache_path;
     os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_MAX_ENTRIES] =
         m_usersettings.log_viewer_max_entries;
@@ -977,6 +995,11 @@ SettingsManager::DeserializeOtherSettings(jt::Json& json)
         m_usersettings.log_viewer.visible =
             os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_VISIBLE].getBool();
     }
+    if(os[JSON_KEY_SETTINGS_OTHER_ENABLE_PROFILER_HUB].isBool())
+    {
+        m_usersettings.enable_profiler_hub =
+            os[JSON_KEY_SETTINGS_OTHER_ENABLE_PROFILER_HUB].getBool();
+    }
 }
 
 void
@@ -1014,6 +1037,24 @@ const float
 SettingsManager::GetEventLevelSpacing() const
 {
     return EVENT_LEVEL_SPACING;
+}
+
+// Parses a saved binding, leaving it unbound when the string is malformed or
+// does not suit the action: press actions need a key, hold actions are
+// modifiers only.
+static ImGuiKeyChord
+parse_hotkey_chord(const HotkeyActionInfo& info, const std::string& str)
+{
+    ImGuiKeyChord chord       = HotkeyManager::StringToKeyChord(str);
+    bool          has_key     = (chord & ~ImGuiMod_Mask_) != ImGuiKey_None;
+    bool          fits_action = info.type == ActionType::kPress ? has_key : !has_key;
+    bool          unparsed    = chord == ImGuiKey_None && !str.empty() && str != "None";
+    if(unparsed || (chord != ImGuiKey_None && !fits_action))
+    {
+        spdlog::warn("Ignoring invalid hotkey \"{}\" for {}", str, info.key);
+        chord = ImGuiKey_None;
+    }
+    return chord;
 }
 
 void
@@ -1060,13 +1101,11 @@ SettingsManager::DeserializeHotkeySettings(jt::Json& json)
         HotkeyBinding binding = info.default_binding;
         if(value["primary"].isString())
         {
-            binding.primary = HotkeyManager::StringToKeyChord(
-                value["primary"].getString());
+            binding.primary = parse_hotkey_chord(info, value["primary"].getString());
         }
         if(value["alternate"].isString())
         {
-            binding.alternate = HotkeyManager::StringToKeyChord(
-                value["alternate"].getString());
+            binding.alternate = parse_hotkey_chord(info, value["alternate"].getString());
         }
 
         hk_mgr.SetBinding(action_id, binding);
@@ -1092,21 +1131,22 @@ SettingsManager::GetProfilerSettings()
 }
 
 std::vector<std::string>&
-SettingsManager::GetRecentTargets(std::string const&                             profiler_id,
-                                  std::optional<rocprofvis_profiler_tool_t>      tool,
-                                  std::optional<rocprofvis_profiler_operation_t> operation)
+SettingsManager::GetProfilerRecentTargets(ConnectionType             connection_type,
+                                          std::string const&         ssh_connection_id,
+                                          std::string const&         profiler_id,
+                                          rocprofvis_profiler_tool_t tool,
+                                          rocprofvis_profiler_operation_t operation)
 {
-    std::string key = profiler_id;
-    if(tool.has_value())
-    {
-        key += RECENT_TARGETS_KEY_SEPARATOR + std::to_string(static_cast<int>(tool.value()));
-    }
-    if(operation.has_value())
-    {
-        key += RECENT_TARGETS_KEY_SEPARATOR +
-               std::to_string(static_cast<int>(operation.value()));
-    }
-    return m_profilersettings.recent_targets[key];
+    return m_profilersettings
+        .recent_targets[connection_type == ConnectionType::kLocal
+                            ? std::string(PROFILER_RECENT_TARGETS_LOCAL_ID)
+                            : ssh_connection_id][profiler_id][tool][operation];
+}
+
+void
+SettingsManager::RemoveProfilerRecentTargets(std::string const& connection_id)
+{
+    m_profilersettings.recent_targets.erase(connection_id);
 }
 
 void
@@ -1120,19 +1160,38 @@ SettingsManager::SerializeProfilerSettings(jt::Json& json)
     {
         presets[entry.first] = entry.second;
     }
-    ps["last_profiler_id"] = m_profilersettings.last_profiler_id;
+    ps["last_profiler_id"]       = m_profilersettings.last_profiler_id;
     ps["last_ssh_connection_id"] = m_profilersettings.last_ssh_connection_id;
 
-    jt::Json& recent = ps["recent_targets"];
+    jt::Json& recent = ps[JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS];
     recent.setObject();
-    for(std::pair<std::string const, std::vector<std::string>> const& entry :
+    for(std::pair<std::string const, ProfilerTargetsByProfiler> const& connection :
         m_profilersettings.recent_targets)
     {
-        jt::Json& list = recent[entry.first];
-        list.setArray();
-        for(std::string const& target : entry.second)
+        for(std::pair<std::string const, ProfilerTargetsByTool> const& profiler :
+            connection.second)
         {
-            list.getArray().push_back(target);
+            for(std::pair<rocprofvis_profiler_tool_t const,
+                          ProfilerTargetsByOperation> const& tool : profiler.second)
+            {
+                for(std::pair<rocprofvis_profiler_operation_t const,
+                              std::vector<std::string>> const& operation : tool.second)
+                {
+                    if(!operation.second.empty())
+                    {
+                        jt::Json& list =
+                            recent[connection.first][profiler.first]
+                                  [std::to_string(static_cast<uint32_t>(tool.first))]
+                                  [std::to_string(
+                                      static_cast<uint32_t>(operation.first))];
+                        list.setArray();
+                        for(std::string const& target : operation.second)
+                        {
+                            list.getArray().push_back(target);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1160,18 +1219,59 @@ SettingsManager::DeserializeProfilerSettings(jt::Json& json)
     {
         m_profilersettings.last_ssh_connection_id = ps["last_ssh_connection_id"].getString();
     }
-    if(ps["recent_targets"].isObject())
+    if(ps[JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS].isObject())
     {
         m_profilersettings.recent_targets.clear();
-        for(std::pair<std::string const, jt::Json>& entry : ps["recent_targets"].getObject())
+        for(std::pair<std::string const, jt::Json>& connection :
+            ps[JSON_KEY_SETTINGS_PROFILER_RECENT_TARGETS].getObject())
         {
-            m_profilersettings.recent_targets[entry.first] =
-                JsonUtils::GetStringArray(ps["recent_targets"], entry.first);
+            if(connection.second.isObject())
+            {
+                for(std::pair<std::string const, jt::Json>& profiler :
+                    connection.second.getObject())
+                {
+                    if(profiler.second.isObject())
+                    {
+                        DeserializeProfilerRecentTargets(connection.first, profiler.first,
+                                                         profiler.second);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void
+SettingsManager::DeserializeProfilerRecentTargets(std::string const& connection_id,
+                                                  std::string const& profiler_id,
+                                                  jt::Json&          json)
+{
+    // Only keys naming a known tool and operation are read.
+    for(uint32_t tool = kRPVProfilerToolNone; tool < __kRPVProfilerToolLast; ++tool)
+    {
+        std::string const tool_key = std::to_string(tool);
+        if(json.contains(tool_key) && json[tool_key].isObject())
+        {
+            for(uint32_t operation = kRPVProfilerOperationDefault;
+                operation < __kRPVProfilerOperationLast; ++operation)
+            {
+                std::vector<std::string> targets =
+                    JsonUtils::GetStringArray(json[tool_key], std::to_string(operation));
+                if(!targets.empty())
+                {
+                    m_profilersettings
+                        .recent_targets[connection_id][profiler_id]
+                                       [static_cast<rocprofvis_profiler_tool_t>(tool)]
+                                       [static_cast<rocprofvis_profiler_operation_t>(
+                                           operation)] = std::move(targets);
+                }
+            }
         }
     }
 }
 
 // The API keys are deliberately absent: those live in the credential store.
+// The URL is filtered here too, since Preferences may hold a half-typed one.
 void
 SettingsManager::SerializeAssistantSettings(jt::Json& json)
 {
@@ -1181,11 +1281,15 @@ SettingsManager::SerializeAssistantSettings(jt::Json& json)
     {
         jt::Json& entry = as[JSON_KEY_SETTINGS_ASSISTANT_PROVIDERS][i++];
         entry[JSON_KEY_SETTINGS_ASSISTANT_NAME]         = provider.name;
-        entry[JSON_KEY_SETTINGS_ASSISTANT_ENDPOINT_URL] = provider.endpoint_url;
+        entry[JSON_KEY_SETTINGS_ASSISTANT_ENDPOINT_URL] =
+            AssistantStorableUrl(provider.endpoint_url);
         entry[JSON_KEY_SETTINGS_ASSISTANT_MODEL]        = provider.model;
     }
     as[JSON_KEY_SETTINGS_ASSISTANT_ACTIVE] =
         static_cast<int>(m_usersettings.assistant.active);
+    // Present from the first save of this build on, so a model the user later
+    // chooses with the old built-in name is not cleared on the next load.
+    as[JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL] = true;
 }
 
 // Also upgrades the pre-provider single-endpoint shape.
@@ -1193,7 +1297,7 @@ SettingsManager::SerializeAssistantSettings(jt::Json& json)
  * Makes every endpoint name distinct, and gives an unnamed one a name.
  *
  * The name is the credential-store key, so two endpoints sharing one would
- * share a key: the token entered for one host would be posted to the other's.
+ * share an entry: saving a key for one would overwrite the other's.
  * Nothing in the UI creates a duplicate, but a hand-edited settings file can,
  * and that is exactly the case where the mistake is invisible. Suffixing is
  * better than dropping the endpoint, which would silently lose a configuration.
@@ -1228,7 +1332,7 @@ SettingsManager::MakeAssistantProviderNamesUnique()
     }
 }
 
-void
+bool
 SettingsManager::DeserializeAssistantSettings(jt::Json& json)
 {
     jt::Json& as = json[JSON_KEY_GROUP_SETTINGS][JSON_KEY_SETTINGS_CATEGORY_ASSISTANT];
@@ -1281,6 +1385,23 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
         m_usersettings.assistant.providers.push_back(provider);
     }
 
+    // An older or hand-edited file may hold a key in the URL. Dropped from
+    // memory here, so use matches storage, and the caller rewrites the file.
+    bool url_cleaned = false;
+    for(AssistantProvider& provider : m_usersettings.assistant.providers)
+    {
+        const std::string storable = AssistantStorableUrl(provider.endpoint_url);
+        if(storable != provider.endpoint_url)
+        {
+            spdlog::warn("Removed credentials or query parameters from the saved URL "
+                         "of assistant endpoint \"{}\". Put its key in Edit > "
+                         "Preferences > Assistant.",
+                         provider.name);
+            provider.endpoint_url = storable;
+            url_cleaned           = true;
+        }
+    }
+
     m_usersettings.assistant.active = 0;
     if(as[JSON_KEY_SETTINGS_ASSISTANT_ACTIVE].isLong())
     {
@@ -1291,6 +1412,34 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
             m_usersettings.assistant.active = static_cast<size_t>(active);
         }
     }
+
+    // Earlier builds assigned this in the provider struct and always wrote it
+    // out, so an upgrade would keep sending a name this build did not choose.
+    // The flag is written on the next save, and a later choice of the same
+    // name is kept.
+    bool dropped_builtin_model = false;
+    const bool builtin_already_cleared =
+        as[JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL].isBool() &&
+        as[JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL].getBool();
+    if(!builtin_already_cleared)
+    {
+        constexpr char retired_default_model[] = "gpt-5.6-luna";
+        for(AssistantProvider& provider : m_usersettings.assistant.providers)
+        {
+            if(provider.model != retired_default_model)
+            {
+                continue;
+            }
+            spdlog::warn(
+                "Cleared the Ask Optiq model \"{}\" on endpoint \"{}\". Earlier "
+                "builds saved that name on their own. Set the model from the "
+                "Ask Optiq header.",
+                retired_default_model, provider.name);
+            provider.model.clear();
+            dropped_builtin_model = true;
+        }
+    }
+    return url_cleaned || dropped_builtin_model;
 }
 
 const AssistantProvider*
@@ -1302,6 +1451,23 @@ SettingsManager::GetActiveAssistantProvider() const
         return nullptr;
     }
     return &providers[m_usersettings.assistant.active];
+}
+
+void
+SettingsManager::SetActiveAssistantModel(const std::string& model)
+{
+    std::vector<AssistantProvider>& providers = m_usersettings.assistant.providers;
+    if(m_usersettings.assistant.active >= providers.size())
+    {
+        return;
+    }
+    AssistantProvider& provider = providers[m_usersettings.assistant.active];
+    if(provider.model == model)
+    {
+        return;
+    }
+    provider.model = model;
+    SaveSettingsJson();
 }
 
 void

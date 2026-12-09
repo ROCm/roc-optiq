@@ -636,6 +636,9 @@ typedef enum rocprofvis_db_compute_column_enum_t
     kRPVComputeColumnMetadataGitVersion,
     kRPVComputeColumnMetadataSchemaVersion,
     kRPVComputeColumnPcSamplingInstructionLineInstructionType,
+
+    kRPVComputeColumnRooflineL0CacheData,
+    kRPVComputeColumnWorkloadRooflineBenchL0Bw,
 } rocprofvis_db_compute_column_enum_t;
 
 // Compute database query use case enumerations

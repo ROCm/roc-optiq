@@ -170,17 +170,20 @@ public:
         std::vector<StallReason> stall_reasons;
     };
 
+    using SourceFrames              = std::vector<InstructionSourceLine>;
+    using SourceFramesByInstruction = std::unordered_map<uint64_t, SourceFrames>;
+    using HighestSourceFrames       = std::unordered_map<uint64_t, InstructionSourceLine>;
+
     struct IsaRow : SamplingRow
     {
         std::string     instruction;
         std::string     instruction_type_name;
         InstructionKind instruction_kind = InstructionKind::kUnknown;
         // Byte offsets remain valid when rows and their owning strings move.
-        size_t      mnemonic_begin     = 0;
-        size_t      mnemonic_end       = 0;
-        uint64_t    code_object_offset = 0;
-        uint64_t    source_line_id     = 0;
-        uint64_t    source_file_id     = 0;
+        size_t       mnemonic_begin     = 0;
+        size_t       mnemonic_end       = 0;
+        uint64_t     code_object_offset = 0;
+        SourceFrames source_frames;
     };
 
     struct SourceRow : SamplingRow
@@ -191,6 +194,19 @@ public:
 
     [[nodiscard]] static std::vector<IsaRow> BuildInstructions(const PcSamplingData& data,
                                                                uint64_t code_object_uuid);
+    // Own every recorded frame, ordered from innermost to outermost by frame_index.
+    [[nodiscard]] static SourceFramesByInstruction BuildSourceLocations(
+        const PcSamplingData& data);
+    // Own only each instruction's highest frame, for callers that need no chain.
+    [[nodiscard]] static HighestSourceFrames BuildHighestSourceFrames(
+        const PcSamplingData& data);
+    // Returned pointers refer to frames and remain valid until that vector changes.
+    // Equal indices keep the first recorded mapping in every lookup. A highest
+    // frame with an unknown line (source_line_uuid 0) leaves the instruction unmapped.
+    [[nodiscard]] static const InstructionSourceLine* HighestSourceFrame(
+        const SourceFrames& frames);
+    [[nodiscard]] static const InstructionSourceLine* FindSourceFrame(
+        const SourceFrames& frames, uint64_t frame_index);
     static void UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data);
     // Prepares owned counts and normalized reasons once for both panes.
@@ -216,13 +232,6 @@ public:
 
 private:
     static constexpr double MAX_PERCENTAGE = 100.0;
-
-    // Temporary lookup tables used by the corresponding layer update.
-    struct SourceLocation
-    {
-        uint64_t source_line_id = 0;
-        uint64_t source_file_id = 0;
-    };
 
     struct SampleAggregation
     {
@@ -252,8 +261,9 @@ private:
 
     static const CodeObjectStore* FindCodeObject(const PcSamplingData& data,
                                                  uint64_t              code_object_uuid);
-    static std::unordered_map<uint64_t, SourceLocation> BuildSourceLocations(
-        const PcSamplingData& data);
+    // The one frame ordering shared by chain sorting and highest-frame selection.
+    static bool              IsLowerSourceFrame(const InstructionSourceLine& lhs,
+                                                const InstructionSourceLine& rhs);
     static SampleAggregation AggregateSampleCounts(const PcSamplingData& data);
     static std::unordered_map<uint64_t, std::string> BuildStallReasonText(
         const PcSamplingData& data);

@@ -686,10 +686,6 @@ ComputeIsaView::RenderControlPanel()
 void
 ComputeIsaView::RenderDevelopmentNotice(float button_width)
 {
-    constexpr const char* LABEL   = "Tech Preview";
-    constexpr const char* TOOLTIP = "Tech Preview Feature.\n"
-                                    "Functionality may change.";
-
     const ImGuiStyle& style     = ImGui::GetStyle();
     const float       row_start = ImGui::GetCursorPosX();
     const float       row_end   = row_start + ImGui::GetContentRegionAvail().x;
@@ -702,18 +698,7 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
         ImGui::SameLine();
     }
 
-    ImGui::BeginGroup();
-    const ImU32 color = m_settings.GetColor(Colors::kTextDim);
-    ImGui::AlignTextToFramePadding();
-    PanelIcon(ICON_INFORMATION, Colors::kTextDim, &m_settings, style.FontSizeBase);
-    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", LABEL);
-    ImGui::EndGroup();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-    {
-        SetTooltipStyled("%s", TOOLTIP);
-    }
+    RenderTechPreview();
 
     // Leave the cursor ready for the right-aligned visibility button.
     const float notice_right = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;

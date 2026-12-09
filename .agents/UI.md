@@ -3105,6 +3105,23 @@ Rules that are easy to get wrong here:
 - **Tools only ever run from `Update()`.** They toggle panel
   visibility and rebuild layout, so running them from `Render()` would
   mutate widgets halfway through the frame that draws them.
+- **Moving to new transcript content takes several frames.**
+  Non-answer activity calls `FollowTranscript` and stays at the bottom;
+  a complete assistant answer calls `ShowAnswerStart` and puts that
+  card's first line at the top, so a long answer is read from its
+  beginning rather than its conclusion. Both keep their scroll target
+  alive while `RenderTranscript` requests the next few frames. ImGui
+  applies `SetScrollHereY` on the following frame, and a message's child
+  height settles after that. Next-step buttons enlarge the composer when
+  the answer arrives; keeping the answer's scroll target alive lets the
+  transcript follow it as the available height shrinks. Scrolling upward
+  or clicking the scrollbar cancels either target. If that transcript owns
+  the active turn, it also pauses bottom follow for tool activity until the
+  turn ends. The completed answer still sets its own scroll target.
+  `SetStatus` only extends an active bottom follow on the visible transcript;
+  off screen it can start a follow if the turn was not paused. The target is
+  `Conversation` state: a turn can write to a trace that is not in front,
+  and its target is spent when that transcript is next drawn.
 - **A tool only formats rows from a fetch it started.** Several table
   request IDs and result slots are shared with the normal UI. If a tool
   finds one busy, it waits for that owner and retries its own query

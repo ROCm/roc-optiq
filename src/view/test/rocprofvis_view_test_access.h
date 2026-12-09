@@ -577,6 +577,44 @@ struct AssistantPanelTestPeer
         line.text    = text;
         v.ConversationFor(project_id).lines.push_back(line);
     }
+    // Lands an answer in a trace's conversation the way a finished turn does,
+    // without sending anything.
+    void AddAnswer(const std::string& project_id, const std::string& text)
+    {
+        const std::string previous = v.m_turn_project_id;
+        v.m_turn_project_id = project_id;
+        v.AppendLine(AssistantPanel::Speaker::kAssistant, text);
+        v.m_turn_project_id = previous;
+    }
+    // Sets up a busy turn without contacting an endpoint.
+    std::string BeginScrollTestTurn(const std::string& project_id)
+    {
+        const std::string previous = v.m_turn_project_id;
+        v.m_turn_project_id = project_id;
+        v.m_phase = AssistantPanel::Phase::kHttpWait;
+        return previous;
+    }
+    void EndScrollTestTurn(const std::string& previous_project_id)
+    {
+        v.ResetTurn();
+        v.m_turn_project_id = previous_project_id;
+    }
+    void FollowToolActivity() { v.FollowTranscript(v.TurnConversation()); }
+    void CancelViewedScroll() { v.CancelTranscriptScroll(v.ViewConversation()); }
+    bool FollowingAnswer(const std::string& project_id) const
+    {
+        const auto it = v.m_conversations.find(project_id);
+        return it != v.m_conversations.end() && it->second->scroll_to_answer;
+    }
+    // Whether a trace's transcript still has somewhere to scroll to.
+    bool ScrollPending(const std::string& project_id) const
+    {
+        const std::unordered_map<
+            std::string, std::unique_ptr<AssistantPanel::Conversation>>::const_iterator
+            it = v.m_conversations.find(project_id);
+        return it != v.m_conversations.end() &&
+               (it->second->scroll_to_bottom || it->second->scroll_to_answer);
+    }
     void DropConversation(const std::string& project_id)
     {
         v.m_conversations.erase(project_id);

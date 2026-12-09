@@ -3560,6 +3560,74 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(result.content.find("not open") != std::string::npos);
     };
 
+    // A scroll target belongs to one conversation and lasts until its transcript
+    // has been drawn: the one on screen is spent within a few frames, and one
+    // for a trace that is not in front keeps waiting. Checked on the panel's
+    // state, so it needs no endpoint and no particular trace.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_scroll_target");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // More frames than the panel spends on one target.
+        constexpr int SETTLE_FRAMES = 10;
+
+        AssistantPanelOpen     panel_open;
+        AssistantPanelTestPeer peer{ *AssistantPanel::GetInstance() };
+        ctx->Yield(3);
+        const std::string on_screen  = peer.ViewProjectId();
+        const std::string off_screen = on_screen + "#not-open";
+
+        peer.AddAnswer(off_screen, "An answer nobody is looking at.");
+        peer.AddAnswer(on_screen, "An answer on screen.");
+        const bool armed =
+            peer.ScrollPending(on_screen) && peer.ScrollPending(off_screen);
+        ctx->Yield(SETTLE_FRAMES);
+        const bool spent = !peer.ScrollPending(on_screen);
+        const bool kept  = peer.ScrollPending(off_screen);
+
+        // Dropped before the checks, so a failure leaves no lines behind for
+        // whichever test runs next.
+        peer.DropConversation(on_screen);
+        peer.DropConversation(off_screen);
+
+        IM_CHECK(armed);
+        IM_CHECK(spent);
+        IM_CHECK(kept);
+    };
+
+    // Tool activity must not pull the reader back after they take over the
+    // scrollbar. The answer and the next turn can still set new targets.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_scroll_pause");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AssistantPanelOpen     panel_open;
+        AssistantPanelTestPeer peer{ *AssistantPanel::GetInstance() };
+        ctx->Yield(3);
+        const std::string project_id = peer.ViewProjectId();
+        const std::string previous   = peer.BeginScrollTestTurn(project_id);
+
+        peer.FollowToolActivity();
+        const bool armed = peer.ScrollPending(project_id);
+        peer.CancelViewedScroll();
+        const bool cancelled = !peer.ScrollPending(project_id);
+        peer.FollowToolActivity();
+        const bool stayed_paused = !peer.ScrollPending(project_id);
+
+        peer.EndScrollTestTurn(previous);
+        peer.AddAnswer(project_id, "The answer still has its own scroll target.");
+        const bool answer_armed = peer.FollowingAnswer(project_id);
+
+        const std::string next_previous = peer.BeginScrollTestTurn(project_id);
+        peer.FollowToolActivity();
+        const bool next_turn_followed =
+            peer.ScrollPending(project_id) && !peer.FollowingAnswer(project_id);
+        peer.EndScrollTestTurn(next_previous);
+        peer.DropConversation(project_id);
+
+        IM_CHECK(armed);
+        IM_CHECK(cancelled);
+        IM_CHECK(stayed_paused);
+        IM_CHECK(answer_armed);
+        IM_CHECK(next_turn_followed);
+    };
+
     // The model name in the Ask Optiq header opens the model editor. The pill
     // that stands in for it before an endpoint is set opens Preferences.
     t           = IM_REGISTER_TEST(e, "app", "common_assistant_header_model_editor");

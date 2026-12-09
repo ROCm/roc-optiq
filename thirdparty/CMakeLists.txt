@@ -302,6 +302,10 @@ add_library(json STATIC
 )
 target_link_libraries(json PRIVATE double-conversion)
 target_include_directories(json PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/jsoncpp)
+# Without it MSVC reports __cplusplus as 199711L, so jtckdint.h checks integer
+# overflow in a 32-bit long and json.cpp parses every integer above 2^31 as a
+# double, rounding 64-bit ids and timestamps.
+target_compile_options(json PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/Zc:__cplusplus>)
 
 add_executable(imgui_binary_to_compressed_c
 	imgui/misc/fonts/binary_to_compressed_c.cpp

@@ -221,7 +221,7 @@ private:
     void HandleFrame(std::string& payload);
     void HandleFileChunk(const std::string& payload);
     void DeliverToTrace(uint32_t trace_id, jt::Json& message);
-    bool SendMessage(jt::Json& message);
+    bool SendProtocolMessage(jt::Json& message);
     bool SendRawFrame(const std::string& frame);
     void ExpectFile(uint32_t trace_id, uint64_t request_id, const std::string& path);
     void RemoveChannel(uint32_t trace_id);

@@ -112,7 +112,7 @@ public:
         if(!m_closed)
         {
             message["trace"] = static_cast<long long>(m_trace_id);
-            result           = m_connection->SendMessage(message);
+            result           = m_connection->SendProtocolMessage(message);
         }
         return result;
     }
@@ -147,7 +147,7 @@ public:
             jt::Json message;
             message["type"]  = MSG_CLOSE_TRACE;
             message["trace"] = static_cast<long long>(m_trace_id);
-            m_connection->SendMessage(message);
+            m_connection->SendProtocolMessage(message);
             m_connection->RemoveChannel(m_trace_id);
         }
     }
@@ -723,7 +723,7 @@ ServerConnection::OpenTrace(const std::vector<std::string>& paths, bool& is_comp
         }
         message["compare"] = std::move(compare);
     }
-    if(!SendMessage(message))
+    if(!SendProtocolMessage(message))
     {
         channel->Abandon();
         error = "Lost the connection to " + GetAddress();
@@ -779,7 +779,7 @@ ServerConnection::RequestDirectoryListing(const std::string& path)
     message["type"]    = MSG_LIST_DIRECTORY;
     message["listing"] = json_from_uint64(listing_id);
     message["path"]    = path;
-    if(!SendMessage(message))
+    if(!SendProtocolMessage(message))
     {
         std::lock_guard<std::mutex> lock(m_listing_mutex);
         ServerDirectoryListing&     listing = m_listings[listing_id];
@@ -879,7 +879,7 @@ ServerConnection::RunUpload(uint64_t upload_id)
     begin["upload"] = json_from_uint64(upload_id);
     begin["name"]   = std::filesystem::path(upload->local_path).filename().string();
     begin["size"]   = json_from_uint64(upload->status.total);
-    if(!SendMessage(begin))
+    if(!SendProtocolMessage(begin))
     {
         fail("Not connected to " + GetAddress());
         return;
@@ -907,7 +907,7 @@ ServerConnection::RunUpload(uint64_t upload_id)
             jt::Json cancel;
             cancel["type"]   = MSG_UPLOAD_CANCEL;
             cancel["upload"] = json_from_uint64(upload_id);
-            SendMessage(cancel);
+            SendProtocolMessage(cancel);
             fail(upload->cancelled ? "Cancelled" : "Lost the connection during the upload");
             return;
         }
@@ -928,7 +928,7 @@ ServerConnection::RunUpload(uint64_t upload_id)
     jt::Json end;
     end["type"]   = MSG_UPLOAD_END;
     end["upload"] = json_from_uint64(upload_id);
-    SendMessage(end);
+    SendProtocolMessage(end);
     std::shared_ptr<jt::Json> done;
     {
         std::unique_lock<std::mutex> lock(m_uploads_mutex);
@@ -959,7 +959,7 @@ ServerConnection::StartProfilerRun(jt::Json& launch)
     }
     launch["type"] = MSG_PROFILER_LAUNCH;
     launch["run"]  = json_from_uint64(run_id);
-    if(!SendMessage(launch))
+    if(!SendProtocolMessage(launch))
     {
         std::lock_guard<std::mutex> lock(m_runs_mutex);
         m_runs[run_id].state = kRPVProfilerStateFailed;
@@ -987,7 +987,7 @@ ServerConnection::CancelProfilerRun(uint64_t run_id)
     jt::Json message;
     message["type"] = MSG_PROFILER_CANCEL;
     message["run"]  = json_from_uint64(run_id);
-    SendMessage(message);
+    SendProtocolMessage(message);
 }
 
 void
@@ -1011,7 +1011,7 @@ ServerConnection::Disconnect()
         // for a resume that will not come.
         jt::Json bye;
         bye["type"] = MSG_BYE;
-        SendMessage(bye);
+        SendProtocolMessage(bye);
     }
     {
         std::lock_guard<std::mutex> lock(m_socket_mutex);
@@ -1250,7 +1250,7 @@ ServerConnection::DeliverToTrace(uint32_t trace_id, jt::Json& message)
 }
 
 bool
-ServerConnection::SendMessage(jt::Json& message)
+ServerConnection::SendProtocolMessage(jt::Json& message)
 {
     std::lock_guard<std::mutex> lock(m_socket_mutex);
     if(m_state == ServerConnectionState::kLost)

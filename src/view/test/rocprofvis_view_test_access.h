@@ -581,8 +581,30 @@ struct AssistantPanelTestPeer
     // without sending anything.
     void AddAnswer(const std::string& project_id, const std::string& text)
     {
+        const std::string previous = v.m_turn_project_id;
         v.m_turn_project_id = project_id;
         v.AppendLine(AssistantPanel::Speaker::kAssistant, text);
+        v.m_turn_project_id = previous;
+    }
+    // Sets up a busy turn without contacting an endpoint.
+    std::string BeginScrollTestTurn(const std::string& project_id)
+    {
+        const std::string previous = v.m_turn_project_id;
+        v.m_turn_project_id = project_id;
+        v.m_phase = AssistantPanel::Phase::kHttpWait;
+        return previous;
+    }
+    void EndScrollTestTurn(const std::string& previous_project_id)
+    {
+        v.ResetTurn();
+        v.m_turn_project_id = previous_project_id;
+    }
+    void FollowToolActivity() { v.FollowTranscript(v.TurnConversation()); }
+    void CancelViewedScroll() { v.CancelTranscriptScroll(v.ViewConversation()); }
+    bool FollowingAnswer(const std::string& project_id) const
+    {
+        const auto it = v.m_conversations.find(project_id);
+        return it != v.m_conversations.end() && it->second->scroll_to_answer;
     }
     // Whether a trace's transcript still has somewhere to scroll to.
     bool ScrollPending(const std::string& project_id) const

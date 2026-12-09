@@ -1496,9 +1496,7 @@ AssistantPanel::RenderTranscript()
         ImGui::GetIO().MouseWheel > 0.0f) ||
        scrollbar_clicked)
     {
-        conversation.scroll_to_bottom     = false;
-        conversation.scroll_to_answer     = false;
-        conversation.scroll_settle_frames = 0;
+        CancelTranscriptScroll(conversation);
     }
 
     if(conversation.lines.empty())

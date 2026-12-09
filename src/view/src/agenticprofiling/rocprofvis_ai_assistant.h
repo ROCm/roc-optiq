@@ -208,6 +208,8 @@ private:
     // Pins a transcript to its newest activity, for long enough that the view
     // actually moves. One frame never does.
     void FollowTranscript(Conversation& conversation);
+    // Cancels the visible scroll target and pauses activity follow for its turn.
+    void CancelTranscriptScroll(Conversation& conversation);
     // Puts the first line of a complete assistant answer at the top instead of
     // skipping the reader to its conclusion.
     void ShowAnswerStart(Conversation& conversation, size_t line_index);
@@ -359,6 +361,9 @@ private:
     // go to this trace's conversation, whichever tab is in front while it runs.
     // Moves only through PinTurnTrace.
     std::string m_turn_project_id;
+    // Manual scrolling on the turn's own transcript pauses activity follow
+    // until the turn ends, even if the user switches traces in the meantime.
+    bool m_turn_activity_scroll_paused = false;
     // Which kind of trace that is, which picks the prompt body and the tool
     // schema. Pinned with the project rather than read per round, so the schema
     // a round goes out with always matches the tools the dispatcher will run

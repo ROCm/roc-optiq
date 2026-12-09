@@ -313,9 +313,24 @@ AssistantPanel::AppendLine(Speaker speaker, const std::string& text)
 void
 AssistantPanel::FollowTranscript(Conversation& conversation)
 {
-    conversation.scroll_to_bottom     = true;
+    if(!m_turn_activity_scroll_paused)
+    {
+        conversation.scroll_to_bottom     = true;
+        conversation.scroll_to_answer     = false;
+        conversation.scroll_settle_frames = ASSISTANT_SCROLL_SETTLE_FRAMES;
+    }
+}
+
+void
+AssistantPanel::CancelTranscriptScroll(Conversation& conversation)
+{
+    conversation.scroll_to_bottom     = false;
     conversation.scroll_to_answer     = false;
-    conversation.scroll_settle_frames = ASSISTANT_SCROLL_SETTLE_FRAMES;
+    conversation.scroll_settle_frames = 0;
+    if(Busy() && m_view_project_id == m_turn_project_id)
+    {
+        m_turn_activity_scroll_paused = true;
+    }
 }
 
 void
@@ -590,6 +605,7 @@ AssistantPanel::ResetTurn()
     m_stop_tool_queue = false;
     m_fetch_retries   = 0;
     m_fetch_wait      = FetchWait();
+    m_turn_activity_scroll_paused = false;
     m_turn_next_steps.clear();
     m_status.clear();
     m_queued_question.clear();

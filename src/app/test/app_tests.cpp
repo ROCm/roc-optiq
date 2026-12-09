@@ -3593,6 +3593,41 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(kept);
     };
 
+    // Tool activity must not pull the reader back after they take over the
+    // scrollbar. The answer and the next turn can still set new targets.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_scroll_pause");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AssistantPanelOpen     panel_open;
+        AssistantPanelTestPeer peer{ *AssistantPanel::GetInstance() };
+        ctx->Yield(3);
+        const std::string project_id = peer.ViewProjectId();
+        const std::string previous   = peer.BeginScrollTestTurn(project_id);
+
+        peer.FollowToolActivity();
+        const bool armed = peer.ScrollPending(project_id);
+        peer.CancelViewedScroll();
+        const bool cancelled = !peer.ScrollPending(project_id);
+        peer.FollowToolActivity();
+        const bool stayed_paused = !peer.ScrollPending(project_id);
+
+        peer.EndScrollTestTurn(previous);
+        peer.AddAnswer(project_id, "The answer still has its own scroll target.");
+        const bool answer_armed = peer.FollowingAnswer(project_id);
+
+        const std::string next_previous = peer.BeginScrollTestTurn(project_id);
+        peer.FollowToolActivity();
+        const bool next_turn_followed =
+            peer.ScrollPending(project_id) && !peer.FollowingAnswer(project_id);
+        peer.EndScrollTestTurn(next_previous);
+        peer.DropConversation(project_id);
+
+        IM_CHECK(armed);
+        IM_CHECK(cancelled);
+        IM_CHECK(stayed_paused);
+        IM_CHECK(answer_armed);
+        IM_CHECK(next_turn_followed);
+    };
+
     // The model name in the Ask Optiq header opens the model editor. The pill
     // that stands in for it before an endpoint is set opens Preferences.
     t           = IM_REGISTER_TEST(e, "app", "common_assistant_header_model_editor");

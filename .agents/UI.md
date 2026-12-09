@@ -3115,14 +3115,13 @@ Rules that are easy to get wrong here:
   height settles after that. Next-step buttons enlarge the composer when
   the answer arrives; keeping the answer's scroll target alive lets the
   transcript follow it as the available height shrinks. Scrolling upward
-  or clicking the scrollbar cancels either target. `SetStatus` only extends
-  a bottom follow already in progress, so a slow-fetch timer cannot drag a
-  reader back down after they scroll away. The target is `Conversation`
-  state, because a turn can write to a trace that is not in front; it is
-  spent when that transcript is next drawn. Every conversation draws into the same
-  scroll area, so one coming back into view would open wherever another
-  trace's was left: while its transcript is off screen, a status change
-  does start a follow.
+  or clicking the scrollbar cancels either target. If that transcript owns
+  the active turn, it also pauses bottom follow for tool activity until the
+  turn ends. The completed answer still sets its own scroll target.
+  `SetStatus` only extends an active bottom follow on the visible transcript;
+  off screen it can start a follow if the turn was not paused. The target is
+  `Conversation` state: a turn can write to a trace that is not in front,
+  and its target is spent when that transcript is next drawn.
 - **A tool only formats rows from a fetch it started.** Several table
   request IDs and result slots are shared with the normal UI. If a tool
   finds one busy, it waits for that owner and retries its own query

@@ -309,9 +309,9 @@ BaseCodeWidget::RenderClippedRows(size_t row_count, std::optional<uint32_t> scro
     }
 }
 
-constexpr const char* UNATTRIBUTED_NOTICE_LABEL   = "%s samples not attributed";
-constexpr const char* UNATTRIBUTED_NOTICE_TOOLTIP_HEADER =
-    "%s PC samples (%.1f%%) in this file could not be attributed to a source line.";
+constexpr const char* UNATTRIBUTED_WORKLOAD_LABEL =
+    "%s samples had an unknown inline frame";
+constexpr const char* UNATTRIBUTED_KERNEL_LABEL = "%s samples not attributed";
 
 SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
 : BaseCodeWidget(selection)
@@ -341,15 +341,6 @@ SourceCodeWidget::UpdateSampling(const PcSamplingData&                       dat
         m_lines, data, m_source_file_uuid, sampling, m_shown_scope);
     m_unattributed_samples = IsaDataBuilder::SumUnattributedSourceSamples(
         data, m_source_file_uuid, sampling, m_shown_scope);
-    m_attributed_samples = 0;
-    for(const SourceRow& row : m_lines)
-    {
-        // Saturate: the sum only feeds a percentage.
-        const uint64_t samples = row.sample_counts.total_count;
-        m_attributed_samples   = samples > UINT64_MAX - m_attributed_samples
-                                     ? UINT64_MAX
-                                     : m_attributed_samples + samples;
-    }
 }
 
 void
@@ -360,26 +351,22 @@ SourceCodeWidget::RenderUnattributedNotice()
     {
         return;
     }
-    const uint64_t file_total = unattributed > UINT64_MAX - m_attributed_samples
-                                    ? UINT64_MAX
-                                    : unattributed + m_attributed_samples;
-    const std::string count   = IsaDataBuilder::FormatSampleCount(unattributed);
-    const ImGuiStyle& style   = ImGui::GetStyle();
+    const std::string count          = IsaDataBuilder::FormatSampleCount(unattributed);
+    const bool        whole_workload = m_shown_scope == SourceSamplingScope::kWorkload;
+    const ImGuiStyle& style          = ImGui::GetStyle();
+    const ImU32       warn_color     = m_settings.GetColor(Colors::kTextWarning);
 
     ImGui::BeginGroup();
     PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
     ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
     ImGui::AlignTextToFramePadding();
-    const ImU32 warn_color = m_settings.GetColor(Colors::kTextWarning);
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warn_color),
-                       UNATTRIBUTED_NOTICE_LABEL, count.c_str());
+                       whole_workload ? UNATTRIBUTED_WORKLOAD_LABEL : UNATTRIBUTED_KERNEL_LABEL,
+                       count.c_str());
     ImGui::EndGroup();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
-        const bool whole_workload = m_shown_scope == SourceSamplingScope::kWorkload;
         BeginTooltipStyled();
-        ImGui::Text(UNATTRIBUTED_NOTICE_TOOLTIP_HEADER, count.c_str(),
-                    IsaDataBuilder::CalculatePercentage(unattributed, file_total));
         if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
            !m_unattributed_samples.invalid_counts)
         {

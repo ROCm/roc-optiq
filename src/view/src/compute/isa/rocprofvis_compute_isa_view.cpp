@@ -51,6 +51,8 @@ constexpr const char* SOURCE_SCOPE_TOGGLE_TOOLTIP =
 constexpr const char* SOURCE_SCOPE_UNAVAILABLE_TOOLTIP =
     "This database file stores no per-source-line sampling, so source lines show "
     "the current kernel's aggregated samples.";
+constexpr const char* SOURCE_SCOPE_LOAD_FAILED_TOOLTIP =
+    "Source sampling data could not be loaded.";
 #endif
 
 constexpr const char* ISA_VIEW_DISABLED_TOOLTIP =
@@ -106,11 +108,14 @@ ComputeIsaView::ComputeIsaView(DataProvider& data_provider)
             OnPcSamplingReady(layer, kernel_id, source_file_uuid, generation,
                               request_token, result);
         });
+    m_data_provider.SetWorkloadSourceSamplingReadyCallback(
+        [this](uint32_t workload_id) { OnWorkloadSourceSamplingReady(workload_id); });
 }
 
 ComputeIsaView::~ComputeIsaView()
 {
     m_data_provider.SetFetchPcSamplingCallback(nullptr);
+    m_data_provider.SetWorkloadSourceSamplingReadyCallback(nullptr);
     EventManager::GetInstance()->Unsubscribe(
         static_cast<int>(RocEvents::kComputeKernelSelectionChanged),
         m_kernel_selection_changed_token);
@@ -147,6 +152,10 @@ void
 ComputeIsaView::SelectWorkload(uint32_t workload_id)
 {
     m_current_workload_id = workload_id;
+    if(workload_id != ComputeSelection::INVALID_SELECTION_ID)
+    {
+        m_data_provider.FetchWorkloadSourceSampling(workload_id);
+    }
 }
 
 void
@@ -324,6 +333,32 @@ ComputeIsaView::FetchPendingPcSampling()
 }
 
 void
+ComputeIsaView::OnWorkloadSourceSamplingReady(uint32_t workload_id)
+{
+    if(workload_id != m_current_workload_id)
+    {
+        return;
+    }
+
+    const WorkloadInfo* workload = m_data_provider.ComputeModel().GetWorkload(workload_id);
+    const KernelInfo* kernel =
+        m_data_provider.ComputeModel().GetKernelInfo(workload_id, m_current_kernel_id);
+    if(!workload || !kernel || !kernel->has_isa_lines)
+    {
+        return;
+    }
+
+    if(m_source.fetch.status == CodeLoadState::kLoaded)
+    {
+        LoadSourceFileList(kernel->pc_sampling_data, workload->source_sampling_data);
+    }
+    if(m_stalls.status == CodeLoadState::kLoaded || m_stalls.status == CodeLoadState::kFailed)
+    {
+        RefreshSamplingWidgets(kernel->pc_sampling_data, workload->source_sampling_data);
+    }
+}
+
+void
 ComputeIsaView::OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
                                   uint64_t source_file_uuid, uint32_t generation,
                                   uint64_t request_token, rocprofvis_result_t result)
@@ -386,13 +421,15 @@ ComputeIsaView::OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
     }
     if(layer == PcSamplingLayer::kSource)
     {
+        const WorkloadInfo* workload =
+            m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
+        if(!workload)
+        {
+            return;
+        }
         const bool opened_by_default = m_source.selected_uuid == 0;
         m_source.selected_uuid       = source_file_uuid;
-        LoadSourceFileList(kernel_info->pc_sampling_data);
-        if(source_file_uuid != 0)
-        {
-            m_source.loaded_uuids.insert(source_file_uuid);
-        }
+        LoadSourceFileList(kernel_info->pc_sampling_data, workload->source_sampling_data);
         if(opened_by_default && m_source.kernel_file_uuids.empty())
         {
             // The default file belongs to another kernel. Leave the pane on the
@@ -443,22 +480,26 @@ ComputeIsaView::NotifyLoadFailure(PcSamplingLayer layer)
 }
 
 void
-ComputeIsaView::LoadSourceFileList(const PcSamplingData& data)
+ComputeIsaView::LoadSourceFileList(const PcSamplingData& data,
+                                   const WorkloadSourceSamplingData& workload_data)
 {
-    m_source.file_uuid_by_path.clear();
+    m_source.files_by_path.clear();
+    for(const SourceFile& file : workload_data.source_files)
+    {
+        m_source.files_by_path.emplace(file.file_path, file.source_file_uuid);
+    }
     for(const SourceFile& file : data.source_files)
     {
-        m_source.file_uuid_by_path.emplace(file.file_path, file.source_file_uuid);
+        m_source.files_by_path.emplace(file.file_path, file.source_file_uuid);
     }
 
     m_source.kernel_file_uuids = IsaDataBuilder::BuildKernelSourceFiles(data);
 
-    const auto has_uuid = [](uint64_t uuid) {
-        return [uuid](const auto& file) { return file.second == uuid; };
-    };
-    const auto first = m_source.file_uuid_by_path.begin();
-    const auto last  = m_source.file_uuid_by_path.end();
-    if(std::none_of(first, last, has_uuid(m_source.selected_uuid)))
+    const auto first = m_source.files_by_path.begin();
+    const auto last  = m_source.files_by_path.end();
+    if(std::none_of(first, last, [this](const auto& file) {
+           return file.second == m_source.selected_uuid;
+       }))
     {
         // Open on one of the kernel's own files. A kernel without any opens none.
         const auto kernel_file = std::find_if(first, last, [this](const auto& file) {
@@ -481,6 +522,16 @@ ComputeIsaView::IsKernelSourceFile(uint64_t source_file_uuid) const
     return m_source.kernel_file_uuids.count(source_file_uuid) != 0;
 }
 
+bool
+ComputeIsaView::IsSourceFileLoaded(uint64_t source_file_uuid) const
+{
+    const WorkloadInfo* workload =
+        m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
+    const SourceFile* file =
+        workload ? workload->source_sampling_data.FindSourceFile(source_file_uuid) : nullptr;
+    return file && file->source_lines_loaded;
+}
+
 void
 ComputeIsaView::SelectSourceFile(uint64_t source_file_uuid)
 {
@@ -491,7 +542,7 @@ ComputeIsaView::SelectSourceFile(uint64_t source_file_uuid)
 
     m_source.selected_uuid = source_file_uuid;
     m_source.widget->Load({}, {}, 0, m_sampling_data);
-    if(m_source.loaded_uuids.count(source_file_uuid))
+    if(IsSourceFileLoaded(source_file_uuid))
     {
         m_source.fetch.queued        = false;
         m_source.fetch.request_token = ++m_next_request_token;
@@ -517,7 +568,7 @@ ComputeIsaView::SelectSourceFileForScroll()
 
     m_line_selection.source_scroll_file = LineSelection::UNSELECTED;
     const bool source_file_exists       = std::any_of(
-        m_source.file_uuid_by_path.begin(), m_source.file_uuid_by_path.end(),
+        m_source.files_by_path.begin(), m_source.files_by_path.end(),
         [source_file_uuid](const auto& file) { return file.second == source_file_uuid; });
     if(!source_file_exists)
     {
@@ -565,15 +616,20 @@ ComputeIsaView::RefreshCodeWidgets(PcSamplingLayer layer)
             {
                 break;
             }
-            m_sample_counts_loaded = data.sample_states_loaded;
-            m_sampling_data =
-                IsaDataBuilder::PrepareSampling(data, workload_info->source_sampling_data);
-            m_isa.widget->UpdateSampling(m_sampling_data);
-            m_source.widget->UpdateSampling(
-                data, workload_info->source_sampling_data.source_files, m_sampling_data);
+            RefreshSamplingWidgets(data, workload_info->source_sampling_data);
             break;
         }
     }
+}
+
+void
+ComputeIsaView::RefreshSamplingWidgets(const PcSamplingData& data,
+                                       const WorkloadSourceSamplingData& workload_data)
+{
+    m_sample_counts_loaded = data.sample_states_loaded;
+    m_sampling_data        = IsaDataBuilder::PrepareSampling(data, workload_data);
+    m_isa.widget->UpdateSampling(m_sampling_data);
+    m_source.widget->UpdateSampling(data, workload_data.source_files, m_sampling_data);
 }
 
 void
@@ -587,13 +643,43 @@ ComputeIsaView::RefreshSourceWidget()
     {
         return;
     }
-    if(m_source_layout_item->m_visible &&
-       m_source.loaded_uuids.count(m_source.selected_uuid))
+    const SourceFile* file =
+        workload_info->source_sampling_data.FindSourceFile(m_source.selected_uuid);
+    if(m_source_layout_item->m_visible && file && file->source_lines_loaded)
     {
         m_source.widget->Load(kernel_info->pc_sampling_data,
                               workload_info->source_sampling_data.source_files,
                               m_source.selected_uuid, m_sampling_data);
     }
+}
+
+SamplingStateRenderer::LoadState
+ComputeIsaView::GetSourceSamplingLoadState(SamplingStateRenderer::LoadState kernel_state) const
+{
+    using SamplingLoadState = SamplingStateRenderer::LoadState;
+
+    if(kernel_state == SamplingLoadState::kLoading ||
+       kernel_state == SamplingLoadState::kLoadingDetails ||
+       m_data_provider.IsRequestPending(
+           DataProvider::WorkloadSourceSamplingRequestId(m_current_workload_id)))
+    {
+        return SamplingLoadState::kLoading;
+    }
+
+    const WorkloadInfo* workload =
+        m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
+    if(!workload)
+    {
+        return kernel_state;
+    }
+    const WorkloadSourceSamplingData& data = workload->source_sampling_data;
+    if(data.state == PcSamplingLayerState::kRead || data.state == PcSamplingLayerState::kUnsupported)
+    {
+        return kernel_state;
+    }
+    return data.sample_states_loaded && kernel_state != SamplingLoadState::kFailed
+               ? SamplingLoadState::kTotalsOnly
+               : SamplingLoadState::kFailed;
 }
 
 void
@@ -623,7 +709,8 @@ ComputeIsaView::UpdateWidgetLoadStates()
         sampling_state = SamplingLoadState::kFailed;
     }
     m_isa.widget->SetSamplingLoadState(sampling_state);
-    m_source.widget->SetSamplingLoadState(sampling_state);
+    m_source.sampling_state = GetSourceSamplingLoadState(sampling_state);
+    m_source.widget->SetSamplingLoadState(m_source.sampling_state);
 }
 
 void
@@ -644,6 +731,10 @@ ComputeIsaView::RetryFailedLayers()
     if((isa_retry || source_retry) && m_stalls.status == CodeLoadState::kFailed)
     {
         QueuePcSamplingFetch(PcSamplingLayer::kStalls);
+    }
+    if(source_retry)
+    {
+        m_data_provider.FetchWorkloadSourceSampling(m_current_workload_id);
     }
 }
 
@@ -741,7 +832,7 @@ ComputeIsaView::RenderSourceVisibilityButton()
         {
             m_source.fetch.queued = false;
         }
-        else if(m_source.loaded_uuids.count(m_source.selected_uuid))
+        else if(IsSourceFileLoaded(m_source.selected_uuid))
         {
             RefreshSourceWidget();
         }
@@ -761,7 +852,7 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
     const float       row_end   = row_start + ImGui::GetContentRegionAvail().x;
     const float       button_x  = std::max(row_start, row_end - button_width);
     const bool        has_source_selector =
-        m_source_layout_item->m_visible && !m_source.file_uuid_by_path.empty();
+        m_source_layout_item->m_visible && !m_source.files_by_path.empty();
 
     if(has_source_selector)
     {
@@ -772,7 +863,9 @@ ComputeIsaView::RenderDevelopmentNotice(float button_width)
 
     // Show the unattributed-samples notice next to the tech-preview label
     // whenever the source pane is open and has samples with no line mapping.
-    if(m_source_layout_item->m_visible && m_source.widget)
+    if(m_source_layout_item->m_visible &&
+       (m_source.sampling_state == SamplingStateRenderer::LoadState::kReady ||
+        m_source.sampling_state == SamplingStateRenderer::LoadState::kTotalsOnly))
     {
         ImGui::SameLine();
         m_source.widget->RenderUnattributedNotice();
@@ -809,24 +902,25 @@ void
 ComputeIsaView::RenderSourceScopeToggle()
 {
     using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
-    if(!m_source_layout_item->m_visible || m_source.file_uuid_by_path.empty())
+    if(!m_source_layout_item->m_visible || m_source.files_by_path.empty())
     {
         return;
     }
 
-    // Until sampling arrives the stored states are unknown: keep the user's choice.
-    const bool sampling_pending = !m_sample_counts_loaded &&
-                                  m_stalls.status == CodeLoadState::kLoading;
-    const bool stored_states    = m_sampling_data.has_source_line_states;
+    using SamplingLoadState = SamplingStateRenderer::LoadState;
+    const bool sampling_pending = m_source.sampling_state == SamplingLoadState::kLoading;
+    const bool sampling_failed  = m_source.sampling_state == SamplingLoadState::kFailed;
+    const bool scope_available  =
+        m_sampling_data.has_source_line_states && !sampling_pending && !sampling_failed;
     const SourceSamplingScope shown_scope =
-        sampling_pending
+        sampling_pending || sampling_failed
             ? m_source_scope
             : IsaDataBuilder::ResolveSourceScope(m_sampling_data, m_source_scope);
     bool aggregated = shown_scope == SourceSamplingScope::kKernel;
 
     ImGui::SameLine();
     ImGui::BeginGroup();
-    ImGui::BeginDisabled(!stored_states);
+    ImGui::BeginDisabled(!scope_available);
     if(ToggleSwitch(SOURCE_SCOPE_TOGGLE_LABEL, &aggregated))
     {
         SetSourceScope(aggregated ? SourceSamplingScope::kKernel
@@ -837,9 +931,9 @@ ComputeIsaView::RenderSourceScopeToggle()
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip |
                             ImGuiHoveredFlags_AllowWhenDisabled))
     {
-        SetTooltipStyled("%s", stored_states || sampling_pending
-                                   ? SOURCE_SCOPE_TOGGLE_TOOLTIP
-                                   : SOURCE_SCOPE_UNAVAILABLE_TOOLTIP);
+        const char* tooltip = scope_available || sampling_pending ? SOURCE_SCOPE_TOGGLE_TOOLTIP
+                                                                    : SOURCE_SCOPE_UNAVAILABLE_TOOLTIP;
+        SetTooltipStyled("%s", sampling_failed ? SOURCE_SCOPE_LOAD_FAILED_TOOLTIP : tooltip);
     }
 }
 #endif
@@ -856,7 +950,7 @@ ComputeIsaView::RenderSourceFileItems(bool kernel_files)
 {
     // Copy the selection: choosing an item changes it while the list is drawn.
     const uint64_t selected_uuid = m_source.selected_uuid;
-    for(const auto& [path, id] : m_source.file_uuid_by_path)
+    for(const auto& [path, id] : m_source.files_by_path)
     {
         if(IsKernelSourceFile(id) != kernel_files)
         {
@@ -886,16 +980,16 @@ void
 ComputeIsaView::RenderSourceFileDropdown()
 {
     constexpr const float DROPDOWN_SIZE = 300.0f;
-    if(!m_source_layout_item->m_visible || m_source.file_uuid_by_path.empty())
+    if(!m_source_layout_item->m_visible || m_source.files_by_path.empty())
     {
         return;
     }
 
     const auto selected_file_it = std::find_if(
-        m_source.file_uuid_by_path.begin(), m_source.file_uuid_by_path.end(),
+        m_source.files_by_path.begin(), m_source.files_by_path.end(),
         [this](const auto& pair) { return pair.second == m_source.selected_uuid; });
 
-    const char* preview = selected_file_it != m_source.file_uuid_by_path.end()
+    const char* preview = selected_file_it != m_source.files_by_path.end()
                               ? source_file_name(selected_file_it->first)
                               : "<none>";
 
@@ -908,8 +1002,8 @@ ComputeIsaView::RenderSourceFileDropdown()
     {
         RenderSourceFileItems(true);
         const bool has_other_files =
-            std::any_of(m_source.file_uuid_by_path.begin(),
-                        m_source.file_uuid_by_path.end(), [this](const auto& file) {
+            std::any_of(m_source.files_by_path.begin(),
+                        m_source.files_by_path.end(), [this](const auto& file) {
                             return !IsKernelSourceFile(file.second);
                         });
         if(has_other_files)
@@ -919,7 +1013,7 @@ ComputeIsaView::RenderSourceFileDropdown()
         }
         ImGui::EndCombo();
     }
-    if(selected_file_it != m_source.file_uuid_by_path.end() &&
+    if(selected_file_it != m_source.files_by_path.end() &&
        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
         SetTooltipStyled("%s", selected_file_it->first.c_str());

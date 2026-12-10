@@ -1784,10 +1784,13 @@ The ISA implementation is organized as follows:
   `roc-optiq-isa-data-tests` exercises this interpretation under `BUILD_TESTING`
   without a database or GPU.
 
-Layer completions refresh only their owned data: ISA completion builds instruction
-rows, source completion updates correlations and selected source text, and stalls
-completion prepares sampling once and updates both panes from the same snapshot.
-`ComputeIsaView::m_sampling_data` owns that snapshot and is cleared on selection
+ISA completion builds instruction rows, and kernel source completion
+updates correlations and selected source text. Kernel stalls completion
+prepares a sampling snapshot and updates both panes. A later workload sampling
+completion refreshes that snapshot with the selected workload's source-line
+states. The ISA pane reports readiness from kernel stalls. The source pane
+waits for both reads to settle before showing sampling data.
+`ComputeIsaView::m_sampling_data` owns the snapshot and is cleared on selection
 reset. Later source/ISA layer arrivals and cached source-file changes reuse it,
 without rebuilding sample counts or normalizing OTHER_WAIT again. Source mappings
 are taken from current source-layer data rather than frozen in the sampling
@@ -1801,9 +1804,11 @@ both measurement and drawing. `SamplingStateRenderer::CodePane` identifies the
 headers' ISA/source context explicitly. Single-argument widget
 constructors are explicit; value-producing APIs and click/status results use `[[nodiscard]]`.
 Source selection is shared through `LineSelection`, with no unused forwarding getters.
-The source-file dropdown lists every source file of the workload. The current
-kernel's own files come first; a `SeparatorText` line "Files from other kernels"
-follows, then the remaining files (`RenderSourceFileItems`). A file is the
+The source-file dropdown uses the workload file list and the kernel's
+source mappings. File text is reused from the workload cache by UUID.
+The current kernel's own files come first, followed by a `SeparatorText` line
+"Files from other kernels", which
+introduces the remaining files (`RenderSourceFileItems`). A file is the
 kernel's own when one of its instruction/source frames reaches it
 (`IsaDataBuilder::BuildKernelSourceFiles`, kept in
 `SourcePane::kernel_file_uuids`); the separator is omitted when there are no
@@ -1897,12 +1902,18 @@ request for the same kernel layer cancels and replaces the older one.
 generation, request token, and (for source) selected file still match. Do not
 query the controller or model directly from this view.
 
-`DataProvider::FetchWorkloadSourceSampling` uses a separate request ID per workload
-and reuses pending or successful reads. Its completion projects the source files,
-source-line sample states, stall reasons, and lookup text into
-`WorkloadInfo::source_sampling_data`. Kernel source requests store line text on
-these workload file entries by UUID. They keep ISA/source correlations and
-kernel file metadata on `PcSamplingData`.
+`ComputeIsaView::SelectWorkload` submits the workload fetch on
+`kComputeWorkloadSelectionChanged`, including the initial selection.
+`DataProvider::FetchWorkloadSourceSampling` uses a separate request ID per
+workload and reuses pending or successful reads. Kernel selection cancels only
+kernel layer requests, so the workload fetch can finish. Its completion
+projects the source files, source-line sample states, stall reasons, and lookup
+text into `WorkloadInfo::source_sampling_data`. Kernel source requests store line
+text on these workload file entries by UUID. They keep ISA/source correlations
+and kernel file metadata on `PcSamplingData`. `OnWorkloadSourceSamplingReady`
+refreshes the file list and sampling snapshot for the selected workload.
+Use the source pane's `Refetch sampling data` action to retry a failed workload
+sampling read.
 
 The ISA table defaults to `# | Sampling State | Offset | ISA`. Sampling State
 aggregates sample states and stall reasons by instruction UUID. The former Samples,
@@ -2167,8 +2178,10 @@ files that contain zero lines. A successful read also clears that file's
 failure entry on the requesting kernel. Cancellation preserves the current
 layer and file state.
 
-Ask Optiq's `kernel_pc_samples` reads through the same three request slots,
-under two rules. It never submits while a slot is pending: a same-layer
+Ask Optiq's `kernel_pc_samples` waits for an in-flight workload sampling
+request or requests the workload data if needed. Each call can start one
+workload read. It also reads through the same three kernel request slots,
+under two rules. It never submits while a kernel slot is pending: a same-layer
 submit cancels the request in flight, and the view would then wait forever
 for a reply it goes on to drop. And its requests carry generation
 `UINT32_MAX`, which `OnPcSamplingReady` never matches, so the view ignores
@@ -2922,8 +2935,8 @@ Layered, transport at the bottom and the panel at the top:
   per call, and only a read the call actually submitted counts as that
   retry. There is no flag for it: PC sampling is a separate
   rocprof-compute capture, so a trace simply has it or not. It reads a
-  layer per run (counts, then ISA, then the source index, then line
-  tables for the files its listed instructions map to, capped at
+  layer per run (kernel counts, then workload source sampling, ISA, source
+  mappings, and line tables for the files its listed instructions map to, capped at
   `ASSISTANT_PC_MAX_SOURCE_FILES`), parking each read as someone else's
   fetch so the panel runs it again once the slot clears; see
   `ComputeIsaView` for the slot rules it keeps. Every way a call ends -
@@ -4229,8 +4242,9 @@ All under `agenticprofiling/`, compiled only with
   reads. All but the last three answer from the tree loaded at trace
   open; `kernel_triage` and `get_metrics` go through
   `DataProvider::FetchMetrics` under `ASSISTANT_CLIENT_ID`, and
-  `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the
-  ISA View's slots. Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
+  `kernel_pc_samples` through `DataProvider::FetchPcSampling` and
+  `DataProvider::FetchWorkloadSourceSampling`, sharing the ISA View's requests.
+  Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
   by default with Ask Optiq); the table is empty otherwise, and a compute
   tab is refused.
 - `run_analysis_script` -> `agenticprofiling/rocprofvis_ai_script_tools.cpp`

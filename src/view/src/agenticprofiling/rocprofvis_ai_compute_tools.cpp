@@ -1558,13 +1558,14 @@ StallReasonName(const std::unordered_map<uint64_t, std::string>& names,
  */
 struct PcReadAttempt
 {
-    const DataProvider* provider    = nullptr;
-    uint32_t            workload_id = 0;
-    uint32_t            kernel_id   = 0;
-    bool                open        = false;
-    bool                stalls      = false;
-    bool                isa         = false;
-    bool                source      = false;
+    const DataProvider* provider        = nullptr;
+    uint32_t            workload_id     = 0;
+    uint32_t            kernel_id       = 0;
+    bool                open            = false;
+    bool                stalls          = false;
+    bool                isa             = false;
+    bool                source          = false;
+    bool                workload_source = false;
 };
 
 PcReadAttempt g_pc_read_attempt;
@@ -1641,6 +1642,17 @@ PcSamplingRequestId(PcSamplingLayer layer)
     return DataProvider::FETCH_PC_SAMPLING_ISA_REQUEST_ID;
 }
 
+AssistantToolStartResult
+WaitForPcSamplingRequest(uint64_t request_id)
+{
+    AssistantToolStartResult result;
+    result.pending     = true;
+    result.fetch.kind  = AssistantFetchKind::kPcSampling;
+    result.status_line = "Reading PC samples...";
+    result.request_ids.push_back(request_id);
+    return result;
+}
+
 /*
  * Reads one layer of a kernel's PC samples, or waits for its slot to clear.
  *
@@ -1659,14 +1671,10 @@ ReadPcSamplingLayer(const AssistantToolContext& context, const WorkloadInfo& wor
                     const KernelInfo& kernel, PcSamplingLayer layer,
                     uint64_t source_file_uuid)
 {
-    AssistantToolStartResult result;
-    result.pending     = true;
-    result.fetch.kind  = AssistantFetchKind::kPcSampling;
-    result.status_line = "Reading PC samples...";
-    result.request_ids.push_back(PcSamplingRequestId(layer));
-    if(context.data_provider->IsRequestPending(result.request_ids.front()))
+    const uint64_t request_id = PcSamplingRequestId(layer);
+    if(context.data_provider->IsRequestPending(request_id))
     {
-        return result;
+        return WaitForPcSamplingRequest(request_id);
     }
     // Every kernel owns a PC-sampling object, so a refusal here is never "this
     // trace has no samples": it is a submit that did not start.
@@ -1682,7 +1690,7 @@ ReadPcSamplingLayer(const AssistantToolContext& context, const WorkloadInfo& wor
                           "PC samples unreadable");
     }
     MarkPcLayerTried(layer);
-    return result;
+    return WaitForPcSamplingRequest(request_id);
 }
 
 // Every sampled instruction, most-sampled first; ties keep the order the trace
@@ -2112,6 +2120,25 @@ ToolKernelPcSamples(const AssistantToolContext& context, const jt::Json& args,
     {
         return DoneResult(ASSISTANT_NO_PC_SAMPLES, "No PC samples");
     }
+
+    const uint64_t workload_request_id =
+        DataProvider::WorkloadSourceSamplingRequestId(workload->id);
+    const PcSamplingLayerState workload_state = workload->source_sampling_data.state;
+    if(context.data_provider->IsRequestPending(workload_request_id))
+    {
+        return WaitForPcSamplingRequest(workload_request_id);
+    }
+    if(!g_pc_read_attempt.workload_source &&
+       (workload_state == PcSamplingLayerState::kNotRead ||
+        workload_state == PcSamplingLayerState::kFailed))
+    {
+        g_pc_read_attempt.workload_source = true;
+        if(context.data_provider->FetchWorkloadSourceSampling(workload->id))
+        {
+            return WaitForPcSamplingRequest(workload_request_id);
+        }
+    }
+
     if(PcLayerOutstanding(data.isa_state, PcSamplingLayer::kIsa))
     {
         return ReadPcSamplingLayer(context, *workload, *kernel, PcSamplingLayer::kIsa, 0);

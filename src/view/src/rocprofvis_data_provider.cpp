@@ -5280,6 +5280,20 @@ DataProvider::GetWorkloadSourceSamplingHandle(uint32_t workload_id) const
     return sampling_handle;
 }
 
+uint64_t
+DataProvider::WorkloadSourceSamplingRequestId(uint32_t workload_id)
+{
+    return RequestIdBuilder::MakeClientRequestId(RequestType::kFetchWorkloadSourceSampling,
+                                                 workload_id);
+}
+
+void
+DataProvider::SetWorkloadSourceSamplingReadyCallback(
+    const std::function<void(uint32_t)>& callback)
+{
+    m_workload_source_sampling_ready_callback = callback;
+}
+
 bool
 DataProvider::FetchWorkloadSourceSampling(uint32_t workload_id)
 {
@@ -5289,8 +5303,7 @@ DataProvider::FetchWorkloadSourceSampling(uint32_t workload_id)
         return false;
     }
 
-    const uint64_t request_id = RequestIdBuilder::MakeClientRequestId(
-        RequestType::kFetchWorkloadSourceSampling, workload_id);
+    const uint64_t request_id = WorkloadSourceSamplingRequestId(workload_id);
     const PcSamplingLayerState state = workload->source_sampling_data.state;
     if(state == PcSamplingLayerState::kRead || state == PcSamplingLayerState::kUnsupported ||
        IsRequestPending(request_id))
@@ -6596,14 +6609,9 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
     }
 
     WorkloadSourceSamplingData& data = workload->source_sampling_data;
-    if(req.response_code == kRocProfVisResultNotSupported)
-    {
-        data.state = PcSamplingLayerState::kUnsupported;
-        return;
-    }
-
-    const bool success = req.response_code == kRocProfVisResultSuccess;
-    if(sampling_handle)
+    const bool supported = req.response_code != kRocProfVisResultNotSupported;
+    const bool success   = req.response_code == kRocProfVisResultSuccess;
+    if(supported && sampling_handle)
     {
         if(!data.source_files_loaded && LoadPcSamplingSourceFiles(data.source_files, sampling_handle))
         {
@@ -6625,7 +6633,11 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
         }
     }
 
-    if(success && data.source_files_loaded && data.sample_states_loaded && data.stall_details_loaded)
+    if(!supported)
+    {
+        data.state = PcSamplingLayerState::kUnsupported;
+    }
+    else if(success && data.source_files_loaded && data.sample_states_loaded && data.stall_details_loaded)
     {
         data.state = PcSamplingLayerState::kRead;
     }
@@ -6634,6 +6646,11 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
         data.state = PcSamplingLayerState::kFailed;
         spdlog::warn("Workload {} source sampling did not complete, result: {}",
                      workload->id, req.response_code);
+    }
+
+    if(m_workload_source_sampling_ready_callback)
+    {
+        m_workload_source_sampling_ready_callback(workload->id);
     }
 }
 

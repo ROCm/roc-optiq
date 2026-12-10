@@ -308,6 +308,8 @@ public:
     // Returns true for a pending or newly started fetch, or when the workload
     // already has data or cannot provide it on this trace schema.
     bool FetchWorkloadSourceSampling(uint32_t workload_id);
+    static uint64_t WorkloadSourceSamplingRequestId(uint32_t workload_id);
+    void SetWorkloadSourceSamplingReadyCallback(const std::function<void(uint32_t)>& callback);
 
     void SetFetchMetricsCallback(
         const std::function<void(const std::string&, uint64_t, bool)>& callback);
@@ -567,6 +569,7 @@ private:
     std::function<void(const std::string&, PcSamplingLayer, uint32_t, uint64_t,
                        uint32_t, uint64_t, rocprofvis_result_t)>
         m_pc_sampling_fetch_callback;
+    std::function<void(uint32_t)> m_workload_source_sampling_ready_callback;
 };
 
 }  // namespace View

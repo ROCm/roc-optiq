@@ -5,12 +5,31 @@
 
 #include "json.h"
 
+#include <cstdint>
 #include <string>
 
 namespace RocProfVis
 {
 namespace View
 {
+
+// Which schema and prompt a turn goes out with. kRemoteSetup is a turn with no
+// trace open, which can only set up and run remote profiles.
+enum class AssistantToolSet : uint8_t
+{
+    kSystem,
+    kCompute,
+    kRemoteSetup,
+    kCount
+};
+
+// Remote profiling needs both the profiler launcher and SSH support built in.
+inline constexpr bool ASSISTANT_REMOTE_PROFILING_ENABLED =
+#if defined(ROCPROFVIS_ENABLE_PROFILER) && defined(ROCPROFVIS_ENABLE_REMOTE)
+    true;
+#else
+    false;
+#endif
 
 /**
  * @brief The description of the tool set that goes to the model, kept apart
@@ -34,6 +53,8 @@ namespace View
 // model reach for tracks and events that a compute trace does not have, and
 // answering that with "unknown tool" costs a round for nothing.
 jt::Json BuildAssistantToolsJson(bool is_compute);
+// Only the remote profiling tools, for a conversation with no trace open.
+jt::Json BuildAssistantRemoteSetupToolsJson();
 
 // The line the panel shows under the transcript while a named tool runs. Not
 // split by trace kind - no name means two different things - so one lookup

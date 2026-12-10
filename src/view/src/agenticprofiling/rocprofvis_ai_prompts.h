@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include "rocprofvis_ai_tool_schema.h"
+
 namespace RocProfVis
 {
 namespace View
@@ -27,7 +29,7 @@ namespace View
  * Rebuilt per call rather than cached, because it is assembled once per HTTP
  * round on a worker thread and the copy is dwarfed by the request it goes into.
  */
-std::string AssistantSystemPrompt(bool is_compute);
+std::string AssistantSystemPrompt(AssistantToolSet tool_set);
 
 }  // namespace View
 }  // namespace RocProfVis

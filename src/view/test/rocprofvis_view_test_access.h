@@ -565,7 +565,7 @@ struct AssistantPanelTestPeer
     size_t LineCount(const std::string& project_id) const
     {
         const std::unordered_map<
-            std::string, std::unique_ptr<AssistantPanel::Conversation>>::const_iterator
+            std::string, std::shared_ptr<AssistantPanel::Conversation>>::const_iterator
             it = v.m_conversations.find(project_id);
         return it == v.m_conversations.end() ? 0 : it->second->lines.size();
     }
@@ -610,7 +610,7 @@ struct AssistantPanelTestPeer
     bool ScrollPending(const std::string& project_id) const
     {
         const std::unordered_map<
-            std::string, std::unique_ptr<AssistantPanel::Conversation>>::const_iterator
+            std::string, std::shared_ptr<AssistantPanel::Conversation>>::const_iterator
             it = v.m_conversations.find(project_id);
         return it != v.m_conversations.end() &&
                (it->second->scroll_to_bottom || it->second->scroll_to_answer);

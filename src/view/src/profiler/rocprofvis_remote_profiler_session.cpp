@@ -99,6 +99,7 @@ RemoteProfilerSession::Launch(const ProfilerLaunchSpec& spec)
     }
 
     m_trace_path_result = kRocProfVisResultPending;
+    m_artifact_path.clear();
 
     // Build the profiler config (same fields as local) and tag it as an SSH
     // launch so the controller selects the SshProfilerExecutor.
@@ -167,8 +168,12 @@ RemoteProfilerSession::OnRemoteStatus(uint64_t operation_id, uint64_t status,
     {
         switch(m_phase)
         {
-            case Phase::Connecting:     Fail("SSH connection failed."); break;
-            case Phase::Authenticating: Fail("SSH authentication failed."); break;
+            case Phase::Connecting:
+                Fail(m_session->DescribeFailure("SSH connection failed"));
+                break;
+            case Phase::Authenticating:
+                Fail(m_session->DescribeFailure("SSH authentication failed"));
+                break;
             default: Fail("SSH operation failed."); break;
         }
         return;
@@ -301,6 +306,11 @@ RemoteProfilerSession::FinishProfiling()
     // cannot be read leaves a completed run completed, as for a local run: the
     // trace is opened by hand. The URI outlives a run, so a missing path must
     // clear it, or the next download would fetch the previous run's file.
+    // Kept for the same reason: TakeSession frees the profiler objects it is
+    // read from as soon as the run is Done.
+    m_artifact_path.clear();
+    GetArtifactPath(m_artifact_path);
+
     std::string path;
     m_trace_path_result =
         m_produces_trace ? GetTraceFilePath(path) : kRocProfVisResultNotSupported;

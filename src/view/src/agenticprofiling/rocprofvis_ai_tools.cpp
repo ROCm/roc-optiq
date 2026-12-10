@@ -50,8 +50,7 @@ namespace
 // silently reading the first few of a million.
 constexpr size_t ASSISTANT_MAX_ARRAY_ENTRIES = 256;
 
-// The one tool that runs without a trace, since it only puts buttons under the
-// chat.
+// Only puts buttons under the chat, so it runs with no trace open.
 constexpr const char* ASSISTANT_NEXT_STEPS_TOOL = "offer_next_steps";
 
 // The read tool that names its second trace with its own "with" argument, so a
@@ -63,7 +62,9 @@ enum class ToolFamily : uint8_t
 {
     kUi,
     kData,
-    kScript
+    kScript,
+    // Profiling: needs no trace and does not touch one.
+    kApp
 };
 
 // Reads a tool call's arguments. Clears ok_out on anything that is not a JSON
@@ -102,12 +103,15 @@ FindTool(const std::string& tool_name, bool is_compute, ToolFamily& family_out)
 {
     const AssistantToolTable system_tables[]    = { GetAssistantUiToolHandlers(),
                                                     GetAssistantDataToolHandlers(),
-                                                    GetAssistantScriptToolHandlers() };
+                                                    GetAssistantScriptToolHandlers(),
+                                                    GetAssistantProfilingToolHandlers() };
     const ToolFamily         system_families[]  = { ToolFamily::kUi, ToolFamily::kData,
-                                                    ToolFamily::kScript };
+                                                    ToolFamily::kScript, ToolFamily::kApp };
     const AssistantToolTable compute_tables[]   = { GetAssistantSharedUiToolHandlers(),
-                                                    GetAssistantComputeToolHandlers() };
-    const ToolFamily         compute_families[] = { ToolFamily::kUi, ToolFamily::kData };
+                                                    GetAssistantComputeToolHandlers(),
+                                                    GetAssistantProfilingToolHandlers() };
+    const ToolFamily         compute_families[] = { ToolFamily::kUi, ToolFamily::kData,
+                                                    ToolFamily::kApp };
 
     const AssistantToolTable* tables   = is_compute ? compute_tables : system_tables;
     const ToolFamily*         families = is_compute ? compute_families : system_families;
@@ -610,9 +614,9 @@ StartAssistantTool(const AssistantToolContext& context, const std::string& tool_
                           "Unknown tool");
     }
 
-    // Next-step buttons are a UI side-effect, so they are the one tool that
-    // does not need an open trace.
-    if(tool_name == ASSISTANT_NEXT_STEPS_TOOL)
+    // Next-step buttons and profiling act on the application rather than a
+    // trace, so they need none open and run whichever tab is in front.
+    if(tool_name == ASSISTANT_NEXT_STEPS_TOOL || family == ToolFamily::kApp)
     {
         return entry->handler(context, args, tool_name);
     }

@@ -24,12 +24,15 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
+#include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #include <shlobj.h>
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 #define CLOSE_SOCKET(s) closesocket(s)
+#define LAST_SOCKET_ERROR() WSAGetLastError()
 
 #include <io.h>
 #include <fcntl.h>
@@ -49,7 +52,9 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <unistd.h>
+#include <cerrno>
 #define CLOSE_SOCKET(s) ::close(s)
+#define LAST_SOCKET_ERROR() errno
 
 #define OPEN    open
 #define FDOPEN  fdopen
@@ -68,6 +73,15 @@ namespace Controller
     // WaitSocket's bound: past this, a socket that should be ready is treated
     // as a failure (connect, auth, channel setup, transfers).
     constexpr int WAIT_SOCKET_TIMEOUT_MS = 10000;
+#ifdef __APPLE__
+    // macOS Local Network privacy refuses a connection to the local subnet at
+    // once, with EHOSTUNREACH, while it asks the user whether to allow it. It
+    // asks on an app's first connection and again after every rebuild of an
+    // ad hoc signed one. The connection is retried this often, for this long,
+    // so the attempt that raised the prompt goes through once they allow it.
+    constexpr int LOCAL_NETWORK_RETRY_MS       = 500;
+    constexpr int LOCAL_NETWORK_PROMPT_WAIT_MS = 30000;
+#endif
     // ExecuteCommand's read loop waits this long per pass. A remote command can
     // be silent indefinitely, so a timeout there only means "check cancel and
     // wait again"; keeping it short keeps cancellation responsive.
@@ -389,10 +403,11 @@ namespace Controller
         return SshClient::KeyType::KEY_UNKNOWN;
     }
 
-    socket_t SshClient::CreateTcpConnection(const std::string& host, int port)
+    socket_t SshClient::CreateTcpConnection(const std::string& host, int port, int& error_out)
     {
         std::string err;
         struct addrinfo hints{}, *res = nullptr;
+        error_out = 0;
 
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
@@ -413,13 +428,17 @@ namespace Controller
         {
             sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
             if (sock == kInvalidSocket)
+            {
+                error_out = LAST_SOCKET_ERROR();
                 continue;
+            }
 
             if (connect(sock, p->ai_addr, static_cast<socklen_t>(p->ai_addrlen)) == 0)
             {
                 break;
             }
 
+            error_out = LAST_SOCKET_ERROR();
             CLOSE_SOCKET(sock);
             sock = kInvalidSocket;
         }
@@ -511,7 +530,22 @@ namespace Controller
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshConnecting);
 
-        connection->SetSocket(CreateTcpConnection(connection->GetHost(), connection->GetPort()));
+        const std::string& host          = connection->GetHost();
+        int                connect_error = 0;
+        socket_t sock = CreateTcpConnection(host, connection->GetPort(), connect_error);
+#ifdef __APPLE__
+        const std::chrono::steady_clock::time_point give_up =
+            std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(LOCAL_NETWORK_PROMPT_WAIT_MS);
+        while (sock == kInvalidSocket && connect_error == EHOSTUNREACH &&
+               std::chrono::steady_clock::now() < give_up &&
+               !IsCancelRequested(connection, future))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(LOCAL_NETWORK_RETRY_MS));
+            sock = CreateTcpConnection(host, connection->GetPort(), connect_error);
+        }
+#endif
+        connection->SetSocket(sock);
 
         if (IsCancelRequested(connection, future))
         {
@@ -520,7 +554,20 @@ namespace Controller
 
         if (connection->GetSocket() == kInvalidSocket)
         {
-            err = "TCP connect failed";
+            const std::string address = host + ":" + std::to_string(connection->GetPort());
+            err = connect_error == 0
+                      ? "Could not look up " + host
+                      : "Could not connect to " + address + ": " +
+                            std::system_category().message(connect_error);
+#ifdef __APPLE__
+            if (connect_error == EHOSTUNREACH)
+            {
+                err = "Could not reach " + address +
+                      ". If macOS asked about local network access, allow ROCm Optiq under "
+                      "System Settings > Privacy & Security > Local Network; otherwise "
+                      "check that the machine is on and reachable.";
+            }
+#endif
             spdlog::error("[ssh] {}", err);
             connection->GetSshBridge()->SaveError(err);
             return SshClient::Result::SocketError;

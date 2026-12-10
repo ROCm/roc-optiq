@@ -15,6 +15,9 @@ namespace View
 class DataProvider;
 class TimelineSelection;
 class TraceView;
+#if defined(ROCPROFVIS_ENABLE_PROFILER) && defined(ROCPROFVIS_ENABLE_REMOTE)
+class ProfilerLauncherDialog;
+#endif
 #ifdef ROCPROFVIS_ENABLE_SCRIPTING
 enum class ScriptApproval : uint8_t;
 #endif
@@ -70,6 +73,12 @@ public:
     static OptiqPanel  PanelFromName(const std::string& name);
     static const char* PanelName(OptiqPanel panel);
     static std::string PanelNameList();
+
+#if defined(ROCPROFVIS_ENABLE_PROFILER) && defined(ROCPROFVIS_ENABLE_REMOTE)
+    // The profiler launcher, where profiles are set up, confirmed and run.
+    // Null while the app is shutting down.
+    static ProfilerLauncherDialog* ProfilerLauncher();
+#endif
 
     // --- Tabs -------------------------------------------------------------
 

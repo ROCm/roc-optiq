@@ -49,6 +49,9 @@ public:
     // destroy this instance.
     bool Render();
 
+    // Starts a new, unsaved connection filled in from draft.
+    void BeginNewConnection(const SshConnectionConfig& draft);
+
 private:
     void SelectConnection(const std::string& id);
     void BeginNewConnection();

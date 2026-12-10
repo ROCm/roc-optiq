@@ -868,6 +868,16 @@ namespace View
         return m_connection != nullptr;
     }
 
+    std::string SshSession::DescribeFailure(const std::string& what)
+    {
+        std::string reason;
+        if(m_connection != nullptr)
+        {
+            GetString(m_connection, kRPVControllerRemoteLastError, 0, reason);
+        }
+        return reason.empty() ? what + "." : what + ": " + reason;
+    }
+
     bool SshSession::IsIdle() const
     {
         // The monitor reaps an operation only once its future has resolved.

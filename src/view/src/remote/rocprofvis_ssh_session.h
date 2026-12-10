@@ -70,6 +70,9 @@ namespace View
         void CancelActiveOperation();
 
         bool IsConnected();
+        // "<what>: <reason>" with the reason the connection gave for its last
+        // failure, such as a refused connection, or "<what>." when it gave none.
+        std::string DescribeFailure(const std::string& what);
         // True once an authenticate phase on this session's connection has
         // completed. A connection the remote drops later is not detected here.
         bool IsAuthenticated() const { return m_authenticated; }

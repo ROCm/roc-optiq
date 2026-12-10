@@ -110,6 +110,29 @@ constexpr uint32_t ASSISTANT_WARMUP_TIMEOUT_SECONDS = 10;
 // How often a read asks again after the UI dropped what it waited for, so one
 // that keeps being dropped answers well before the deadline.
 constexpr uint32_t ASSISTANT_MAX_DROPPED_RERUNS = 4;
+// How long the analysis of a run's trace waits for it to load before giving up.
+constexpr int64_t ASSISTANT_FOLLOW_UP_LOAD_TIMEOUT_SECONDS = 600;
+// What Optiq asks about a trace its own run opened, in the user's voice, since
+// it carries on what the user asked for.
+constexpr const char* ASSISTANT_FOLLOW_UP_QUESTION =
+    "That run's trace is open in this tab now. Analyze it for what I asked for earlier in "
+    "this conversation; if I only asked to profile, give me the overview.";
+
+AssistantToolSet
+tool_set_for(const AssistantToolContext& context)
+{
+    if(ASSISTANT_REMOTE_PROFILING_ENABLED && context.project_id.empty())
+    {
+        return AssistantToolSet::kRemoteSetup;
+    }
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
+    if(context.is_compute)
+    {
+        return AssistantToolSet::kCompute;
+    }
+#endif
+    return AssistantToolSet::kSystem;
+}
 
 }  // namespace
 
@@ -144,7 +167,7 @@ AssistantPanel::AssistantPanel()
 , m_batch_offered_steps(false)
 , m_batch_settled(false)
 , m_fetch_retries(0)
-, m_turn_is_compute(false)
+, m_turn_tool_set(AssistantToolSet::kSystem)
 , m_tab_closed_token(EventManager::InvalidSubscriptionToken)
 , m_summary_event_token(EventManager::InvalidSubscriptionToken)
 , m_models_requested(false)
@@ -213,21 +236,32 @@ AssistantPanel::RefreshModelCatalog()
     m_models_requested = false;
 }
 
+std::shared_ptr<AssistantPanel::Conversation>&
+AssistantPanel::ConversationSlot(const std::string& project_id)
+{
+    std::shared_ptr<Conversation>& slot = m_conversations[project_id];
+    if(slot == nullptr)
+    {
+        slot = std::make_shared<Conversation>();
+    }
+    return slot;
+}
+
 AssistantPanel::Conversation&
 AssistantPanel::ConversationFor(const std::string& project_id)
 {
-    std::unique_ptr<Conversation>& slot = m_conversations[project_id];
-    if(slot == nullptr)
-    {
-        slot = std::make_unique<Conversation>();
-    }
-    return *slot;
+    return *ConversationSlot(project_id);
 }
 
 AssistantPanel::Conversation&
 AssistantPanel::TurnConversation()
 {
-    return ConversationFor(m_turn_project_id);
+    if(m_turn_conversation == nullptr || m_turn_conversation_project != m_turn_project_id)
+    {
+        m_turn_conversation         = ConversationSlot(m_turn_project_id);
+        m_turn_conversation_project = m_turn_project_id;
+    }
+    return *m_turn_conversation;
 }
 
 AssistantPanel::Conversation&
@@ -240,7 +274,7 @@ void
 AssistantPanel::ResetHistory(Conversation& conversation)
 {
     conversation.messages.clear();
-    conversation.briefed = false;
+    conversation.briefed_project.clear();
     conversation.links_announced.clear();
 }
 
@@ -274,10 +308,19 @@ AssistantPanel::HandleTabClosed(const std::string& project_id)
     {
         ResetTurn();
     }
+    if(project_id == m_follow_up_project_id)
+    {
+        m_follow_up_project_id.clear();
+    }
+    // Another tab this conversation continues in keeps it.
     m_conversations.erase(project_id);
+    if(project_id == m_turn_conversation_project)
+    {
+        m_turn_conversation.reset();
+    }
     // A chart another conversation drew of this trace, through a link, kept a
     // strip cut from the model that just went. Reopened, it is cut again.
-    for(std::pair<const std::string, std::unique_ptr<Conversation>>& entry :
+    for(std::pair<const std::string, std::shared_ptr<Conversation>>& entry :
         m_conversations)
     {
         for(ChatLine& line : entry.second->lines)
@@ -290,6 +333,79 @@ AssistantPanel::HandleTabClosed(const std::string& project_id)
             }
         }
     }
+}
+
+void
+AssistantPanel::ContinueConversationIn(const std::string& project_id)
+{
+    if(project_id.empty() || project_id == m_turn_project_id)
+    {
+        return;
+    }
+    // Pins the turn's conversation, so the turn keeps writing to it after it
+    // moves off the Welcome page below.
+    TurnConversation();
+    std::shared_ptr<Conversation>& slot = m_conversations[project_id];
+    if(slot != nullptr && slot != m_turn_conversation && !slot->lines.empty())
+    {
+        return;
+    }
+    slot = m_turn_conversation;
+    if(m_turn_project_id.empty())
+    {
+        // It lives with its trace now, so the Welcome page starts afresh.
+        m_conversations.erase(std::string());
+    }
+
+    const std::string name = MakeAssistantToolContext(project_id).trace_name;
+    std::string       note = "Opened " + (name.empty() ? std::string("the run's trace") : name) +
+                       ", and this conversation continues in its tab.";
+    if(m_turn_limits.analyze_output)
+    {
+        m_follow_up_project_id = project_id;
+        m_follow_up_since      = std::chrono::steady_clock::now();
+        note += " Ask Optiq analyzes it once it has loaded.";
+    }
+    AppendLine(Speaker::kStatus, note);
+}
+
+void
+AssistantPanel::StartFollowUpWhenReady()
+{
+    if(m_follow_up_project_id.empty() || Busy())
+    {
+        return;
+    }
+    const AssistantToolContext context = MakeAssistantToolContext(m_follow_up_project_id);
+    if(context.data_provider == nullptr)
+    {
+        m_follow_up_project_id.clear();
+        return;
+    }
+    const int64_t waited = std::chrono::duration_cast<std::chrono::seconds>(
+                               std::chrono::steady_clock::now() - m_follow_up_since)
+                               .count();
+    const ProviderState state = context.data_provider->GetState();
+    if(state == ProviderState::kError || waited >= ASSISTANT_FOLLOW_UP_LOAD_TIMEOUT_SECONDS)
+    {
+        PinTurnTrace(m_follow_up_project_id);
+        m_follow_up_project_id.clear();
+        AppendLine(Speaker::kStatus, state == ProviderState::kError
+                                         ? "The run's trace failed to load, so Ask Optiq "
+                                           "did not analyze it."
+                                         : "The run's trace is still loading, so Ask Optiq "
+                                           "did not analyze it. Ask once it has opened.");
+        return;
+    }
+    if(state != ProviderState::kReady)
+    {
+        // Only keeps frames coming while it loads; the app draws on demand.
+        RenderScheduler::GetInstance().RequestRender();
+        return;
+    }
+    const std::string project_id = m_follow_up_project_id;
+    m_follow_up_project_id.clear();
+    StartTurn(project_id, ASSISTANT_FOLLOW_UP_QUESTION, false, true);
 }
 
 void
@@ -417,27 +533,40 @@ AssistantPanel::CurrentProjectId() const
     return app->GetCurrentProject()->GetID();
 }
 
-// The kind moves only here, together with the project, so the prompt and
-// schema a round goes out with always match the tools the dispatcher runs.
-// Without compute support every turn is a system turn, and a compute trace is
-// turned away before it is asked anything.
+// The tool set moves only here, together with the project and its
+// conversation, so the prompt and schema a round goes out with always match the
+// tools the dispatcher runs. Without compute support a compute trace gets the
+// system set, and is turned away before it is asked anything.
 void
-AssistantPanel::PinTurnTrace()
+AssistantPanel::PinTurnTrace(const std::string& project_id)
 {
-    m_turn_project_id = m_view_project_id;
-#ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-    m_turn_is_compute = MakeToolContext().is_compute;
-#endif
+    m_turn_project_id           = project_id;
+    m_turn_conversation         = ConversationSlot(project_id);
+    m_turn_conversation_project = project_id;
+    m_turn_tool_set             = tool_set_for(MakeToolContext());
 }
 
 std::string
 AssistantPanel::BuildUserPrompt(const std::string& question, bool include_briefing)
 {
+    if(m_turn_tool_set == AssistantToolSet::kRemoteSetup)
+    {
+        return question;
+    }
+
     const AssistantToolContext context      = MakeToolContext();
     Conversation&              conversation = TurnConversation();
     std::ostringstream         out;
     if(include_briefing)
     {
+        // A conversation that continues on the trace its run produced, or in
+        // a tab it is shared with, has history about other traces.
+        if(!conversation.messages.empty())
+        {
+            out << "The conversation has moved to another trace. Earlier tool results "
+                   "came from the traces it covered before; this briefing, and every "
+                   "tool from now on, is about this one.\n";
+        }
         out << "Briefing for the current Optiq view:\n";
         out << BuildAssistantBriefing(context);
         out << "\n";
@@ -465,7 +594,7 @@ AssistantPanel::BuildUserPrompt(const std::string& question, bool include_briefi
     {
         out << "User question:\n" << question << "\n";
     }
-    else if(m_turn_is_compute)
+    else if(m_turn_tool_set == AssistantToolSet::kCompute)
     {
         // Names the free tools, so the button never spends a metric query the
         // user did not ask for. kernel_roofline follows compute_overview
@@ -707,13 +836,17 @@ AssistantPanel::StartHttpRequest()
     request.model         = m_turn_model;
     request.api_token     = m_turn_api_token;
     request.enable_tools  = !m_force_final;
-    request.compute_tools = m_turn_is_compute;
+    request.compute_tools = m_turn_tool_set == AssistantToolSet::kCompute;
+    if(request.enable_tools && m_turn_tool_set == AssistantToolSet::kRemoteSetup)
+    {
+        request.tool_schema_override = BuildAssistantRemoteSetupToolsJson();
+    }
 
     TrimConversation();
 
     AssistantMessage system_message;
     system_message.role    = "system";
-    system_message.content = AssistantSystemPrompt(m_turn_is_compute);
+    system_message.content = AssistantSystemPrompt(m_turn_tool_set);
     request.messages.push_back(system_message);
     const std::vector<AssistantMessage>& history = TurnConversation().messages;
     request.messages.insert(request.messages.end(), history.begin(), history.end());
@@ -787,14 +920,24 @@ AssistantPanel::SendCurrentInput(bool explain_view)
     {
         return;
     }
-
+    // The user asked first, so the analysis queued for a run's trace is
+    // theirs to ask for now.
+    m_follow_up_project_id.clear();
     // The turn belongs to the trace on screen when it is asked, and stays with
     // it whichever tab the user moves to while it runs.
-    PinTurnTrace();
+    StartTurn(m_view_project_id, ViewConversation().input, explain_view, false);
+}
+
+void
+AssistantPanel::StartTurn(const std::string& project_id, std::string question,
+                          bool explain_view, bool follow_up)
+{
+    PinTurnTrace(project_id);
     Conversation&              conversation = TurnConversation();
     const AssistantToolContext context      = MakeToolContext();
     std::string                unavailable;
-    if(context.data_provider == nullptr)
+    if(context.data_provider == nullptr &&
+       (explain_view || m_turn_tool_set != AssistantToolSet::kRemoteSetup))
     {
         unavailable = "Open a trace before asking Optiq about it.";
     }
@@ -851,7 +994,6 @@ AssistantPanel::SendCurrentInput(bool explain_view)
         return;
     }
 
-    std::string question = conversation.input;
     if(!explain_view && question.empty())
     {
         return;
@@ -872,11 +1014,22 @@ AssistantPanel::SendCurrentInput(bool explain_view)
 
     conversation.next_steps.clear();
 
-    const std::string display =
-        explain_view ? (question.empty() ? std::string("Explain this view") : question)
-                     : question;
-    AppendLine(Speaker::kUser, display);
-    conversation.input.clear();
+    if(follow_up)
+    {
+        AppendLine(Speaker::kStatus,
+                   "Analyzing " +
+                       (context.trace_name.empty() ? std::string("the run's trace")
+                                                   : context.trace_name) +
+                       "...");
+    }
+    else
+    {
+        const std::string display =
+            explain_view ? (question.empty() ? std::string("Explain this view") : question)
+                         : question;
+        AppendLine(Speaker::kUser, display);
+        conversation.input.clear();
+    }
 
     if(explain_view)
     {
@@ -903,21 +1056,21 @@ AssistantPanel::SendCurrentInput(bool explain_view)
  * Whether this turn should carry the briefing again.
  *
  * The briefing is topology, selection and summary headline for the trace the
- * conversation belongs to. Repeating it on every follow-up costs its length once
- * per turn for the rest of the session, and puts several copies in context that
+ * turn is about. Repeating it on every follow-up costs its length once per turn
+ * for the rest of the session, and puts several copies in context that
  * disagree about the selection - the model then has to guess which is current.
- * A conversation only ever covers one trace, so it is sent once, and again only
- * after the history was cleared.
+ * So it is sent once per trace: again after the history was cleared, and when
+ * the conversation goes on in another trace's tab.
  */
 bool
 AssistantPanel::NeedsBriefing()
 {
     Conversation& conversation = TurnConversation();
-    if(!conversation.messages.empty() && conversation.briefed)
+    if(!conversation.messages.empty() && conversation.briefed_project == m_turn_project_id)
     {
         return false;
     }
-    conversation.briefed = true;
+    conversation.briefed_project = m_turn_project_id;
     return true;
 }
 
@@ -946,28 +1099,31 @@ TokensFromChars(size_t chars)
 // their sizes are measured once. Rebuilding either on every frame would copy
 // the whole prompt just to count it.
 size_t
-StandingPromptChars(bool is_compute)
+StandingPromptChars(AssistantToolSet tool_set)
 {
-    static size_t chars[2] = { 0, 0 };
-    static bool   ready[2] = { false, false };
-    const size_t  index    = is_compute ? 1 : 0;
+    static size_t chars[static_cast<size_t>(AssistantToolSet::kCount)] = {};
+    static bool   ready[static_cast<size_t>(AssistantToolSet::kCount)] = {};
+    const size_t  index = static_cast<size_t>(tool_set);
     if(!ready[index])
     {
-        chars[index] = AssistantSystemPrompt(is_compute).size();
+        chars[index] = AssistantSystemPrompt(tool_set).size();
         ready[index] = true;
     }
     return chars[index];
 }
 
 size_t
-ToolSchemaChars(bool is_compute)
+ToolSchemaChars(AssistantToolSet tool_set)
 {
-    static size_t chars[2] = { 0, 0 };
-    static bool   ready[2] = { false, false };
-    const size_t  index    = is_compute ? 1 : 0;
+    static size_t chars[static_cast<size_t>(AssistantToolSet::kCount)] = {};
+    static bool   ready[static_cast<size_t>(AssistantToolSet::kCount)] = {};
+    const size_t  index = static_cast<size_t>(tool_set);
     if(!ready[index])
     {
-        chars[index] = BuildAssistantToolsJson(is_compute).toString().size();
+        const jt::Json schema = tool_set == AssistantToolSet::kRemoteSetup
+                                    ? BuildAssistantRemoteSetupToolsJson()
+                                    : BuildAssistantToolsJson(tool_set == AssistantToolSet::kCompute);
+        chars[index] = schema.toString().size();
         ready[index] = true;
     }
     return chars[index];
@@ -982,18 +1138,18 @@ AssistantPanel::MeasureContext() const
     // turn is running. Only that conversation's active write-up omits tools.
     const bool viewing_turn =
         Busy() && m_view_project_id == m_turn_project_id;
-    const bool is_compute =
-        viewing_turn ? m_turn_is_compute
-                     : MakeAssistantToolContext(m_view_project_id).is_compute;
+    const AssistantToolSet tool_set =
+        viewing_turn ? m_turn_tool_set
+                     : tool_set_for(MakeAssistantToolContext(m_view_project_id));
     // The write-up round goes out with the schema omitted. Every other round,
     // including the one a new question is about to start, carries it.
     const bool   include_tools  = !viewing_turn || !m_force_final;
-    const size_t overhead_chars = StandingPromptChars(is_compute) +
-                                  (include_tools ? ToolSchemaChars(is_compute) : 0);
+    const size_t overhead_chars = StandingPromptChars(tool_set) +
+                                  (include_tools ? ToolSchemaChars(tool_set) : 0);
 
     ContextLoad load;
     load.history_budget_chars = ASSISTANT_MAX_CONVERSATION_CHARS;
-    const std::unordered_map<std::string, std::unique_ptr<Conversation>>::const_iterator
+    const std::unordered_map<std::string, std::shared_ptr<Conversation>>::const_iterator
         conversation = m_conversations.find(m_view_project_id);
     if(conversation != m_conversations.end())
     {
@@ -1104,20 +1260,22 @@ AssistantPanel::TrimConversation()
             // The first user message carried the trace briefing and links. Prepend
             // a compact refresh onto the retained user message rather than adding
             // back-to-back user messages that re-trigger a 1-message drop next round.
-            const AssistantToolContext context = MakeToolContext();
-            std::string                refresh =
-                "Refreshed context for the retained conversation:\n" +
-                BuildAssistantBriefing(context);
-            const std::string links = BuildAssistantLinkBlock(context);
-            if(!links.empty())
+            if(m_turn_tool_set != AssistantToolSet::kRemoteSetup)
             {
-                refresh += "\n" + links;
+                const AssistantToolContext context = MakeToolContext();
+                std::string refresh = "Refreshed context for the retained conversation:\n" +
+                                      BuildAssistantBriefing(context);
+                const std::string links = BuildAssistantLinkBlock(context);
+                if(!links.empty())
+                {
+                    refresh += "\n" + links;
+                }
+                AssistantRedactKey(m_turn_api_token, refresh);
+                history.front().content    = refresh + "\n\n" + history.front().content;
+                Conversation& conversation   = TurnConversation();
+                conversation.briefed_project = m_turn_project_id;
+                conversation.links_announced = links;
             }
-            AssistantRedactKey(m_turn_api_token, refresh);
-            history.front().content      = refresh + "\n\n" + history.front().content;
-            Conversation& conversation   = TurnConversation();
-            conversation.briefed         = true;
-            conversation.links_announced = links;
         }
     }
 
@@ -1263,8 +1421,14 @@ void
 AssistantPanel::BeginFinalAnswer()
 {
     std::string content =
-        "Do not call any more tools. Write your answer now, reading the numbers you "
-        "already gathered and saying what they mean for this workload.";
+        m_turn_tool_set == AssistantToolSet::kRemoteSetup || m_turn_limits.profiling
+            ? "Do not call any more tools. In a sentence or two, tell the user what ran "
+              "or what you set up, where, how long it took and whether its trace is "
+              "open - or why it did not run - and anything you still need from them. "
+              "Never ask for a password in chat, and do not say a run finished or a "
+              "trace is ready unless a tool said so."
+            : "Do not call any more tools. Write your answer now, reading the numbers you "
+              "already gathered and saying what they mean for this workload.";
     // The buttons were chosen before this answer is written, so remind the model
     // what they offer, or the answer can drift from the threads it left open.
     if(!m_turn_next_steps.empty())
@@ -1440,9 +1604,11 @@ AssistantPanel::ContinueAfterTools()
     m_next_call_index = 0;
     m_fetch_retries   = 0;
     m_fetch_wait      = FetchWait();
-    // An offer of next steps beside actions carried out as asked leaves nothing
-    // to react to, so skip the draft round HandleHttpResult would discard.
-    const bool last_batch = m_batch_offered_steps && m_batch_settled;
+    // An offer of next steps beside actions carried out as asked, or a remote
+    // run that has ended, leaves nothing to react to, so skip the draft round
+    // HandleHttpResult would discard.
+    const bool last_batch =
+        (m_batch_offered_steps && m_batch_settled) || m_turn_limits.answer_now;
     m_batch_offered_steps = false;
     if(last_batch)
     {
@@ -1494,6 +1660,35 @@ AssistantPanel::PollToolFetch()
     }
 
     RenderScheduler::GetInstance().RequestRender();
+
+    // Waiting on the user in the launcher, which needs no trace, so it is
+    // answered before anything below asks for a data provider.
+    if(m_fetch_wait.fetch.kind == AssistantFetchKind::kProfilerAction)
+    {
+        const std::chrono::seconds waited =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - m_fetch_wait.started);
+        if(AssistantProfilerActionPending() &&
+           waited.count() < static_cast<int64_t>(m_fetch_wait.timeout_seconds))
+        {
+            // Assigned directly: SetStatus would pin the transcript every frame.
+            const std::string status = AssistantProfilerActionStatus();
+            if(!status.empty())
+            {
+                m_status = waited.count() >= ASSISTANT_SLOW_FETCH_NOTICE_SECONDS
+                               ? status + " (" + std::to_string(waited.count()) + "s)"
+                               : status;
+            }
+            return;
+        }
+        std::string       opened_trace;
+        const std::string reply = FinishAssistantProfilerAction(opened_trace);
+        // Before the reply, so the answer written from it lands in the tab the
+        // conversation now continues in.
+        ContinueConversationIn(opened_trace);
+        FinishCurrentTool(reply);
+        return;
+    }
 
     // The provider the requests went to: a linked trace's when the tool read
     // one, the turn's own otherwise. Request ids repeat in every provider, so
@@ -1755,6 +1950,7 @@ AssistantPanel::Update()
     }
 
     PollToolFetch();
+    StartFollowUpWhenReady();
 }
 
 }  // namespace View

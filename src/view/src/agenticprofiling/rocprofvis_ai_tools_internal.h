@@ -71,6 +71,11 @@ AssistantToolTable GetAssistantComputeToolHandlers();
 // apart from the full UI table because most of that table drives a timeline.
 AssistantToolTable GetAssistantSharedUiToolHandlers();
 
+// Setting up and running remote profiles. Application actions rather than
+// trace reads, so they are searched on every kind of turn, with no trace open
+// too. Empty when remote profiling is not built in.
+AssistantToolTable GetAssistantProfilingToolHandlers();
+
 // Formats a finished script run, or the decision that stopped it. Reached
 // through FinishAssistantFetch like every other fetch kind.
 std::string FinishAssistantScriptFetch(const AssistantToolContext& context);

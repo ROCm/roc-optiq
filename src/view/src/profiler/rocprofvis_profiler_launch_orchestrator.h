@@ -115,6 +115,15 @@ public:
     // path to open; remote: the trace's path on the remote host).
     std::string GetTracePath() const { return m_trace_path; }
 
+    // Project id of the tab the run's trace opened in, once it has. Empty
+    // until then, and for a run that opens nothing.
+    const std::string& GetOpenedTraceId() const { return m_opened_trace_id; }
+
+    // What the finished run produced (remote: the path on the remote host),
+    // such as a rocprof-compute capture's workload folder. Empty when it named
+    // none.
+    std::string GetArtifactPath() const;
+
     // Exit code of the most recent local run (valid after a failed local run).
     int32_t GetExitCode() const;
 
@@ -147,6 +156,10 @@ public:
     // Returns false when no remote run is active (caller maps local state).
     bool GetRemotePhaseBadge(std::string& out_label, ConsoleStatusLevel& out_level,
                              std::string& out_detail) const;
+
+    // True while a remote run is still connecting or logging in, before the
+    // profiler has started on the remote host.
+    bool IsRemoteStarting() const;
 #endif
 
 private:
@@ -187,6 +200,7 @@ private:
     std::string m_raw_output;
     bool        m_output_dirty;
     std::string m_trace_path;
+    std::string m_opened_trace_id;
     RunOutcome  m_outcome;
 };
 

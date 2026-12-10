@@ -84,6 +84,11 @@ public:
     // in its output). Pending until the run is Done.
     rocprofvis_result_t GetTracePathResult() const { return m_trace_path_result; }
 
+    // What the finished run produced on the remote host, such as a capture's
+    // workload folder, as read when it finished. Empty until then, and when
+    // the run named none.
+    const std::string& GetFinishedArtifactPath() const { return m_artifact_path; }
+
     // Accessor used by the dialog to render the auth modal.
     SshSession* GetSession() { return m_session.get(); }
 
@@ -117,6 +122,7 @@ private:
     std::string                 m_status_message;
     rocprofvis_profiler_state_t m_profiler_state;
     rocprofvis_result_t         m_trace_path_result;
+    std::string                 m_artifact_path;
 };
 
 }  // namespace View

@@ -184,7 +184,9 @@ namespace Controller
             void** abstract);
         static KeyType DetectPubkeyType(const char* pubkey_path);
 
-        static socket_t CreateTcpConnection(const std::string& host, int port);
+        // error_out is the socket error of the last address tried, or 0 when the
+        // host name did not resolve.
+        static socket_t CreateTcpConnection(const std::string& host, int port, int& error_out);
 
         std::vector<std::unique_ptr<SshConnection>> m_connections;
 

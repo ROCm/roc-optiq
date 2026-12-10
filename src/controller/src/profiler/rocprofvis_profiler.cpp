@@ -392,6 +392,24 @@ rocprofvis_result_t rocprofvis_profiler_get_trace_path(rocprofvis_profiler_t* pr
     return RocProfVis::Controller::copy_string_to_buffer(path, buffer, length);
 }
 
+rocprofvis_result_t rocprofvis_profiler_get_artifact_path(rocprofvis_profiler_t* profiler, char* buffer, uint32_t* length)
+{
+    RocProfVis::Controller::ProfilerSessionRef session_ref(profiler);
+    if (!session_ref.IsValid() || length == nullptr)
+    {
+        return kRocProfVisResultInvalidArgument;
+    }
+
+    std::string path;
+    rocprofvis_result_t const result = session_ref->GetController().GetArtifactPath(path);
+    if (result != kRocProfVisResultSuccess)
+    {
+        return result;
+    }
+
+    return RocProfVis::Controller::copy_string_to_buffer(path, buffer, length);
+}
+
 rocprofvis_result_t rocprofvis_profiler_clear_output(rocprofvis_profiler_t* profiler)
 {
     RocProfVis::Controller::ProfilerSessionRef session_ref(profiler);

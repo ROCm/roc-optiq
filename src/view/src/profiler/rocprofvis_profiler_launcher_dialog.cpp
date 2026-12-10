@@ -13,6 +13,9 @@
 // TEMPORARY (remote/SSH): remove guard when remote graduates.
 #ifdef ROCPROFVIS_ENABLE_REMOTE
 #include "remote/rocprofvis_ssh_auth_modal.h"
+#    ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+#        include "remote/rocprofvis_secret_store.h"
+#    endif
 #endif
 #include "widgets/rocprofvis_widget.h"
 #include "widgets/rocprofvis_gui_helpers.h"
@@ -22,6 +25,8 @@
 #include <cfloat>
 #include "widgets/rocprofvis_split_containers.h"
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <sstream>
 #include <vector>
@@ -58,6 +63,113 @@ void FittedDimText(std::string const& text, float width)
         EndTooltipStyled();
     }
 }
+
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+// Relative, so the remote shell resolves it against the home directory.
+constexpr const char* ASSISTANT_DEFAULT_OUTPUT_DIRECTORY = "optiq-results";
+constexpr size_t      ASSISTANT_RECENT_PROGRAMS_SHOWN    = 3;
+// Marks a launch profile Ask Optiq saved, which still needs a confirmation to
+// run. LaunchConfig ignores it, and the launcher's Save writes it away.
+constexpr const char* ASSISTANT_SAVED_KEY = "saved_by_ask_optiq";
+constexpr const char* ASSISTANT_TRACE_PROFILER   = "rocprofv3";
+constexpr const char* ASSISTANT_COMPUTE_PROFILER = "rocprof-compute";
+// Captures go in folders of their own under this one, relative to the remote
+// home directory.
+constexpr const char* ASSISTANT_COMPUTE_OUTPUT_PARENT = "optiq-compute";
+// How much of a kernel name a workload folder's name keeps.
+constexpr size_t ASSISTANT_WORKLOAD_NAME_CHARS = 40;
+
+// A new folder per capture, named for the kernel, so no run meets an earlier
+// one's workload.
+std::string
+NewComputeWorkloadDirectory(const std::string& kernel)
+{
+    std::string name;
+    for(const char ch : kernel)
+    {
+        if(name.size() == ASSISTANT_WORKLOAD_NAME_CHARS)
+        {
+            break;
+        }
+        if(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')
+        {
+            name.push_back(ch);
+        }
+    }
+    const long long seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+    return std::string(ASSISTANT_COMPUTE_OUTPUT_PARENT) + "/" +
+           (name.empty() ? std::string("run") : name) + "-" + std::to_string(seconds);
+}
+
+// One argument as ExtraArguments splits them: single-quoted, so the spaces,
+// brackets and commas in a kernel's name stay in it.
+std::string
+QuoteArgument(const std::string& value)
+{
+    std::string quoted = "'";
+    for(const char ch : value)
+    {
+        if(ch == '\'')
+        {
+            quoted += "'\\''";
+        }
+        else
+        {
+            quoted.push_back(ch);
+        }
+    }
+    return quoted + "'";
+}
+
+std::string
+ConnectionAddress(const SshConnectionConfig& connection)
+{
+    return connection.UserTrimmed() + "@" + connection.HostTrimmed() + ":" +
+           connection.PortTrimmed();
+}
+
+// A connection's name, followed by its address unless the name already is one.
+std::string
+ConnectionLabel(const SshConnectionConfig& connection)
+{
+    const std::string address = ConnectionAddress(connection);
+    const std::string name    = connection.DisplayLabel();
+    return name == address ? "\"" + address + "\"" : "\"" + name + "\" (" + address + ")";
+}
+
+// The payload key of the target a launch runs. rocprof-compute keeps one per
+// operation; the other profilers keep one.
+const char*
+TargetKey(const jt::Json& payload, rocprofvis_profiler_operation_t operation)
+{
+    if(payload.contains("target"))
+    {
+        return "target";
+    }
+    return operation == kRPVProfilerOperationAnalyze ? "analyze_target" : "profile_target";
+}
+
+// Picks up connections another dialog added or removed, and only then: a
+// reload drops the passwords kept for this session where there is no system
+// credential store.
+void
+RefreshConnections(SshConnectionStore& store)
+{
+    jt::Json&                               saved = ProfilesDocument::Get().SshConnections();
+    const std::vector<SshConnectionConfig>& known = store.List();
+    bool changed = (saved.isObject() ? saved.getObject().size() : 0) != known.size();
+    for(const SshConnectionConfig& connection : known)
+    {
+        changed = changed || !saved.contains(connection.id);
+    }
+    if(changed)
+    {
+        store.Load();
+    }
+}
+#endif
 }  // namespace
 
 constexpr const char* LAUNCHER_TITLE = "Launch Profiler";
@@ -167,6 +279,907 @@ void ProfilerLauncherDialog::Show()
     m_show_run_view = false;
 }
 
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+std::string
+ProfilerLauncherDialog::DescribeAssistantSetup()
+{
+    // An open connection form holds the store, so it is left alone until then.
+    if(!m_ssh_settings_dialog)
+    {
+        RefreshConnections(m_connection_store);
+    }
+    std::ostringstream                      out;
+    const std::vector<SshConnectionConfig>& connections = m_connection_store.List();
+    out << "ssh_connections: " << connections.size() << "\n";
+    for(const SshConnectionConfig& connection : connections)
+    {
+        const LaunchEnvironment environment =
+            ProfilesDocument::Get().GetLaunchEnvironment(ConnectionType::kSsh, connection.id);
+        out << "  - name=\"" << connection.DisplayLabel()
+            << "\" address=" << ConnectionAddress(connection)
+            << " password_saved=" << (connection.password.empty() ? "no" : "yes")
+            << " key_file=" << (connection.IdentityFileTrimmed().empty() ? "no" : "yes");
+        if(!environment.tool_directory.empty())
+        {
+            out << " tools_directory=\"" << environment.tool_directory << "\"";
+        }
+        if(!environment.python_environment.empty())
+        {
+            out << " python_environment=\"" << environment.python_environment << "\"";
+        }
+        out << "\n";
+    }
+    out << "credential_store: "
+        << (SecretStore::IsAvailable() ? "available, so saved passwords persist"
+                                       : "unavailable, so a password lasts for this session")
+        << "\n";
+
+    out << "launch_profiles:\n";
+    size_t profile_count = 0;
+    jt::Json& profiles = ProfilesDocument::Get().LaunchProfiles();
+    for(const std::unique_ptr<IProfilerBackend>& backend : m_backends)
+    {
+        // Checked first: indexing a missing group would add an empty one.
+        if(!profiles.contains(backend->Id()) || !profiles[backend->Id()].isObject())
+        {
+            continue;
+        }
+        for(std::pair<const std::string, jt::Json>& entry : profiles[backend->Id()].getObject())
+        {
+            LaunchConfig     config = LaunchConfig::FromJson(entry.second);
+            const TargetSpec target = TargetSpec::FromJson(
+                config.backend_payload[TargetKey(config.backend_payload, config.operation)]);
+            std::string tool_name;
+            for(const ToolOption& option : backend->GetTools())
+            {
+                if(option.tool == config.tool && option.operation == config.operation)
+                {
+                    tool_name = option.display_name;
+                }
+            }
+            std::string runs_on = "this machine";
+            if(config.connection == ConnectionType::kSsh)
+            {
+                const SshConnectionConfig* connection =
+                    m_connection_store.Get(config.ssh_connection_ref);
+                runs_on = connection != nullptr
+                              ? "ssh \"" + connection->DisplayLabel() + "\""
+                              : std::string("ssh, connection not chosen");
+            }
+            out << "  - name=\"" << entry.first << "\" profiler=\"" << backend->DisplayName()
+                << "\" tool=\"" << tool_name << "\" runs_on=" << runs_on << " program=\""
+                << target.path << "\" arguments=\"" << target.arguments << "\" output=\""
+                << target.output_directory << "\"\n";
+            ++profile_count;
+        }
+    }
+    if(profile_count == 0)
+    {
+        out << "  none\n";
+    }
+
+    out << "recent_remote_programs:\n";
+    for(const std::pair<const std::string, ProfilerTargetsByProfiler>& by_connection :
+        m_settings.GetProfilerSettings().recent_targets)
+    {
+        const SshConnectionConfig* connection = m_connection_store.Get(by_connection.first);
+        if(connection == nullptr)
+        {
+            continue;
+        }
+        std::vector<std::string> programs;
+        for(const std::pair<const std::string, ProfilerTargetsByTool>& by_profiler :
+            by_connection.second)
+        {
+            for(const std::pair<const rocprofvis_profiler_tool_t, ProfilerTargetsByOperation>&
+                    by_tool : by_profiler.second)
+            {
+                for(const std::pair<const rocprofvis_profiler_operation_t,
+                                    std::vector<std::string>>& by_operation : by_tool.second)
+                {
+                    for(const std::string& program : by_operation.second)
+                    {
+                        if(programs.size() < ASSISTANT_RECENT_PROGRAMS_SHOWN &&
+                           std::find(programs.begin(), programs.end(), program) ==
+                               programs.end())
+                        {
+                            programs.push_back(program);
+                        }
+                    }
+                }
+            }
+        }
+        for(const std::string& program : programs)
+        {
+            out << "  - connection=\"" << connection->DisplayLabel() << "\" program=\""
+                << program << "\"\n";
+        }
+    }
+
+    std::string        status;
+    std::string        detail;
+    ConsoleStatusLevel level = ConsoleStatusLevel::kIdle;
+    ComputeConsoleStatus(status, level, detail);
+    out << "launcher_status: " << status;
+    if(!detail.empty())
+    {
+        out << " - " << detail;
+    }
+    if(!m_run_summary.empty())
+    {
+        out << "; last run: " << m_run_summary;
+    }
+    const std::string trace_path = m_profile_orchestrator.GetTracePath();
+    if(!trace_path.empty())
+    {
+        out << "; trace: " << trace_path;
+    }
+    out << "\nlauncher_draft: " << BuildRunSummary() << "\n";
+    return out.str();
+}
+
+std::string
+ProfilerLauncherDialog::AssistantBusyReason() const
+{
+    if(m_profile_orchestrator.IsRunning() || DownloadBusy())
+    {
+        return "A profile or its trace download is still running. Wait for it to finish.";
+    }
+    if(AssistantActionPending() || m_ssh_settings_dialog ||
+       (m_remote_file_browser && m_remote_file_browser->IsOpen()))
+    {
+        return "A connection form, connection test, file browser or run confirmation is "
+               "still open. Wait for it to finish.";
+    }
+    return std::string();
+}
+
+std::string
+ProfilerLauncherDialog::AddAssistantConnection(const SshConnectionConfig& draft)
+{
+    const std::string busy = AssistantBusyReason();
+    if(!busy.empty())
+    {
+        return busy;
+    }
+    RefreshConnections(m_connection_store);
+    for(const SshConnectionConfig& existing : m_connection_store.List())
+    {
+        if(existing.HostTrimmed() == draft.HostTrimmed() &&
+           existing.UserTrimmed() == draft.UserTrimmed() &&
+           existing.PortTrimmed() == draft.PortTrimmed())
+        {
+            return "That connection is already saved as \"" + existing.DisplayLabel() +
+                   "\". Use it by that name.";
+        }
+    }
+
+    m_assistant_result.clear();
+    m_ssh_settings_dialog = std::make_unique<SshSettingsDialog>(
+        m_connection_store, std::string(), [this](const std::string& id) {
+            m_config.connection         = ConnectionType::kSsh;
+            m_selected_connection_id    = id;
+            m_config.ssh_connection_ref = id;
+            ApplySelectedConnection();
+            ApplyLaunchEnvironment();
+            m_execution_cache_dirty = true;
+            const SshConnectionConfig* saved = m_connection_store.Get(id);
+            if(saved == nullptr)
+            {
+                return;
+            }
+            std::string password = "No password was saved, so the user is asked for one "
+                                   "when connecting if the machine needs it.";
+            if(!saved->password.empty())
+            {
+                password = SecretStore::IsAvailable()
+                               ? "Its password is in the system credential store."
+                               : "Its password is kept for this session only.";
+            }
+            m_assistant_result = "The user saved the connection " + ConnectionLabel(*saved) +
+                                 ", and the launcher now uses it. " + password;
+        });
+    // Drawn by RenderRemotePopups whether or not the launcher window is open.
+    m_ssh_settings_dialog->BeginNewConnection(draft);
+    m_assistant_action = AssistantAction::kConnectionForm;
+    return std::string();
+}
+
+std::string
+ProfilerLauncherDialog::PrepareAssistantProfile(const AssistantProfileRequest& request,
+                                                std::string&                   summary_out)
+{
+    const std::string busy = AssistantBusyReason();
+    if(!busy.empty())
+    {
+        return busy;
+    }
+
+    const bool compute = request.profiler == ASSISTANT_COMPUTE_PROFILER;
+    if(!request.profiler.empty() && !compute && request.profiler != ASSISTANT_TRACE_PROFILER)
+    {
+        return "Use profiler \"rocprofv3\" for a timeline trace, or \"rocprof-compute\" for "
+               "one kernel's hardware counters.";
+    }
+
+    RefreshConnections(m_connection_store);
+    std::string       connection_id;
+    const std::string unknown = FindAssistantConnection(request.connection_name, connection_id);
+    if(!unknown.empty())
+    {
+        return unknown;
+    }
+
+    // What is set up now, which a new rocprof-compute run reuses, so a deep
+    // dive into a kernel of the last run needs nothing but the kernel's name.
+    IProfilerBackend* previous     = m_backends[m_backend_index].get();
+    const TargetSpec  last_program = previous->GetTarget(
+        std::string(previous->Id()) == ASSISTANT_COMPUTE_PROFILER ? kRPVProfilerOperationCapture
+                                                                   : m_config.operation);
+    const std::string last_connection_id = m_selected_connection_id;
+
+    // Found before anything changes, so a refusal leaves the launcher as it was.
+    const std::string wanted        = compute ? ASSISTANT_COMPUTE_PROFILER : ASSISTANT_TRACE_PROFILER;
+    int32_t           backend_index = -1;
+    for(size_t i = 0; i < m_backends.size(); ++i)
+    {
+        const std::string id = m_backends[i]->Id();
+        if(request.profile.empty())
+        {
+            if(id == wanted)
+            {
+                backend_index = static_cast<int32_t>(i);
+            }
+            continue;
+        }
+        for(const PresetInfo& preset : m_preset_manager.ListPresets(id))
+        {
+            if(preset.name != request.profile)
+            {
+                continue;
+            }
+            if(backend_index >= 0)
+            {
+                return "Several profilers have a launch profile named \"" + request.profile +
+                       "\". Ask the user which profiler they mean.";
+            }
+            backend_index = static_cast<int32_t>(i);
+        }
+    }
+    if(backend_index < 0)
+    {
+        if(request.profile.empty())
+        {
+            return "The " + wanted + " profiler is not available in this build.";
+        }
+        std::string names;
+        for(const std::unique_ptr<IProfilerBackend>& candidate : m_backends)
+        {
+            for(const PresetInfo& preset : m_preset_manager.ListPresets(candidate->Id()))
+            {
+                names += (names.empty() ? "\"" : ", \"") + preset.name + "\"";
+            }
+        }
+        return "No saved launch profile is named \"" + request.profile + "\". Saved ones: " +
+               (names.empty() ? std::string("none") : names) + ".";
+    }
+    const std::string chosen = m_backends[backend_index]->Id();
+    if(!request.profile.empty() && !request.profiler.empty() && chosen != request.profiler)
+    {
+        return "The launch profile \"" + request.profile + "\" runs " + chosen + ". To run its " +
+               "program with " + request.profiler + ", leave profile out: a new " +
+               request.profiler + " run reuses the program, arguments and machine set up " +
+               "last, or pass executable.";
+    }
+    if(!request.kernel.empty() && chosen != ASSISTANT_COMPUTE_PROFILER)
+    {
+        return "kernel applies only to rocprof-compute runs.";
+    }
+    if(compute && request.profile.empty() && request.executable.empty() &&
+       last_program.path.empty())
+    {
+        return "Nothing has been set up yet whose program a rocprof-compute run could "
+               "reuse. Pass executable, and connection_name if several are saved.";
+    }
+    LaunchConfig loaded;
+    if(!request.profile.empty() &&
+       !m_preset_manager.LoadPreset(request.profile, chosen, loaded))
+    {
+        return "The launch profile \"" + request.profile + "\" could not be read.";
+    }
+    if(!request.profile.empty() && !request.kernel.empty() &&
+       loaded.operation != kRPVProfilerOperationCapture)
+    {
+        return "The launch profile \"" + request.profile + "\" analyzes a workload, so it "
+               "takes no kernel.";
+    }
+    if(!request.save_as.empty())
+    {
+        for(const PresetInfo& preset :
+            m_preset_manager.ListPresets(m_backends[backend_index]->Id()))
+        {
+            if(preset.name == request.save_as)
+            {
+                return "A launch profile named \"" + request.save_as +
+                       "\" already exists. Choose another name.";
+            }
+        }
+    }
+
+    if(backend_index != m_backend_index)
+    {
+        SwitchBackend(backend_index);
+    }
+    IProfilerBackend* backend = m_backends[m_backend_index].get();
+    // Whether this is a profile the user saved, run exactly as they saved it.
+    // That needs no confirmation: they approved its command when they saved
+    // it. One Ask Optiq saved counts only once the user saves it themselves.
+    bool        as_saved = false;
+    std::string saved_connection_id;
+    if(!request.profile.empty())
+    {
+        as_saved = loaded.connection == ConnectionType::kSsh &&
+                   !ProfilesDocument::Get()
+                        .LaunchProfiles()[m_config.profiler_id][request.profile]
+                        .contains(ASSISTANT_SAVED_KEY) &&
+                   request.executable.empty() && request.arguments.empty() &&
+                   request.output_directory.empty() && request.tools_directory.empty() &&
+                   request.save_as.empty() && request.kernel.empty();
+        saved_connection_id = loaded.ssh_connection_ref;
+        m_config = loaded;
+        backend->LoadSettings(m_config.backend_payload);
+        SyncToolWithBackend();
+        m_current_preset_name = request.profile;
+        if(connection_id.empty() &&
+           m_connection_store.Get(m_config.ssh_connection_ref) != nullptr)
+        {
+            connection_id = m_config.ssh_connection_ref;
+        }
+        if(!request.executable.empty() || !request.arguments.empty() ||
+           !request.output_directory.empty())
+        {
+            jt::Json    payload = backend->SaveSettings();
+            const char* key     = TargetKey(payload, m_config.operation);
+            TargetSpec  target  = TargetSpec::FromJson(payload[key]);
+            if(!request.executable.empty())
+            {
+                target.path = request.executable;
+            }
+            if(!request.arguments.empty())
+            {
+                target.arguments = request.arguments;
+            }
+            if(!request.output_directory.empty())
+            {
+                target.output_directory = request.output_directory;
+            }
+            payload[key] = target.ToJson();
+            backend->LoadSettings(payload);
+        }
+        if(!request.kernel.empty())
+        {
+            RocprofComputeSettings settings =
+                RocprofComputeSettings::FromJson(backend->SaveSettings());
+            settings.profile_extra_arguments.argv.push_back("-k " +
+                                                            QuoteArgument(request.kernel));
+            backend->LoadSettings(settings.ToJson());
+        }
+    }
+    else if(compute)
+    {
+        // From the defaults too, with the program of the last run unless this
+        // one names another.
+        const bool             reuse    = request.executable.empty();
+        RocprofComputeSettings settings = RocprofComputeSettings::FromJson(jt::Json());
+        settings.profile_target.path    = reuse ? last_program.path : request.executable;
+        settings.profile_target.arguments =
+            !request.arguments.empty() ? request.arguments
+                                       : (reuse ? last_program.arguments : std::string());
+        settings.profile_target.output_directory =
+            request.output_directory.empty() ? NewComputeWorkloadDirectory(request.kernel)
+                                             : request.output_directory;
+        if(!request.kernel.empty())
+        {
+            settings.profile_extra_arguments.argv.push_back("-k " +
+                                                            QuoteArgument(request.kernel));
+        }
+        backend->LoadSettings(settings.ToJson());
+        m_config.tool      = kRPVProfilerToolRocprofCompute;
+        m_config.operation = kRPVProfilerOperationCapture;
+        SyncToolWithBackend();
+        m_current_preset_name.clear();
+        if(reuse && connection_id.empty() &&
+           m_connection_store.Get(last_connection_id) != nullptr)
+        {
+            connection_id = last_connection_id;
+        }
+    }
+    else
+    {
+        // From the defaults, so arguments and environment saved for another
+        // workload or machine stay out of it.
+        RocprofV3Settings settings       = RocprofV3Settings::FromJson(jt::Json());
+        settings.target.path             = request.executable;
+        settings.target.arguments        = request.arguments;
+        settings.target.output_directory = request.output_directory.empty()
+                                               ? ASSISTANT_DEFAULT_OUTPUT_DIRECTORY
+                                               : request.output_directory;
+        settings.extra_arguments.argv.emplace_back("--output-format rocpd");
+        backend->LoadSettings(settings.ToJson());
+        m_current_preset_name.clear();
+    }
+
+    if(connection_id.empty() && m_connection_store.List().size() == 1)
+    {
+        connection_id = m_connection_store.List().front().id;
+    }
+    m_config.connection         = ConnectionType::kSsh;
+    m_selected_connection_id    = connection_id;
+    m_config.ssh_connection_ref = connection_id;
+    if(!request.tools_directory.empty() && !connection_id.empty())
+    {
+        LaunchEnvironment environment =
+            ProfilesDocument::Get().GetLaunchEnvironment(ConnectionType::kSsh, connection_id);
+        environment.tool_directory = request.tools_directory;
+        ProfilesDocument::Get().SetLaunchEnvironment(ConnectionType::kSsh, connection_id,
+                                                     environment);
+    }
+    ApplySelectedConnection();
+    ApplyLaunchEnvironment();
+    m_assistant_remote_draft = true;
+    m_error_message.clear();
+    m_config.backend_payload = backend->SaveSettings();
+    // Any later change, here or in the launcher, no longer matches this.
+    m_assistant_as_saved = as_saved && connection_id == saved_connection_id
+                               ? AssistantDraftSnapshot()
+                               : std::string();
+
+    std::string saved;
+    if(!request.save_as.empty())
+    {
+        if(m_preset_manager.SavePreset(request.save_as, m_config, backend))
+        {
+            // Saving it again from the launcher drops this mark.
+            ProfilesDocument::Get()
+                .LaunchProfiles()[m_config.profiler_id][request.save_as][ASSISTANT_SAVED_KEY] =
+                true;
+            ProfilesDocument::Get().Persist();
+            m_current_preset_name = request.save_as;
+            saved = "saved_as: \"" + request.save_as + "\"\n";
+        }
+        else
+        {
+            saved = "save_as: failed, the launch profile could not be written\n";
+        }
+    }
+    m_execution_cache_dirty = true;
+    RefreshExecutionCache();
+    summary_out = saved + AssistantDraftSummary();
+    return std::string();
+}
+
+std::string
+ProfilerLauncherDialog::FindAssistantConnection(const std::string& name, std::string& id_out)
+{
+    id_out.clear();
+    if(name.empty())
+    {
+        return std::string();
+    }
+    for(const SshConnectionConfig& connection : m_connection_store.List())
+    {
+        if(connection.DisplayLabel() != name)
+        {
+            continue;
+        }
+        if(!id_out.empty())
+        {
+            return "Several saved connections are named \"" + name +
+                   "\". Ask the user which address they mean.";
+        }
+        id_out = connection.id;
+    }
+    if(id_out.empty())
+    {
+        std::string names;
+        for(const SshConnectionConfig& connection : m_connection_store.List())
+        {
+            names += (names.empty() ? "\"" : ", \"") + connection.DisplayLabel() + "\"";
+        }
+        return "No saved SSH connection is named \"" + name + "\". Saved ones: " +
+               (names.empty() ? std::string("none") : names) +
+               ". Use add_ssh_connection for a new machine.";
+    }
+    return std::string();
+}
+
+std::string
+ProfilerLauncherDialog::TestAssistantConnection(const std::string& connection_name)
+{
+    const std::string busy = AssistantBusyReason();
+    if(!busy.empty())
+    {
+        return busy;
+    }
+    RefreshConnections(m_connection_store);
+    std::string       connection_id;
+    const std::string unknown = FindAssistantConnection(connection_name, connection_id);
+    if(!unknown.empty())
+    {
+        return unknown;
+    }
+    if(connection_id.empty() && m_connection_store.Get(m_selected_connection_id) != nullptr)
+    {
+        connection_id = m_selected_connection_id;
+    }
+    if(connection_id.empty() && m_connection_store.List().size() == 1)
+    {
+        connection_id = m_connection_store.List().front().id;
+    }
+    const SshConnectionConfig* connection = m_connection_store.Get(connection_id);
+    if(connection == nullptr)
+    {
+        return "Name the saved SSH connection to test. Call get_profiling_setup for the "
+               "names.";
+    }
+
+    std::shared_ptr<RemoteUri> uri = std::make_shared<RemoteUri>();
+    uri->SetConnection(*connection);
+    // With no command or result path on the URI, Start() stops after logging in.
+    m_assistant_test   = std::make_unique<RemoteTraceOrchestrator>(uri, nullptr);
+    m_assistant_where  = ConnectionLabel(*connection);
+    m_assistant_result.clear();
+    m_assistant_action = AssistantAction::kConnectionTest;
+    m_assistant_test->Start();
+    return std::string();
+}
+
+void
+ProfilerLauncherDialog::UpdateAssistantAction()
+{
+    if(m_assistant_action == AssistantAction::kConnectionTest && m_assistant_test &&
+       !m_assistant_test->IsRunning())
+    {
+        m_assistant_result =
+            m_assistant_test->HasFailed()
+                ? "Could not connect to " + m_assistant_where + ". " +
+                      m_assistant_test->GetStatusMessage()
+                : "Connected to " + m_assistant_where + " and logged in. Nothing ran.";
+        // Only the verdict is kept, so the test's connection does not stay open.
+        m_assistant_test.reset();
+        m_assistant_action = AssistantAction::kNone;
+    }
+    // Settled once the run has ended and its trace download, if any, is done.
+    if(m_assistant_action != AssistantAction::kRunning || m_profile_orchestrator.IsRunning() ||
+       DownloadBusy())
+    {
+        return;
+    }
+    const std::string error     = LastRunError();
+    const bool        cancelled = m_profile_orchestrator.GetState() == kRPVProfilerStateCancelled;
+    const double      seconds   = std::max(0.0, m_run_end_time - m_run_start_time);
+    if(m_assistant_analyze_capture && error.empty() && !cancelled)
+    {
+        m_assistant_analyze_capture = false;
+        m_assistant_capture_seconds = seconds;
+        const std::string refusal   = StartAssistantAnalyze();
+        if(refusal.empty())
+        {
+            return;
+        }
+        m_assistant_result = "rocprof-compute captured on " + m_assistant_where +
+                             ", but analyzing the capture did not start: " + refusal;
+        m_assistant_action = AssistantAction::kNone;
+        return;
+    }
+    m_assistant_analyze_capture = false;
+
+    char took[64];
+    if(m_assistant_capture_seconds > 0.0)
+    {
+        std::snprintf(took, sizeof(took), "captured in %.1f seconds and analyzed in %.1f",
+                      m_assistant_capture_seconds, seconds);
+    }
+    else
+    {
+        std::snprintf(took, sizeof(took), "ran in %.1f", seconds);
+    }
+    const std::string ran = "The profile on " + m_assistant_where + " " + took + " seconds.";
+    const ProfilerLaunchOrchestrator::RunOutcome& outcome = m_profile_orchestrator.GetOutcome();
+    const std::string trace = m_profile_orchestrator.GetTracePath();
+    m_assistant_opened_trace = m_profile_orchestrator.GetOpenedTraceId();
+    if(!error.empty())
+    {
+        m_assistant_result =
+            (m_assistant_capture_seconds > 0.0 ? "rocprof-compute captured on " +
+                                                     m_assistant_where +
+                                                     ", but the analysis failed: "
+                                               : "The run on " + m_assistant_where +
+                                                     " failed: ") +
+            error;
+    }
+    else if(cancelled)
+    {
+        m_assistant_result = "The user cancelled the run on " + m_assistant_where + ".";
+    }
+    else if(m_download_orchestrator && m_download_orchestrator->HasFailed())
+    {
+        m_assistant_result = ran + " Downloading its trace failed: " +
+                             m_download_orchestrator->GetStatusMessage();
+    }
+    else if(outcome.level == ConsoleStatusLevel::kWarning)
+    {
+        m_assistant_result = ran + " " + outcome.message;
+    }
+    else if(trace.empty())
+    {
+        m_assistant_result = ran + " It wrote no trace file.";
+    }
+    else if(!m_assistant_opened_trace.empty())
+    {
+        m_assistant_result = ran + " Its trace, " + trace +
+                             ", is open in a new tab, and this conversation continues there.";
+    }
+    else
+    {
+        m_assistant_result = ran + " Its trace is at " + trace + " on that machine.";
+    }
+    m_assistant_capture_seconds = 0.0;
+    m_assistant_action          = AssistantAction::kNone;
+}
+
+bool
+ProfilerLauncherDialog::DraftIsComputeCapture() const
+{
+    return std::string(m_backends[m_backend_index]->Id()) == ASSISTANT_COMPUTE_PROFILER &&
+           m_config.operation == kRPVProfilerOperationCapture;
+}
+
+std::string
+ProfilerLauncherDialog::StartAssistantAnalyze()
+{
+    // Read before the next launch replaces the capture's session.
+    const std::string workload = m_profile_orchestrator.GetArtifactPath();
+    if(workload.empty())
+    {
+        return "the capture did not report where it wrote its workload.";
+    }
+    IProfilerBackend*      backend  = m_backends[m_backend_index].get();
+    RocprofComputeSettings settings = RocprofComputeSettings::FromJson(backend->SaveSettings());
+    settings.analyze_target.path            = workload;
+    settings.analyze_target.auto_load_trace = true;
+    settings.analyze_output_format_db       = true;
+    backend->LoadSettings(settings.ToJson());
+    m_config.operation = kRPVProfilerOperationAnalyze;
+    SyncToolWithBackend();
+    OnLaunchClicked();
+    if(m_profile_orchestrator.IsRunning())
+    {
+        return std::string();
+    }
+    const std::string error = LastRunError();
+    return error.empty() ? std::string("no reason was given.") : error;
+}
+
+std::string
+ProfilerLauncherDialog::AssistantDraftSummary()
+{
+    IProfilerBackend* backend = m_backends[m_backend_index].get();
+    const TargetSpec& target  = backend->GetTarget(m_config.operation);
+    std::ostringstream out;
+    out << "profiler: " << backend->DisplayName() << " (" << CurrentToolDisplayName()
+        << ")\n";
+    if(!m_current_preset_name.empty())
+    {
+        out << "launch_profile: \"" << m_current_preset_name << "\"\n";
+    }
+    out << "connection: ";
+    if(HasRemoteConnection())
+    {
+        out << ConnectionLabel(m_remote_uri->GetConnection()) << "\n";
+    }
+    else
+    {
+        out << "not chosen\n";
+    }
+    out << "program: \"" << target.path << "\"\n";
+    out << "arguments: \"" << target.arguments << "\"\n";
+    out << "output_folder: \"" << target.output_directory << "\"";
+    if(!target.output_directory.empty() && target.output_directory.front() != '/' &&
+       target.output_directory.front() != '~')
+    {
+        out << " (in the remote home directory)";
+    }
+    out << "\n";
+    if(!m_config.tool_directory.empty())
+    {
+        out << "tools_directory: \"" << m_config.tool_directory << "\"\n";
+    }
+    out << "command: " << m_execution_cache.command_preview << "\n";
+    if(DraftIsComputeCapture())
+    {
+        out << "then: rocprof-compute analyze turns the capture into a database, which "
+               "opens in Optiq\n";
+    }
+    out << "confirmation: "
+        << (AssistantRunsAsSaved()
+                ? "none, it is a launch profile the user saved, run as they saved it"
+                : "the user confirms this command before it runs")
+        << "\n";
+    std::string problem = backend->Validate(m_config);
+    if(problem.empty() && !HasRemoteConnection())
+    {
+        problem = "no SSH connection is chosen. Ask which saved one to use, or add one";
+    }
+    out << "ready_to_run: " << (problem.empty() ? std::string("yes") : "no - " + problem)
+        << "\n";
+    return out.str();
+}
+
+std::string
+ProfilerLauncherDialog::RequestAssistantRun()
+{
+    const std::string busy = AssistantBusyReason();
+    if(!busy.empty())
+    {
+        return busy;
+    }
+    if(!IsSshMode())
+    {
+        return "Nothing remote is prepared. Call prepare_remote_profile first.";
+    }
+    ApplySelectedConnection();
+    IProfilerBackend* backend = m_backends[m_backend_index].get();
+    m_config.backend_payload  = backend->SaveSettings();
+    std::string problem       = backend->Validate(m_config);
+    if(problem.empty() && !HasRemoteConnection())
+    {
+        problem = "no SSH connection is chosen";
+    }
+    if(!problem.empty())
+    {
+        return "The profile is not ready to run: " + problem + ".";
+    }
+    RefreshExecutionCache();
+
+    m_assistant_where = ConnectionLabel(m_remote_uri->GetConnection());
+    m_assistant_result.clear();
+    m_assistant_opened_trace.clear();
+    m_assistant_capture_seconds = 0.0;
+    m_assistant_analyze_capture = DraftIsComputeCapture();
+    if(AssistantRunsAsSaved())
+    {
+        StartAssistantRun();
+        return std::string();
+    }
+    m_assistant_action = AssistantAction::kRunConfirmation;
+    m_run_confirmation.Show(
+        "Run remote profile?",
+        "Ask Optiq is ready to profile on " + m_assistant_where +
+            ". OK runs this command there:\n\n" + m_execution_cache.command_preview +
+            (m_assistant_analyze_capture
+                 ? "\n\nThen it runs rocprof-compute analyze on the capture there, and the "
+                   "result opens in Optiq."
+                 : "\n\nThe trace opens in Optiq when the run finishes."),
+        [this]() { StartAssistantRun(); },
+        [this]() {
+            m_assistant_action = AssistantAction::kNone;
+            m_assistant_result = "The user chose not to run it. Nothing ran.";
+        });
+    return std::string();
+}
+
+std::string
+ProfilerLauncherDialog::AssistantDraftSnapshot()
+{
+    m_config.backend_payload = m_backends[m_backend_index]->SaveSettings();
+    return m_config.ToJson().toString() + "\n" + m_config.tool_directory + "\n" +
+           m_config.python_environment;
+}
+
+bool
+ProfilerLauncherDialog::AssistantRunsAsSaved()
+{
+    return !m_assistant_as_saved.empty() && m_assistant_as_saved == AssistantDraftSnapshot();
+}
+
+void
+ProfilerLauncherDialog::StartAssistantRun()
+{
+    // Runs with the launcher window closed: Ask Optiq reports the progress.
+    OnLaunchClicked();
+    if(m_profile_orchestrator.IsRunning())
+    {
+        m_assistant_action = AssistantAction::kRunning;
+        return;
+    }
+    const std::string error = LastRunError();
+    m_assistant_action      = AssistantAction::kNone;
+    m_assistant_result      = "The run did not start: " +
+                         (error.empty() ? std::string("no reason was given.") : error);
+}
+
+bool
+ProfilerLauncherDialog::AssistantActionPending() const
+{
+    return m_assistant_action == AssistantAction::kRunConfirmation ||
+           m_assistant_action == AssistantAction::kConnectionTest ||
+           m_assistant_action == AssistantAction::kRunning ||
+           (m_assistant_action == AssistantAction::kConnectionForm && m_ssh_settings_dialog);
+}
+
+std::string
+ProfilerLauncherDialog::AssistantActionStatus() const
+{
+    switch(m_assistant_action)
+    {
+        case AssistantAction::kConnectionForm:
+            return "Waiting for you to finish the connection form...";
+        case AssistantAction::kConnectionTest:
+            return "Testing the connection to " + m_assistant_where + "...";
+        case AssistantAction::kRunConfirmation:
+            return "Waiting for you to confirm the run...";
+        case AssistantAction::kRunning:
+            if(m_profile_orchestrator.IsRemoteStarting())
+            {
+                return "Connecting to " + m_assistant_where + "...";
+            }
+            if(DownloadBusy())
+            {
+                const FileStat::Snapshot& progress = m_remote_last_progress;
+                return progress.size > 0
+                           ? "Downloading the trace (" +
+                                 std::to_string(progress.downloaded * 100 / progress.size) +
+                                 "%)..."
+                           : std::string("Downloading the trace...");
+            }
+            if(m_assistant_analyze_capture)
+            {
+                return "Collecting counters on " + m_assistant_where +
+                       " with rocprof-compute, which replays the program several times...";
+            }
+            if(m_assistant_capture_seconds > 0.0)
+            {
+                return "Analyzing the capture on " + m_assistant_where + "...";
+            }
+            return "Profiling on " + m_assistant_where + "...";
+        case AssistantAction::kNone:
+        default:
+            return std::string();
+    }
+}
+
+std::string
+ProfilerLauncherDialog::TakeAssistantActionResult(std::string& opened_trace_out)
+{
+    if(m_assistant_action == AssistantAction::kConnectionForm && !m_ssh_settings_dialog)
+    {
+        m_assistant_action = AssistantAction::kNone;
+        if(m_assistant_result.empty())
+        {
+            m_assistant_result = "The user closed the connection form without saving it.";
+        }
+    }
+    std::string result = std::move(m_assistant_result);
+    m_assistant_result.clear();
+    opened_trace_out = std::move(m_assistant_opened_trace);
+    m_assistant_opened_trace.clear();
+    // Asked before an answer, because the wait ran out.
+    if(result.empty() && m_assistant_action == AssistantAction::kRunning)
+    {
+        result = "The profile is still running on " + m_assistant_where +
+                 " after a long wait. It carries on, and its trace opens in a new tab when "
+                 "it finishes.";
+    }
+    else if(result.empty() && AssistantActionPending())
+    {
+        result = "The user has not answered yet, and it stays open. Carry on when they say "
+                 "they are done.";
+    }
+    return result;
+}
+#endif
+
 void ProfilerLauncherDialog::Render()
 {
     if (m_should_open)
@@ -175,6 +1188,12 @@ void ProfilerLauncherDialog::Render()
         m_should_open = false;
         ImGui::SetWindowFocus(LAUNCHER_TITLE);
     }
+
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    // After the focus change above: focusing a window closes popups opened
+    // over it, which would cancel the confirmation without telling anyone.
+    m_run_confirmation.Render();
+#endif
 
     if (!m_show_window)
     {
@@ -396,8 +1415,7 @@ ProfilerLauncherDialog::RenderStatusBar()
     bool                        is_running = m_profile_orchestrator.IsRunning();
     bool download_busy = false;
 #ifdef ROCPROFVIS_ENABLE_REMOTE
-    download_busy = m_download_orchestrator && (m_download_orchestrator->IsRunning() ||
-                                                !m_download_orchestrator->IsSessionIdle());
+    download_busy = DownloadBusy();
 #endif
     rocprofvis_profiler_state_t state      = m_profile_orchestrator.GetState();
     bool                        state_ready =
@@ -1275,7 +2293,12 @@ void ProfilerLauncherDialog::RenderRemotePopups()
     bool const downloading = m_download_orchestrator && m_download_orchestrator->IsDownloading();
     SshSession* ssh_session = downloading ? m_download_orchestrator->GetSession()
                                           : m_profile_orchestrator.GetRemoteSshSession();
-    if (downloading && !m_remote_show_progress_popup)
+    bool show_progress = downloading && !m_remote_show_progress_popup;
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+    // Ask Optiq shows the progress of its own runs.
+    show_progress &= m_assistant_action != AssistantAction::kRunning;
+#endif
+    if (show_progress)
     {
         m_remote_show_progress_popup = true;
         m_remote_last_progress = FileStat::Snapshot{};
@@ -1306,7 +2329,7 @@ void ProfilerLauncherDialog::RenderRemotePopups()
 void
 ProfilerLauncherDialog::Update()
 {
-    if (m_show_window)
+    if (m_show_window || m_should_open)
     {
         // Rebuild the (allocation-heavy) execution cache / command preview only
         // when a control reported an actual change - every widget, including the
@@ -1317,6 +2340,14 @@ ProfilerLauncherDialog::Update()
             RefreshExecutionCache();
 
             m_messages.clear();
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+            if(m_assistant_remote_draft && IsSshMode())
+            {
+                m_messages.push_back({ WarningMessage::kInfo,
+                                       "Prepared by Ask Optiq. Review the program and "
+                                       "connection before launching." });
+            }
+#endif
             std::string validate = m_backends[m_backend_index]->Validate(m_config);
             if(validate.size())
             {
@@ -1370,6 +2401,11 @@ ProfilerLauncherDialog::Update()
         HandleStateTransition(state);
         m_last_seen_state = state;
     }
+
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    // Last, so a run that just ended has its end time and outcome recorded.
+    UpdateAssistantAction();
+#endif
 }
 
 void ProfilerLauncherDialog::SyncToolWithBackend()
@@ -1529,6 +2565,9 @@ void ProfilerLauncherDialog::OnLaunchClicked()
 #endif
     if (success)
     {
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+        m_assistant_remote_draft = false;
+#endif
         // Build the command-preview preamble for the console.
         std::ostringstream preamble;
         if (is_remote)
@@ -1894,6 +2933,9 @@ void ProfilerLauncherDialog::SwitchBackend(int index)
     m_config.backend_payload = m_backends[index]->SaveSettings();
     m_execution_cache_dirty = true;
 
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    m_assistant_remote_draft = false;
+#endif
     m_show_tool_locations_window = false;
     m_show_advanced_window       = false;
 }
@@ -2018,9 +3060,14 @@ void ProfilerLauncherDialog::ValidateSelectedConnection()
        !ProfilesDocument::Get().SshConnections().contains(m_selected_connection_id))
     {
         m_connection_store.Load();
-        m_selected_connection_id = m_connection_store.Empty()
-                                       ? std::string()
-                                       : m_connection_store.List().front().id;
+        bool select_fallback = !m_connection_store.Empty();
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+        // A named destination that vanished must not redirect a staged run
+        // to the first saved host.
+        select_fallback &= !m_assistant_remote_draft;
+#endif
+        m_selected_connection_id =
+            select_fallback ? m_connection_store.List().front().id : std::string();
         ApplySelectedConnection();
         ApplyLaunchEnvironment();
     }
@@ -2030,6 +3077,13 @@ bool ProfilerLauncherDialog::HasRemoteConnection() const
 {
     return !m_remote_uri->GetRemoteHostString().empty() &&
            !m_remote_uri->GetRemoteUserString().empty();
+}
+
+bool
+ProfilerLauncherDialog::DownloadBusy() const
+{
+    return m_download_orchestrator &&
+           (m_download_orchestrator->IsRunning() || !m_download_orchestrator->IsSessionIdle());
 }
 
 void ProfilerLauncherDialog::EnsureRemoteFileBrowser()

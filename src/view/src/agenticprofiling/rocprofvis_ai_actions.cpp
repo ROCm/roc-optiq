@@ -285,6 +285,15 @@ OptiqActions::HasTimeline() const
     return m_data_provider != nullptr && m_timeline_selection != nullptr;
 }
 
+#if defined(ROCPROFVIS_ENABLE_PROFILER) && defined(ROCPROFVIS_ENABLE_REMOTE)
+ProfilerLauncherDialog*
+OptiqActions::ProfilerLauncher()
+{
+    AppWindow* app = AppWindow::GetInstance();
+    return app != nullptr ? app->AssistantProfilerLauncher() : nullptr;
+}
+#endif
+
 std::string
 OptiqActions::SourceId() const
 {

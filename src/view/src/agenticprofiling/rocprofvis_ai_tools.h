@@ -62,7 +62,11 @@ enum class AssistantFetchKind
     kTraceLoading,
     // compare_traces waiting on one run's summary. It needs both, so it runs
     // again once this one lands instead of formatting anything.
-    kCompareTraces
+    kCompareTraces,
+    // A profiling tool waiting on the user in the connection form or the run
+    // confirmation, or on a connection being tested or a run connecting. Needs
+    // no trace, and has no request id behind it.
+    kProfilerAction
 };
 
 // What the tools may touch on one trace. Rebuilt for every call, so it is never
@@ -82,6 +86,13 @@ struct AssistantTurnLimits
     // Set once an offer went unanswered or was declined. A second offer landing
     // in the editor the user is still reading is how an unreviewed script runs.
     bool script_offers_closed = false;
+    // A profiling tool ran, so the answer reports a setup rather than findings.
+    bool profiling = false;
+    // A run was asked for. However it ends, that is the answer, so the round
+    // after it writes the answer instead of offering the tools again.
+    bool answer_now = false;
+    // That run's trace is analyzed in its own tab once it opens.
+    bool analyze_output = false;
 };
 
 struct AssistantToolContext
@@ -237,6 +248,14 @@ bool AssistantScriptFetchPending(const AssistantToolContext& context);
 // Whether the user pressed Run on the offer and the script is still running.
 // Always false when scripting is not built in.
 bool AssistantScriptRunning(const AssistantToolContext& context);
+
+// Whether a kProfilerAction wait is still going, what it is doing now, and
+// then how it ended. A run whose trace opened sets opened_trace_out to that
+// tab's project id. Always false and empty when remote profiling is not built
+// in.
+bool        AssistantProfilerActionPending();
+std::string AssistantProfilerActionStatus();
+std::string FinishAssistantProfilerAction(std::string& opened_trace_out);
 
 // Whether a table read that has landed was sorted by the wrong column, because
 // the index it sent was resolved against the header an earlier read left in

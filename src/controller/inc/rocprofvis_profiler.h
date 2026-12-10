@@ -244,6 +244,21 @@ rocprofvis_result_t rocprofvis_profiler_get_output(rocprofvis_profiler_t* profil
 rocprofvis_result_t rocprofvis_profiler_get_trace_path(rocprofvis_profiler_t* profiler, char* buffer, uint32_t* length);
 
 /*
+* Path of what the run produced, whatever kind it is: the trace for a trace
+* run, the database for rocprof-compute analyze, and the workload folder for a
+* rocprof-compute capture, which an analyze run then reads. Resolved like
+* get_trace_path's. Pending while the stage that names it is still running;
+* NotAvailable when the run declares none, or ended without naming it. Same
+* string-getter convention as rocprofvis_profiler_get_output. Any result other
+* than Success leaves the buffer untouched.
+* @param profiler The profiler session.
+* @param buffer Destination, or null to query length.
+* @param length In: bytes to copy. Out: bytes available, or bytes copied.
+* @returns kRocProfVisResultSuccess, Pending, NotAvailable, or an error code.
+*/
+rocprofvis_result_t rocprofvis_profiler_get_artifact_path(rocprofvis_profiler_t* profiler, char* buffer, uint32_t* length);
+
+/*
 * Drops captured output so later get_output calls only return new data.
 * @param profiler The profiler session.
 * @returns kRocProfVisResultSuccess or an error code.

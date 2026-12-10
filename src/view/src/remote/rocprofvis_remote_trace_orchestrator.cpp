@@ -198,8 +198,12 @@ RemoteTraceOrchestrator::OnRemoteStatus(uint64_t status, rocprofvis_result_t res
     {
         switch(m_phase)
         {
-            case Phase::Connecting:    Fail("SSH connection failed."); break;
-            case Phase::Authenticating: Fail("SSH authentication failed."); break;
+            case Phase::Connecting:
+                Fail(m_session->DescribeFailure("SSH connection failed"));
+                break;
+            case Phase::Authenticating:
+                Fail(m_session->DescribeFailure("SSH authentication failed"));
+                break;
             case Phase::Executing:
                 Fail("CLI execution failed. Check remote command syntax and try again.");
                 break;

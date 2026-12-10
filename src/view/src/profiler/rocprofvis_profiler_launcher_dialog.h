@@ -22,6 +22,9 @@
 #    include "remote/rocprofvis_ssh_fetch.h"
 #    include "remote/rocprofvis_ssh_settings_dialog.h"
 #include "remote/rocprofvis_ssh_uri.h"
+#    ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+#        include "widgets/rocprofvis_dialog.h"
+#    endif
 #endif
 #include <memory>
 #include <string>
@@ -47,6 +50,50 @@ public:
     void Show();
     void Render();
     void Update();
+
+#if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    // A profile Ask Optiq sets up. Empty fields keep the saved profile's values,
+    // or the defaults for a new run.
+    struct AssistantProfileRequest
+    {
+        std::string profile;
+        // For a new run: "rocprofv3", the default, for a timeline trace, or
+        // "rocprof-compute" for one kernel's hardware counters.
+        std::string profiler;
+        // A new rocprof-compute run without one reuses the program, arguments
+        // and machine of the run set up last.
+        std::string executable;
+        std::string arguments;
+        std::string output_directory;
+        std::string connection_name;
+        std::string tools_directory;
+        std::string save_as;
+        // rocprof-compute only: the kernel to collect counters for.
+        std::string kernel;
+    };
+
+    // Ask Optiq's access to profiling. None of it carries a secret: the user
+    // types passwords into the connection form, which keeps them in the system
+    // credential store. Only an unchanged launch profile the user saved runs
+    // without their confirming the command.
+    // The methods that return a string return the reason they refused, or empty.
+    std::string DescribeAssistantSetup();
+    std::string AddAssistantConnection(const SshConnectionConfig& draft);
+    std::string PrepareAssistantProfile(const AssistantProfileRequest& request,
+                                        std::string&                   summary_out);
+    // Connects and logs in, running nothing. An empty name means the
+    // launcher's connection, or the only saved one.
+    std::string TestAssistantConnection(const std::string& connection_name);
+    std::string RequestAssistantRun();
+    // True while the connection form, a connection test, or a run waits on the
+    // user or is still going.
+    bool AssistantActionPending() const;
+    // What that wait is doing now, for Ask Optiq's status line. Empty when idle.
+    std::string AssistantActionStatus() const;
+    // What the user decided, or how the run went. A run whose trace opened sets
+    // opened_trace_out to that tab's project id. Cleared once read.
+    std::string TakeAssistantActionResult(std::string& opened_trace_out);
+#endif
 
 private:
     struct ExecutionCache
@@ -177,6 +224,7 @@ private:
     void ValidateSelectedConnection();
     // True when the bound connection has the host and user needed to connect.
     bool HasRemoteConnection() const;
+    bool DownloadBusy() const;
     // Lazily constructs m_remote_file_browser (bound to the shared RemoteUri).
     void EnsureRemoteFileBrowser();
 #endif
@@ -217,6 +265,51 @@ private:
     bool                                   m_download_failure_reported;
     bool                                   m_remote_show_progress_popup;
     FileStat::Snapshot                     m_remote_last_progress;
+#    ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
+    enum class AssistantAction : uint8_t
+    {
+        kNone,
+        kConnectionForm,
+        kConnectionTest,
+        kRunConfirmation,
+        // Confirmed, and until the run ends and its trace has downloaded.
+        kRunning
+    };
+    std::string AssistantBusyReason() const;
+    std::string AssistantDraftSummary();
+    // The saved connection named name into id_out, or the reason there is
+    // none. An empty name leaves id_out empty.
+    std::string FindAssistantConnection(const std::string& name, std::string& id_out);
+    // Settles a connection test or a run once it has an answer.
+    void UpdateAssistantAction();
+    // The launcher's settings as one string, for telling whether they changed.
+    std::string AssistantDraftSnapshot();
+    // True when the launcher holds a launch profile the user saved, exactly as
+    // they saved it, so it runs without a confirmation.
+    bool AssistantRunsAsSaved();
+    void StartAssistantRun();
+    // True for a rocprof-compute capture, whose workload Optiq cannot open
+    // until rocprof-compute analyze has turned it into a database.
+    bool DraftIsComputeCapture() const;
+    // Runs that analyze on the workload the finished capture reported. Returns
+    // why it could not, or empty.
+    std::string StartAssistantAnalyze();
+
+    bool                                     m_assistant_remote_draft = false;
+    AssistantAction                          m_assistant_action = AssistantAction::kNone;
+    std::string                              m_assistant_result;
+    std::string                              m_assistant_where;
+    // AssistantDraftSnapshot() of an unchanged user profile Ask Optiq loaded, or
+    // empty.
+    std::string                              m_assistant_as_saved;
+    // The running capture is analyzed once it ends, so its result can open.
+    bool                                     m_assistant_analyze_capture = false;
+    // How long that capture took, once it has ended. Zero for any other run.
+    double                                   m_assistant_capture_seconds = 0.0;
+    std::string                              m_assistant_opened_trace;
+    std::unique_ptr<RemoteTraceOrchestrator> m_assistant_test;
+    ConfirmationDialog                       m_run_confirmation;
+#    endif
 #endif
 
     bool m_should_open;

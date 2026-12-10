@@ -81,6 +81,17 @@ SshSettingsDialog::BeginNewConnection()
 }
 
 void
+SshSettingsDialog::BeginNewConnection(const SshConnectionConfig& draft)
+{
+    ClearConnectionTest();
+    m_working = draft;
+    if(m_working.id.empty())
+    {
+        m_working.id = SshConnectionConfig::GenerateId();
+    }
+}
+
+void
 SshSettingsDialog::ClearConnectionTest()
 {
     // Dropping the orchestrator cancels an in-flight test. The auth modal

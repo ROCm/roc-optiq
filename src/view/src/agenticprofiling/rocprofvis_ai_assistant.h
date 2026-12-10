@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rocprofvis_ai_client.h"
+#include "rocprofvis_ai_tool_schema.h"
 #include "rocprofvis_ai_tools.h"
 #include "rocprofvis_event_manager.h"
 #include "rocprofvis_widget.h"
@@ -90,9 +91,11 @@ private:
     };
 
     /*
-     * One trace's chat. Each open trace keeps its own, so nothing said about
-     * one is ever sent with a question about another, and switching tabs swaps
-     * which one is shown instead of mixing them.
+     * A trace's chat. Each open trace keeps its own, so nothing said about one
+     * is ever sent with a question about another, and switching tabs swaps
+     * which one is shown instead of mixing them. The exception is a trace an
+     * Ask Optiq run produced: it continues the conversation that ran it, which
+     * is then shared by both tabs, or moves to it from the Welcome page.
      */
     struct Conversation
     {
@@ -105,8 +108,9 @@ private:
         // follow. Cleared on a new turn.
         std::vector<std::string> next_steps;
         std::string              input;
-        // Whether messages already carry this trace's briefing.
-        bool briefed = false;
+        // The trace whose briefing messages last carried. A turn about another
+        // one sends that trace's briefing.
+        std::string briefed_project;
         // The linked-trace block the model was last given, so a change is
         // announced on the next turn instead of leaving it an outdated list.
         std::string links_announced;
@@ -193,13 +197,21 @@ private:
     ~AssistantPanel() override;
 
     // Created on first use, so a trace that is never asked about holds nothing.
-    Conversation& ConversationFor(const std::string& project_id);
+    std::shared_ptr<Conversation>& ConversationSlot(const std::string& project_id);
+    Conversation&                  ConversationFor(const std::string& project_id);
     // The conversation the turn writes to, and the one on screen.
     Conversation& TurnConversation();
     Conversation& ViewConversation();
     // Forgets what the model was told, keeping the transcript on screen.
     void ResetHistory(Conversation& conversation);
     void HandleTabClosed(const std::string& project_id);
+    // Gives the tab of the trace this turn's run produced the turn's
+    // conversation, and queues the analysis of that trace when the run asked
+    // for it. Leaves a tab that already has a conversation of its own alone.
+    void ContinueConversationIn(const std::string& project_id);
+    // Starts the queued analysis once its trace has loaded and nothing else is
+    // running.
+    void StartFollowUpWhenReady();
     // A summary finished on some trace. Recorded only when this turn is parked
     // on that trace's summary, whoever started the request.
     void HandleSummaryEvent(const SummaryEvent& event);
@@ -254,6 +266,11 @@ private:
     void        ExportTranscript();
     void        ClearConversation();
     void SendCurrentInput(bool explain_view);
+    // Asks question about project_id's trace. A follow-up is Optiq's own
+    // question about a trace a run just opened, shown as a status line rather
+    // than as something the user typed.
+    void StartTurn(const std::string& project_id, std::string question, bool explain_view,
+                   bool follow_up);
     void ResetTurn();
     // The Stop button: ends the running turn and keeps the conversation.
     void StopTurn();
@@ -284,9 +301,10 @@ private:
     void BeginQueuedTurn();
     bool TryStartSummaryWarmup(const std::string& question);
     bool AnyFetchPending(const AssistantToolContext& context) const;
-    // Makes the trace on screen the one this turn is about, together with its
-    // kind, which picks the prompt body and the tool schema.
-    void PinTurnTrace();
+    // Makes project_id's trace the one this turn is about, together with its
+    // conversation and its kind, which picks the prompt body and the tool
+    // schema.
+    void PinTurnTrace(const std::string& project_id);
     // What the tools may touch on the trace the turn is pinned to.
     AssistantToolContext MakeToolContext() const;
     // The context a tool call runs under: the trace's, with the turn's limits.
@@ -333,9 +351,11 @@ private:
     // the right amount instead of guessing and overflowing.
     float m_composer_height;
 
-    // Every open trace's conversation, keyed by Project::GetID(). Held by
-    // pointer so a Conversation& stays valid when another trace's is added.
-    std::unordered_map<std::string, std::unique_ptr<Conversation>> m_conversations;
+    // Every open trace's conversation, keyed by Project::GetID(), and the
+    // Welcome page's under an empty id. Held by pointer so a Conversation&
+    // stays valid when another trace's is added, and shared so a run's trace
+    // can continue the conversation that ran it.
+    std::unordered_map<std::string, std::shared_ptr<Conversation>> m_conversations;
     // The trace whose conversation is on screen. Read while drawing, after the
     // tab bar has applied a switch: during Update() the active tab can still be
     // the one the user just left.
@@ -361,6 +381,15 @@ private:
     // go to this trace's conversation, whichever tab is in front while it runs.
     // Moves only through PinTurnTrace.
     std::string m_turn_project_id;
+    // That conversation, held for the turn: handing it to a run's trace takes
+    // it off the Welcome page mid-turn, and the turn must keep writing to it.
+    std::shared_ptr<Conversation> m_turn_conversation;
+    // The project m_turn_conversation was looked up for.
+    std::string m_turn_conversation_project;
+    // A trace a run opened, to analyze once it has loaded. Dropped when the user
+    // asks something first, or the tab closes.
+    std::string                           m_follow_up_project_id;
+    std::chrono::steady_clock::time_point m_follow_up_since;
     // Manual scrolling on the turn's own transcript pauses activity follow
     // until the turn ends, even if the user switches traces in the meantime.
     bool m_turn_activity_scroll_paused = false;
@@ -368,7 +397,7 @@ private:
     // schema. Pinned with the project rather than read per round, so the schema
     // a round goes out with always matches the tools the dispatcher will run
     // for it.
-    bool m_turn_is_compute;
+    AssistantToolSet m_turn_tool_set;
     // The endpoint, model, and key are pinned with the turn too. Preferences
     // may change while tools run, but every round in one answer must go to the
     // same host and model. Empty between turns.

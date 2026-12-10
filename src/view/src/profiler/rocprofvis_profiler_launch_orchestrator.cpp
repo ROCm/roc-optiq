@@ -87,6 +87,7 @@ bool ProfilerLaunchOrchestrator::Launch(const LaunchRequest& request)
     m_raw_output.clear();
     m_output_dirty   = false;
     m_trace_path.clear();
+    m_opened_trace_id.clear();
     m_outcome        = RunOutcome();
     m_profiler_state = kRPVProfilerStateIdle;
     m_is_running     = false;
@@ -141,7 +142,7 @@ bool ProfilerLaunchOrchestrator::LaunchRemote(const LaunchRequest& request)
         m_remote_uri, [this](const std::string& local_path) {
             if(m_app_window && !local_path.empty())
             {
-                m_app_window->OpenFile(local_path);
+                m_opened_trace_id = m_app_window->OpenFile(local_path);
             }
         });
 
@@ -331,7 +332,7 @@ void ProfilerLaunchOrchestrator::OnProfilerStateChanged(rocprofvis_profiler_stat
         rocprofvis_result_t const trace = ResolveLocalTracePath();
         if(!m_trace_path.empty() && m_download_trace && m_app_window)
         {
-            m_app_window->OpenFile(m_trace_path);
+            m_opened_trace_id = m_app_window->OpenFile(m_trace_path);
         }
         else if(m_trace_path.empty() && m_download_trace &&
                 trace != kRocProfVisResultNotSupported)
@@ -397,10 +398,35 @@ int32_t ProfilerLaunchOrchestrator::GetExitCode() const
     return m_profiler_session.GetExitCode();
 }
 
+std::string
+ProfilerLaunchOrchestrator::GetArtifactPath() const
+{
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+    if(m_is_remote)
+    {
+        return m_remote_session ? m_remote_session->GetFinishedArtifactPath() : std::string();
+    }
+#endif
+    std::string path;
+    m_profiler_session.GetArtifactPath(path);
+    return path;
+}
+
 #ifdef ROCPROFVIS_ENABLE_REMOTE
 SshSession* ProfilerLaunchOrchestrator::GetRemoteSshSession() const
 {
     return m_remote_session ? m_remote_session->GetSession() : nullptr;
+}
+
+bool ProfilerLaunchOrchestrator::IsRemoteStarting() const
+{
+    if(!m_remote_session)
+    {
+        return false;
+    }
+    const RemoteProfilerSession::Phase phase = m_remote_session->GetPhase();
+    return phase == RemoteProfilerSession::Phase::Connecting ||
+           phase == RemoteProfilerSession::Phase::Authenticating;
 }
 #endif  // ROCPROFVIS_ENABLE_REMOTE
 

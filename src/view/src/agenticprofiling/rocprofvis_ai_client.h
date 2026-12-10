@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "json.h"
+
 namespace httplib
 {
 class Client;
@@ -54,6 +56,9 @@ struct AssistantChatRequest
     // Which of the two disjoint tool sets to send. Carried here so the client
     // chooses a schema without knowing anything about traces.
     bool compute_tools = false;
+    // Sent instead when set: the profiling-only schema, for a conversation
+    // with no trace open.
+    jt::Json tool_schema_override;
 };
 
 // What came back, or why nothing did. A call that was cancelled says neither,

@@ -21,5 +21,7 @@
     <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>ROCm Optiq connects over SSH to machines on your network to profile them and download their traces.</string>
 </dict>
 </plist>

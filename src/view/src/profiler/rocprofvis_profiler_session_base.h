@@ -96,6 +96,10 @@ public:
     // means one was expected and could not be read. `out` is left untouched
     // unless the result is Success.
     rocprofvis_result_t GetTraceFilePath(std::string& out) const;
+    // What this run produced, such as a capture's workload folder. Same
+    // results as rocprofvis_profiler_get_artifact_path; `out` is left untouched
+    // unless the result is Success.
+    rocprofvis_result_t GetArtifactPath(std::string& out) const;
     void                                ClearOutput();
     int32_t                             GetExitCode() const;
 

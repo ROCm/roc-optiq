@@ -100,7 +100,9 @@ public:
     // through OptiqActions.
     std::shared_ptr<TabContainer> GetTabContainer() const;
 
-    void OpenFile(std::string file_path);
+    // Opens a trace or project in a tab, or switches to the tab that already
+    // has it. Returns that tab's project id, or empty when nothing opened.
+    std::string OpenFile(std::string file_path);
 
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
     // Opens two trace files as a single compare project (combined timeline, A/B tags).
@@ -114,6 +116,11 @@ public:
     void ShowCloseConfirm();
 #ifdef ROCPROFVIS_ENABLE_PROFILER
     void ShowProfilerLauncher();  // TEMPORARY (profiler launch)
+#    if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    // The launcher Ask Optiq sets profiles up in, created on first use. Null
+    // while the app is shutting down.
+    ProfilerLauncherDialog* AssistantProfilerLauncher();
+#    endif
 #endif
     // Opens Preferences on the given page.
     void ShowSettings(SettingsPanel::Category category);
@@ -260,6 +267,7 @@ private:
     std::unique_ptr<WelcomePage>        m_welcome_page;
 
 #ifdef ROCPROFVIS_ENABLE_PROFILER
+    ProfilerLauncherDialog& GetOrCreateProfilerLauncher();
     std::unique_ptr<ProfilerLauncherDialog> m_profiler_launcher_dialog;  // TEMPORARY (profiler launch)
 #endif
 

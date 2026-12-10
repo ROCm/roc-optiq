@@ -71,6 +71,16 @@ const AssistantToolLabel ASSISTANT_COMPUTE_TOOL_LABELS[] = {
     { "offer_next_steps", "Offering next steps..." },
 };
 
+// Remote profiling, registered on every kind of turn when the build has it,
+// since it acts on the profiler launcher rather than on a trace.
+const AssistantToolLabel ASSISTANT_PROFILING_TOOL_LABELS[] = {
+    { "get_profiling_setup", "Checking your profiling setup..." },
+    { "add_ssh_connection", "Opening the connection form..." },
+    { "prepare_remote_profile", "Setting up the profile..." },
+    { "test_ssh_connection", "Testing the connection..." },
+    { "run_remote_profile", "Starting the run..." },
+};
+
 // Builds a JSON string array, for the enum of a tool parameter.
 jt::Json
 MakeStringEnum(const std::vector<const char*>& values)
@@ -174,6 +184,111 @@ AddTraceParam(jt::Json& params)
              "instead of this one. Omit to read this trace.");
 }
 
+// Every tool in ASSISTANT_PROFILING_TOOL_LABELS. None takes a secret: the form
+// add_ssh_connection opens is where one is typed, so it never reaches the model.
+void
+AddProfilingTools(jt::Json& tools)
+{
+    jt::Json setup_params            = ObjectParams();
+    setup_params["additionalProperties"] = false;
+    AddTool(tools, tools.getArray().size(), "get_profiling_setup",
+            "What is set up for remote profiling: the saved SSH connections and "
+            "whether each has a saved password, the saved launch profiles of every "
+            "profiler, recently profiled remote programs, and what the profiler "
+            "launcher holds and is doing now. Call it when you need to know what "
+            "exists before running or asking anything.",
+            setup_params);
+
+    jt::Json connection_params = ObjectParams();
+    AddParam(connection_params, "host", "string", "Host name or address of the machine.");
+    AddParam(connection_params, "user", "string", "The user's login name on it.");
+    AddParam(connection_params, "port", "string", "SSH port. Defaults to 22.");
+    AddParam(connection_params, "key_file", "string",
+             "Path to a private key file on this computer, if the user logs in with "
+             "one.");
+    AddParam(connection_params, "name", "string",
+             "A short name to save the connection under. Defaults to user@host.");
+    connection_params["required"][0]       = "host";
+    connection_params["required"][1]       = "user";
+    connection_params["additionalProperties"] = false;
+    AddTool(tools, tools.getArray().size(), "add_ssh_connection",
+            "Save a new SSH connection, for a machine get_profiling_setup does not "
+            "list. Opens Optiq's connection form filled in with these details; the "
+            "user types any password or key passphrase into that form, which keeps "
+            "it in the system credential store, and saves. Waits for them and says "
+            "whether they saved it. Use only details the user gave, and ask for a "
+            "missing host or user first.",
+            connection_params);
+
+    jt::Json profile_params = ObjectParams();
+    AddParam(profile_params, "profile", "string",
+             "Exact name of a saved launch profile to start from. Omit for a new run.");
+    AddParam(profile_params, "profiler", "string",
+             "For a new run: rocprofv3, the default, for a timeline trace of the whole "
+             "program; rocprof-compute for one kernel's hardware counters, the deeper "
+             "dive once a trace has shown which kernel matters.");
+    profile_params["properties"]["profiler"]["enum"] =
+        MakeStringEnum({ "rocprofv3", "rocprof-compute" });
+    AddParam(profile_params, "kernel", "string",
+             "rocprof-compute only: the kernel to collect counters for, by its name in "
+             "the trace. Its function name is enough.");
+    AddParam(profile_params, "executable", "string",
+             "Path of the program on the remote machine, as one path, not a command "
+             "line. Needed for a new rocprofv3 run; a rocprof-compute run without one "
+             "reuses the program, arguments and machine set up last. With a profile it "
+             "replaces the profile's.");
+    AddParam(profile_params, "arguments", "string",
+             "The program's own arguments, exactly as the user gave them.");
+    AddParam(profile_params, "output_directory", "string",
+             "Remote folder for the results. A new profile defaults to optiq-results "
+             "in the remote home folder.");
+    AddParam(profile_params, "connection_name", "string",
+             "Exact name of a saved SSH connection. Can be omitted when only one is "
+             "saved, or when the profile names one.");
+    AddParam(profile_params, "tools_directory", "string",
+             "Remote folder holding the ROCm profiler tools, when they are not on "
+             "the remote PATH. Saved for that connection.");
+    AddParam(profile_params, "save_as", "string",
+             "A new launch profile name to save this setup under, so it can be "
+             "reused by name. Only when the user wants it kept.");
+    profile_params["additionalProperties"] = false;
+    AddTool(tools, tools.getArray().size(), "prepare_remote_profile",
+            "Set a run on a remote machine up without running it, from a saved "
+            "launch profile or as a new run. Returns the exact command and whether it "
+            "is ready to run. Only for when the user wants it set up or saved but not "
+            "run; run_remote_profile sets up and runs in one call. Use only values the "
+            "user gave or get_profiling_setup showed.",
+            profile_params);
+
+    jt::Json test_params = ObjectParams();
+    AddParam(test_params, "connection_name", "string",
+             "Exact name of a saved SSH connection. Defaults to the one the launcher "
+             "uses, or the only one saved.");
+    test_params["additionalProperties"] = false;
+    AddTool(tools, tools.getArray().size(), "test_ssh_connection",
+            "Connect to a saved SSH connection and log in, running nothing, and say "
+            "whether that worked or why not. Optiq asks for any password it lacks in a "
+            "secure prompt, and macOS may ask the user to allow local network access. "
+            "Waits for the answer.",
+            test_params);
+
+    jt::Json run_params = profile_params;
+    AddParam(run_params, "analyze", "boolean",
+             "Whether you analyze the trace once it opens. Defaults to true; false when "
+             "the user only wants the capture.");
+    AddTool(tools, tools.getArray().size(), "run_remote_profile",
+            "Profile on a remote machine in one call: sets up the named saved launch "
+            "profile or program, with the same fields as prepare_remote_profile, or "
+            "runs what is already set up when given none. A launch profile the user "
+            "saved, run exactly as saved, starts at once; anything new or changed "
+            "runs only once the user confirms its exact command. Any password Optiq "
+            "lacks is asked for in a secure prompt. A rocprof-compute run captures, "
+            "then analyzes the capture into a database. Waits until the run ends and "
+            "its trace is open in a new tab, where this conversation continues, then "
+            "reports how it went. Only call it when the user asked to run or profile.",
+            run_params);
+}
+
 }  // namespace
 
 // Every registered tool name, for telling the model when it invents one.
@@ -193,16 +308,25 @@ AssistantToolNameList(bool is_compute)
             first = false;
             out << label.name;
         }
-        return out.str();
     }
-    for(const AssistantToolLabel& label : ASSISTANT_TOOL_LABELS)
+    else
     {
-        if(!first)
+        for(const AssistantToolLabel& label : ASSISTANT_TOOL_LABELS)
         {
-            out << ", ";
+            if(!first)
+            {
+                out << ", ";
+            }
+            first = false;
+            out << label.name;
         }
-        first = false;
-        out << label.name;
+    }
+    if constexpr(ASSISTANT_REMOTE_PROFILING_ENABLED)
+    {
+        for(const AssistantToolLabel& label : ASSISTANT_PROFILING_TOOL_LABELS)
+        {
+            out << ", " << label.name;
+        }
     }
     return out.str();
 }
@@ -719,6 +843,10 @@ MakeAssistantToolsJson()
             script_params);
 #endif
 
+    if constexpr(ASSISTANT_REMOTE_PROFILING_ENABLED)
+    {
+        AddProfilingTools(tools);
+    }
     return tools;
 }
 
@@ -941,6 +1069,10 @@ MakeAssistantComputeToolsJson()
             "is a weak thing to offer.",
             next_params);
 
+    if constexpr(ASSISTANT_REMOTE_PROFILING_ENABLED)
+    {
+        AddProfilingTools(tools);
+    }
     return tools;
 }
 
@@ -963,12 +1095,37 @@ BuildAssistantToolsJson(bool is_compute)
     return tools;
 }
 
+jt::Json
+BuildAssistantRemoteSetupToolsJson()
+{
+    static const jt::Json setup_tools = [] {
+        jt::Json tools;
+        tools.setArray();
+        if constexpr(ASSISTANT_REMOTE_PROFILING_ENABLED)
+        {
+            AddProfilingTools(tools);
+        }
+        return tools;
+    }();
+    return setup_tools;
+}
+
 // The line the panel shows under the transcript while a tool runs. Searches
 // both sets: the panel labels whatever the model called, and a name means the
 // same thing whichever trace is in front.
 std::string
 AssistantToolStatusLabel(const std::string& tool_name)
 {
+    if constexpr(ASSISTANT_REMOTE_PROFILING_ENABLED)
+    {
+        for(const AssistantToolLabel& label : ASSISTANT_PROFILING_TOOL_LABELS)
+        {
+            if(tool_name == label.name)
+            {
+                return label.status;
+            }
+        }
+    }
     for(const AssistantToolLabel& label : ASSISTANT_TOOL_LABELS)
     {
         if(tool_name == label.name)

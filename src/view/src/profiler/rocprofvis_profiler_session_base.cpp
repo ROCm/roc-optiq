@@ -186,6 +186,33 @@ ProfilerSessionBase::GetTraceFilePath(std::string& out) const
     return kRocProfVisResultSuccess;
 }
 
+rocprofvis_result_t
+ProfilerSessionBase::GetArtifactPath(std::string& out) const
+{
+    if(m_profiler == nullptr)
+    {
+        return kRocProfVisResultNotAvailable;
+    }
+
+    uint32_t            length = 0;
+    rocprofvis_result_t result =
+        rocprofvis_profiler_get_artifact_path(m_profiler, nullptr, &length);
+    if(result != kRocProfVisResultSuccess || length == 0)
+    {
+        return result == kRocProfVisResultSuccess ? kRocProfVisResultNotAvailable : result;
+    }
+
+    std::vector<char> buffer(static_cast<size_t>(length) + 1, '\0');
+    result = rocprofvis_profiler_get_artifact_path(m_profiler, buffer.data(), &length);
+    if(result != kRocProfVisResultSuccess)
+    {
+        return result;
+    }
+
+    out.assign(buffer.data(), length);
+    return kRocProfVisResultSuccess;
+}
+
 void
 ProfilerSessionBase::ClearOutput()
 {

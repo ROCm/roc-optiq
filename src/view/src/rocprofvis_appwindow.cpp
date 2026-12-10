@@ -1087,7 +1087,7 @@ AppWindow::GetTabContainer() const
     return m_tab_container;
 }
 
-void
+std::string
 AppWindow::OpenFile(std::string file_path)
 {
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
@@ -1096,21 +1096,23 @@ AppWindow::OpenFile(std::string file_path)
     if(m_compare_files_dialog->IsOpen())
     {
         m_compare_files_dialog->AddDroppedFile(file_path);
-        return;
+        return std::string();
     }
 #endif
 
     spdlog::info("Opening file: {}", file_path);
 
+    std::string              opened_id;
     std::unique_ptr<Project> project = std::make_unique<Project>();
     switch(project->Open(file_path))
     {
         case Project::OpenResult::Success:
         {
+            opened_id = project->GetID();
             TabItem tab =
                 TabItem{ project->GetName(), project->GetID(), project->GetView(), true };
             m_tab_container->AddTab(std::move(tab));
-            m_tab_container->SetActiveTab(project->GetID());            
+            m_tab_container->SetActiveTab(project->GetID());
             m_projects[project->GetID()] = std::move(project);
             SettingsManager::GetInstance().AddRecentFile(file_path);
             break;
@@ -1124,6 +1126,7 @@ AppWindow::OpenFile(std::string file_path)
                                   (existing ? existing->GetName() : file_path) +
                                   "\".\n\nSwitched to the existing tab.");
             m_tab_container->SetActiveTab(file_path);
+            opened_id = file_path;
             break;
         }
         default:
@@ -1132,6 +1135,7 @@ AppWindow::OpenFile(std::string file_path)
             break;
         }
     }
+    return opened_id;
 }
 
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
@@ -2283,18 +2287,34 @@ AppWindow::RenderDebugOuput()
 
 #ifdef ROCPROFVIS_ENABLE_PROFILER
 // TEMPORARY (profiler launch): remove guard when the feature graduates.
-void
-AppWindow::ShowProfilerLauncher()
+ProfilerLauncherDialog&
+AppWindow::GetOrCreateProfilerLauncher()
 {
-    // Create dialog if it doesn't exist (lazy initialization)
     // Dialog owns its own DataProvider - not tied to any specific trace
-    if (!m_profiler_launcher_dialog)
+    if(!m_profiler_launcher_dialog)
     {
         m_profiler_launcher_dialog = std::make_unique<ProfilerLauncherDialog>(this);
     }
-
-    m_profiler_launcher_dialog->Show();
+    return *m_profiler_launcher_dialog;
 }
+
+void
+AppWindow::ShowProfilerLauncher()
+{
+    GetOrCreateProfilerLauncher().Show();
+}
+
+#    if defined(ROCPROFVIS_ENABLE_REMOTE) && defined(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+ProfilerLauncherDialog*
+AppWindow::AssistantProfilerLauncher()
+{
+    if(m_shutdown_requested || m_disable_app_interaction)
+    {
+        return nullptr;
+    }
+    return &GetOrCreateProfilerLauncher();
+}
+#    endif
 #endif  // ROCPROFVIS_ENABLE_PROFILER
 
 void

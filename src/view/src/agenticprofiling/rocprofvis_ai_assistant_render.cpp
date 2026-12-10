@@ -1501,12 +1501,22 @@ AssistantPanel::RenderTranscript()
 
     if(conversation.lines.empty())
     {
+        const bool remote_setup =
+            ASSISTANT_REMOTE_PROFILING_ENABLED && m_view_project_id.empty();
         ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextMain));
-        ImGui::TextWrapped("Ask about this trace, or press Explain this view below.");
+        ImGui::TextWrapped("%s", remote_setup
+                                    ? "Say \"let's profile\" to set up and run a remote "
+                                      "profile."
+                                    : "Ask about this trace, or press Explain this view below.");
         ImGui::PopStyleColor();
         ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextDim));
-        ImGui::TextWrapped(
-            "I read the timeline overview first, then dig into whatever looks worst.");
+        ImGui::TextWrapped("%s", remote_setup
+                                    ? "I reuse your saved connections and launch profiles, "
+                                      "ask before running anything new, and carry this "
+                                      "conversation into the trace once it opens. Passwords "
+                                      "go in Optiq's secure form, never the chat."
+                                    : "I read the timeline overview first, then dig into "
+                                      "whatever looks worst.");
         ImGui::PopStyleColor();
     }
 
@@ -1709,6 +1719,11 @@ AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index
 void
 AssistantPanel::RenderSuggestedActions()
 {
+    if(ASSISTANT_REMOTE_PROFILING_ENABLED && m_view_project_id.empty())
+    {
+        return;
+    }
+
     SettingsManager& settings = SettingsManager::GetInstance();
     const AssistantProvider* provider = settings.GetActiveAssistantProvider();
     const bool configured =
@@ -1925,13 +1940,17 @@ AssistantPanel::ClearConversation()
     {
         ResetTurn();
     }
-    Conversation& conversation = ViewConversation();
-    conversation.lines.clear();
-    conversation.message_views.clear();
-    conversation.input.clear();
-    conversation.next_steps.clear();
-    ResetHistory(conversation);
-    ClearTokenUsage(conversation);
+    if(m_follow_up_project_id == m_view_project_id)
+    {
+        m_follow_up_project_id.clear();
+    }
+    // A fresh conversation for this tab alone, so another tab the old one
+    // continues in keeps it.
+    m_conversations[m_view_project_id] = std::make_shared<Conversation>();
+    if(m_turn_conversation_project == m_view_project_id)
+    {
+        m_turn_conversation.reset();
+    }
 }
 
 void
@@ -1941,7 +1960,8 @@ AssistantPanel::RenderComposer()
     const ImGuiStyle&          style        = settings.GetDefaultStyle();
     Conversation&              conversation = ViewConversation();
     const AssistantToolContext view         = MakeAssistantToolContext(m_view_project_id);
-    const bool                 can_ask      = CanAskTrace(view);
+    const bool remote_setup = ASSISTANT_REMOTE_PROFILING_ENABLED && m_view_project_id.empty();
+    const bool can_ask      = remote_setup || CanAskTrace(view);
 
     // Measured to the end of the card, so RenderTranscript can reserve exactly
     // this much on the next frame.
@@ -1977,7 +1997,7 @@ AssistantPanel::RenderComposer()
     }
     else if(view.data_provider == nullptr)
     {
-        hint = "Open a trace...";
+        hint = remote_setup ? "Let's profile..." : "Open a trace...";
     }
 
     ImGuiInputTextFlags input_flags = ImGuiInputTextFlags_None;

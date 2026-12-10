@@ -305,7 +305,8 @@ rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_isa_lines_async(rocp
  * lines for a specific kernel and source file asynchronously. The future's result is
  * kRocProfVisResultNotSupported when the trace's compute schema predates PC sampling.
  * @param controller The controller
- * @param args Input arguments (kernel id, source file id; 0 selects the first file)
+ * @param args Kernel ID and source file UUID. Zero selects the first kernel file,
+ * or the first workload file when the kernel has no files.
  * @param result The future to wait on
  * @param output The PC sampling handle to write to
  * @returns kRocProfVisResultSuccess or an error code.
@@ -327,6 +328,20 @@ rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_source_async(
  * @returns kRocProfVisResultSuccess or an error code.
  */
 rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_stalls_async(
+    rocprofvis_controller_t* controller, rocprofvis_controller_arguments_t* args,
+    rocprofvis_controller_future_t* result, rocprofvis_handle_t* output);
+
+/*
+ * Fetch the workload's source files and stored source-line sample states, stall
+ * reasons, and lookups. A trace with source files but no source-line sampling
+ * completes successfully with empty sampling rows. Completed groups are cached.
+ * @param controller The compute controller.
+ * @param args Input arguments containing kRPVControllerPcSamplingArgsWorkloadId.
+ * @param result The future to wait on.
+ * @param output The handle from kRPVControllerWorkloadSourceSampling for this workload.
+ * @returns kRocProfVisResultSuccess or an error code.
+ */
+rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_workload_source_async(
     rocprofvis_controller_t* controller, rocprofvis_controller_arguments_t* args,
     rocprofvis_controller_future_t* result, rocprofvis_handle_t* output);
 

@@ -26,6 +26,7 @@ class Workload;
 class MetricsContainer;
 class MetricID;
 class PcSampling;
+class WorkloadSourceSampling;
 class Table;
 class ComputePivotTable;
 
@@ -67,6 +68,8 @@ public:
                                                    PcSampling& output);
     rocprofvis_result_t AsyncFetchPcSamplingStalls(Arguments& args, Future& future,
                                                    PcSampling& output);
+    rocprofvis_result_t AsyncFetchWorkloadSourceSampling(
+        Arguments& args, Future& future, WorkloadSourceSampling& output);
 
 private:
     class MetricID
@@ -94,6 +97,8 @@ private:
     typedef std::function<void(const QueryDataStore&)> QueryCallback;
 
     rocprofvis_result_t LoadRocpd(Future* future);
+    Workload* FindWorkload(uint64_t workload_id) const;
+    Workload* FindKernelWorkload(uint64_t kernel_id) const;
 
     rocprofvis_dm_result_t FetchMetadata(rocprofvis_dm_database_t db,
                                          rocprofvis_db_future_t   db_future);
@@ -121,12 +126,12 @@ private:
 
     rocprofvis_dm_result_t FetchPcSampleStates(rocprofvis_dm_database_t db,
                                                Future*                  future,
-                                               uint64_t                 kernel_id,
+                                               uint64_t                 owner_id,
                                                PcSampling&              output);
 
     rocprofvis_dm_result_t FetchStalls(rocprofvis_dm_database_t db,
                                        Future*                  future,
-                                       uint64_t                 kernel_id,
+                                       uint64_t                 owner_id,
                                        PcSampling&              output);
 
     rocprofvis_dm_result_t FetchInstructionSamples(rocprofvis_dm_database_t db,
@@ -135,12 +140,17 @@ private:
                                                    PcSampling&              output);
 
     rocprofvis_dm_result_t FetchSourceFiles(rocprofvis_dm_database_t db, Future* future,
-                                            uint64_t kernel_id, PcSampling& output);
+                                            uint64_t owner_id, PcSampling& output);
+    rocprofvis_dm_result_t FetchWorkloadSourceFiles(
+        rocprofvis_dm_database_t db, Future* future, uint64_t workload_id,
+        WorkloadSourceSampling& output);
 
-    rocprofvis_dm_result_t FetchSourceFileLines(rocprofvis_dm_database_t db,
-                                                Future*                  future,
-                                                uint64_t                 source_file_uuid,
-                                                PcSampling&              output);
+    rocprofvis_dm_result_t FetchSourceFileLines(
+        rocprofvis_dm_database_t db, Future* future, uint64_t source_file_uuid,
+        Workload* workload, PcSampling& output);
+    rocprofvis_dm_result_t QuerySourceFileLines(
+        rocprofvis_dm_database_t db, Future* future, uint64_t source_file_uuid,
+        PcSampling& output);
 
     rocprofvis_dm_result_t FetchPcSamplingIsaData(rocprofvis_dm_database_t db,
                                                   Future* future, uint64_t kernel_id,
@@ -150,7 +160,7 @@ private:
                                                      uint64_t    source_file_uuid,
                                                      PcSampling& output);
     rocprofvis_dm_result_t FetchPcSamplingStallData(rocprofvis_dm_database_t db,
-                                                    Future* future, uint64_t kernel_id,
+                                                    Future* future, uint64_t owner_id,
                                                     bool include_instruction_samples,
                                                     PcSampling& output);
     void StorePcSamplingRows(PcSampling&           output,

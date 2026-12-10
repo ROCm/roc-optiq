@@ -34,6 +34,16 @@ Workload::~Workload()
     }
 }
 
+uint64_t Workload::GetId() const
+{
+    return m_id;
+}
+
+WorkloadSourceSampling& Workload::GetSourceSampling()
+{
+    return m_source_sampling;
+}
+
 rocprofvis_controller_object_type_t Workload::GetType(void) 
 {
     return kRPVControllerObjectTypeWorkload;
@@ -66,7 +76,7 @@ rocprofvis_result_t Workload::GetUInt64(rocprofvis_property_t property, uint64_t
             }
             case kRPVControllerWorkloadId:
             {
-                *value = (uint64_t)m_id;
+                *value = GetId();
                 result = kRocProfVisResultSuccess;
                 break;
             }
@@ -342,7 +352,7 @@ rocprofvis_result_t Workload::GetObject(rocprofvis_property_t property, uint64_t
             }
             case kRPVControllerWorkloadSourceSampling:
             {
-                *value = reinterpret_cast<rocprofvis_handle_t*>(&m_source_sampling);
+                *value = reinterpret_cast<rocprofvis_handle_t*>(&GetSourceSampling());
                 result = kRocProfVisResultSuccess;
                 break;
             }

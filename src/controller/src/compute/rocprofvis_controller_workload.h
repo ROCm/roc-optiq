@@ -25,6 +25,9 @@ public:
 
     virtual ~Workload();
 
+    uint64_t GetId() const;
+    WorkloadSourceSampling& GetSourceSampling();
+
     rocprofvis_controller_object_type_t GetType(void) final;
 
     rocprofvis_result_t GetUInt64(rocprofvis_property_t property, uint64_t index, uint64_t* value) final;

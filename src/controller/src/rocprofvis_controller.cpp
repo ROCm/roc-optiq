@@ -49,6 +49,8 @@ typedef Reference<rocprofvis_controller_summary_metrics_t, SummaryMetrics, kRPVC
 typedef Reference<rocprofvis_controller_t, ComputeTrace, kRPVControllerObjectTypeControllerCompute> ComputeTraceRef;
 typedef Reference<rocprofvis_controller_t, MetricsContainer, kRPVControllerObjectTypeMetricsContainer> MetricsContainerRef;
 typedef Reference<rocprofvis_handle_t, PcSampling, kRPVControllerObjectTypePCSampling> PcSamplingRef;
+typedef Reference<rocprofvis_handle_t, Handle, kRPVControllerObjectTypeWorkloadSourceSampling>
+    WorkloadSourceSamplingRef;
 #ifdef ROCPROFVIS_ENABLE_REMOTE
 typedef Reference<rocprofvis_controller_connection_t, SshConnection, kRPVControllerObjectTypeRemoteConnection > ConnectionRef;
 #endif
@@ -582,6 +584,24 @@ rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_stalls_async(
     if(trace.IsValid() && args_ref.IsValid() && future.IsValid() && pc_sampling.IsValid())
     {
         error = trace->AsyncFetchPcSamplingStalls(*args_ref, *future, *pc_sampling);
+    }
+    return error;
+}
+
+rocprofvis_result_t rocprofvis_controller_pc_sampling_fetch_workload_source_async(
+    rocprofvis_controller_t* controller, rocprofvis_controller_arguments_t* args,
+    rocprofvis_controller_future_t* result, rocprofvis_handle_t* output)
+{
+    rocprofvis_result_t error = kRocProfVisResultInvalidArgument;
+    RocProfVis::Controller::ComputeTraceRef trace(controller);
+    RocProfVis::Controller::ArgumentsRef args_ref(args);
+    RocProfVis::Controller::FutureRef future(result);
+    RocProfVis::Controller::WorkloadSourceSamplingRef source_sampling(output);
+    if(trace.IsValid() && args_ref.IsValid() && future.IsValid() && source_sampling.IsValid())
+    {
+        error = trace->AsyncFetchWorkloadSourceSampling(
+            *args_ref, *future,
+            static_cast<RocProfVis::Controller::WorkloadSourceSampling&>(*source_sampling));
     }
     return error;
 }

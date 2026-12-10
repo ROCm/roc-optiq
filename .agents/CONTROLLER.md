@@ -185,13 +185,14 @@ rocprofvis_controller_metric_fetch_async(...);                   // compute metr
 rocprofvis_controller_create_analysis_view_async(...);           // analytic views (placeholder)
 ```
 
-PC-sampling data has three layer-specific fetchers. ISA View uses them so
-optional source and sampling-state data do not block the initial ISA display:
+Kernel PC-sampling data has three layer-specific fetchers so the initial ISA
+display can load independently of source and sampling-state data.
 
 ```c
 rocprofvis_controller_pc_sampling_fetch_isa_lines_async(...); // ISA dependencies + lines
 rocprofvis_controller_pc_sampling_fetch_source_async(...);    // source metadata/correlation/lines
-rocprofvis_controller_pc_sampling_fetch_stalls_async(...);    // states/reasons + optional instruction samples
+rocprofvis_controller_pc_sampling_fetch_stalls_async(...);    // instruction states/reasons and optional samples
+rocprofvis_controller_pc_sampling_fetch_workload_source_async(...); // workload files and source-line states/reasons
 ```
 
 Two more async surface APIs sit on the controller handle directly,
@@ -972,16 +973,18 @@ rocprofvis_result_t AsyncFetch(Table&, Arguments&, Future&, Array&);
 
 PC sampling uses `AsyncFetchPcSamplingIsaData`,
 `AsyncFetchPcSamplingSource`, and `AsyncFetchPcSamplingStalls` for the three
-on-demand layers. Each schedules a controller `Job`, locks only its layer on
-the kernel-owned `PcSampling` handle, and calls the corresponding synchronous
-stage helper. The helper creates model DB futures through `ExecuteQuery`, adds
-them as dependent controller futures, waits for their result on the worker,
-copies the temporary model table into `QueryDataStore`, and deletes that table.
-The job's result goes through `PcSamplingJobResult`: the model answers
-`kRocProfVisDmResultNotSupported` for a compute schema older than 2.2, and
-that comes back as `kRocProfVisResultNotSupported` rather than
-`kRocProfVisResultUnknownError`, so the View can tell a trace that cannot hold
-PC samples from a read that failed.
+kernel layers, plus `AsyncFetchWorkloadSourceSampling` for workload files and
+stored source-line sampling. Each schedules a controller `Job`. Kernel jobs
+lock the relevant layer on their `PcSampling` handle. The kernel source job
+also takes the workload source-layer lock when it reads or fills the line
+cache. The workload job takes the source-layer lock for file discovery, then
+takes the stalls-layer lock for the states and stall details.
+
+The fetch helpers create model DB futures through `ExecuteQuery`, add them as
+dependent controller futures, wait for their result on the worker, copy the
+temporary model table into `QueryDataStore`, and delete that table.
+`PcSamplingJobResult` passes `kRocProfVisDmResultNotSupported` through as
+`kRocProfVisResultNotSupported` for a compute schema older than 2.2.
 
 Internal helper `ExecuteQuery(...)` runs a database query through the
 compute model layer and dispatches rows into a callback. The nested
@@ -1003,9 +1006,18 @@ One profiling run / kernel session. Carries:
 - `std::vector<MetricValueName> m_metric_value_names` - the value-name
   axis for each metric.
 - `std::vector<Kernel*> m_kernels`.
+- `WorkloadSourceSampling m_source_sampling`.
 - `Roofline* m_roofline`.
 
 Property bank: `rocprofvis_controller_workload_properties_t`.
+`kRPVControllerWorkloadSourceSampling` returns the borrowed source-sampling
+handle for this workload. The workload fetch requires
+`kRPVControllerPcSamplingArgsWorkloadId` and the matching handle from the
+same trace. It loads the source-file list and, when available, the
+source-line-owned states, stall reasons, and lookup texts. Source-line
+sampling needs schema 2.5.0 and a `source_line_uuid` column. A database with
+source files and no source-line sampling support completes the sampling
+groups with empty rows. Successful groups are cached for later requests.
 
 ### 6.3 `Kernel` (`rocprofvis_controller_kernel.{h,cpp}`)
 
@@ -1015,35 +1027,24 @@ and `m_has_isa_lines`, which lets the View determine ISA availability
 without eagerly fetching PC-sampling rows. Property bank:
 `rocprofvis_controller_kernel_properties_t`.
 
-Each kernel also owns a `PcSampling` handle. The
-`rocprofvis_controller_pc_sampling_fetch_isa_lines_async` path calls
-`ComputeTrace::AsyncFetchPcSamplingIsaData` to load the code objects, kernel
-symbols, and ISA lines needed for the initial ISA View. The source fetch loads
-source-file metadata, instruction/source mappings, and the requested source
-file's lines. Each instruction/source mapping includes the owning source-file
-UUID so ISA View can switch files for cross-pane navigation. The source-file
-list holds the kernel's own files first and then the other files of its workload,
-in the order the model returns them; any listed file can be requested by UUID.
-Source file ID 0 selects the first available source file, which is one of the
-kernel's own when it has any. A file's lines include its rows without a line
-number, transferred as line 0. The stall fetch independently loads
-PC sample states and stall-reason counts. It also loads instruction-sample
-metadata by default for compatibility, unless the caller sets
-`kRPVControllerPcSamplingArgsIncludeInstructionSamples` to zero. ISA View uses
-that opt-out because it does not consume the metadata. Per-table flags on
-`PcSampling` prevent repeated queries while `m_source_line_cache` stores source
-lines separately by file UUID.
+Each kernel owns a `PcSampling` handle. The ISA fetch loads the code objects,
+kernel symbols, and ISA lines needed for the initial ISA View. The source fetch
+loads the files reached by that kernel and its instruction/source mappings.
+Each mapping includes the owning source-file UUID so ISA View can switch files
+for cross-pane navigation. Any file of the kernel's workload can be requested
+by UUID. Source file ID 0 selects the first kernel file or, if the kernel has
+no files, the first workload file. The workload's source-layer mutex protects
+its file list and the cache keyed by source-file UUID. The selected file's
+cached lines are copied to the kernel handle for the caller. A line with a
+missing line number is transferred as line 0.
 
-A sample state has exactly one owner. `kRPVControllerPCSamplingPcSampleStateInstructionUuid`
-is set for a state of one ISA line of the kernel. Schema 2.5.0 adds states owned
-by a source line and aggregated over the whole workload, for every file of the
-workload; those carry
-`kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0. Both
-kinds arrive in the same state list from the same stall fetch, with their stall
-reasons and lookups. The controller only transfers the owner IDs. It does not
-split, filter, or aggregate by owner; the view decides which rows to show. The
-source-line property reads 0 for every state on older schemas. It is appended to
-the property bank after the completion properties to preserve existing IDs.
+The kernel stall fetch loads instruction-owned states and stall details. It
+also loads instruction-sample metadata by default. ISA View opts out with
+`kRPVControllerPcSamplingArgsIncludeInstructionSamples` set to zero.
+`kRPVControllerPCSamplingPcSampleStateInstructionUuid` identifies the
+instruction on a kernel state. The workload's stored source-line states carry
+`kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0.
+Each handle provides the stall reasons and lookups for its own states.
 
 Sample states retain issued/stalled counts and wave-occupancy / active-thread
 percentages as optional values. The existing percentage `GetDouble` properties
@@ -1053,14 +1054,9 @@ before populating it, so empty SQL cells leave fresh optionals unset. Percentage
 are part of the completed state group and remain available after a stall-detail
 failure or retry. The View performs percentage-range validation and aggregation.
 
-Only `kRPVControllerPcSamplingArgsKernelId` is required by the ISA and stall
-entry points. The stall entry point also accepts the optional
-`kRPVControllerPcSamplingArgsIncludeInstructionSamples` flag, which defaults to
-enabled when omitted. The source entry point additionally requires
-`kRPVControllerPcSamplingArgsSourceFileUuid`; zero selects the first source
-file. `kRPVControllerPcSamplingArgsWorkloadId` remains in the public enum but
-is not read by these controller methods. The View uses its workload ID before
-the call to resolve the workload, kernel, and kernel-owned `PcSampling` handles.
+The kernel fetches require `kRPVControllerPcSamplingArgsKernelId`. The source
+fetch also requires `kRPVControllerPcSamplingArgsSourceFileUuid`. The stall
+fetch accepts the optional instruction-sample flag.
 
 ### 6.4 `Roofline` (`rocprofvis_controller_roofline.{h,cpp}`)
 
@@ -1130,9 +1126,11 @@ DM table after reading it, so the same query runs (and reports) again.
 
 ### 6.7 `PcSampling` (`rocprofvis_controller_pc_sampling.{h,cpp}`)
 
-Object type `kRPVControllerObjectTypePCSampling = 30`. Each `Kernel`
+Object type `kRPVControllerObjectTypePCSampling`. Each `Kernel`
 owns one `PcSampling` handle (accessed via
-`kRPVControllerKernelPcSampling`). Data is split into three independent
+`kRPVControllerKernelPcSampling`). `WorkloadSourceSampling` uses the same
+property bank with the distinct `kRPVControllerObjectTypeWorkloadSourceSampling`
+tag. Kernel data is split into three independent
 layers, each with its own `std::recursive_mutex` so a completed ISA
 pane stays readable while source or stall data loads:
 
@@ -1558,7 +1556,9 @@ NULLs, row replacement, invalid getter arguments, and retained metrics across a
 stall-detail failure and retry.
 Additional schema scenarios remove either or both percentage columns before
 controller loading and verify that sample counts, stall details, and any remaining
-metric are still loaded successfully.
+metric are still loaded successfully. Workload scenarios cover schema-2.5
+source-line ownership, lookup failure and retry, cached line reuse across
+kernels, and successful file discovery on an older schema.
 
 `rocprofvis_controller_test_database.h` provides the shared `TemporaryDatabase`
 utility for PC-sampling and summary fixtures. It owns a copied database file,
@@ -1638,7 +1638,8 @@ free" sequence.
 - `rocprofvis_controller_trace_compute.{h,cpp}` -> `ComputeTrace`.
 - `rocprofvis_controller_workload.{h,cpp}` -> `Workload`.
 - `rocprofvis_controller_kernel.{h,cpp}` -> `Kernel`.
-- `rocprofvis_controller_pc_sampling.{h,cpp}` -> `PcSampling` (three-layer PC sampling data; owned by `Kernel`).
+- `rocprofvis_controller_pc_sampling.{h,cpp}` -> `PcSampling` for kernels and
+  `WorkloadSourceSampling` for workload files, stored source-line sampling, and the file-line cache.
 - `rocprofvis_controller_roofline.{h,cpp}` -> `Roofline`.
 - `rocprofvis_controller_metrics_container.{h,cpp}` -> `MetricsContainer`.
 - `rocprofvis_controller_table_compute.{h,cpp}` -> `ComputeTable`

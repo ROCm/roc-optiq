@@ -138,8 +138,7 @@ struct SourceFile
     std::vector<SourceLine> source_lines;
 };
 
-// How far one layer of a kernel's PC samples has got. A layer can come back
-// empty, so emptiness alone cannot say whether it was ever read.
+// A sampling layer can return an empty result after a successful read.
 enum class PcSamplingLayerState : uint32_t
 {
     kNotRead,
@@ -150,18 +149,24 @@ enum class PcSamplingLayerState : uint32_t
     kUnsupported
 };
 
+struct WorkloadSourceSamplingData
+{
+    std::vector<SourceFile>                source_files;
+    std::vector<PcSampleState>              source_line_sample_states;
+    std::vector<PcSampleStallReason>        pc_sample_stall_reasons;
+    std::vector<PcSampleStallReasonLookup>  pc_sample_stall_reason_lookups;
+    PcSamplingLayerState                   state = PcSamplingLayerState::kNotRead;
+};
+
 struct PcSamplingData
 {
     std::vector<CodeObjectStore>            code_objects;
     std::unordered_map<uint64_t, std::string> instruction_type_lookup_map;
+    // Source files reached by this kernel's instructions.
     std::vector<SourceFile>                 source_files;
     std::vector<InstructionSourceLine>      instruction_source_lines;
     // States owned by an instruction of this kernel.
     std::vector<PcSampleState>              pc_sample_states;
-    // States the trace stores per source line for the whole workload. Empty
-    // when the trace has none (schema before 2.5.0).
-    std::vector<PcSampleState>              source_line_sample_states;
-    // Reasons of both kinds of state, matched by state UUID.
     std::vector<PcSampleStallReason>        pc_sample_stall_reasons;
     std::vector<PcSampleStallReasonLookup>  pc_sample_stall_reason_lookups;
     // Completion is independent of row count: an empty successful query is loaded.
@@ -247,6 +252,7 @@ struct WorkloadInfo
     std::unordered_map<uint32_t, KernelInfo> kernels;
     std::vector<const KernelInfo*>           ordered_kernels;  // built from map values; never null
     Roofline                                 roofline;
+    WorkloadSourceSamplingData               source_sampling_data;
 };
 
 // Trace-level compute_metadata describing the profiler that produced the database.

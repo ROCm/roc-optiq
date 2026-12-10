@@ -5734,19 +5734,11 @@ DataProvider::LoadPcSamplingStates(KernelInfo& kernel, rocprofvis_handle_t* pc_h
         pc_handle, kRPVControllerPCSamplingNumPcSampleStates, 0,
         &num_sampling_states);
 
-    // The controller hands over both kinds of state in one list. Keep them
-    // apart here so the per-instruction consumers never see a source-line row.
-    PcSamplingData& data = kernel.pc_sampling_data;
-    data.pc_sample_states.clear();
-    data.source_line_sample_states.clear();
-    data.pc_sample_states.reserve(num_sampling_states);
+    std::vector<PcSampleState>& states = kernel.pc_sampling_data.pc_sample_states;
+    states.resize(num_sampling_states);
     for(uint64_t i = 0; i < num_sampling_states; i++)
     {
-        PcSampleState state = read_pc_sample_state(pc_handle, i);
-        std::vector<PcSampleState>& owner_states = state.source_line_uuid != 0
-                                                       ? data.source_line_sample_states
-                                                       : data.pc_sample_states;
-        owner_states.push_back(std::move(state));
+        states[i] = read_pc_sample_state(pc_handle, i);
     }
 }
 
@@ -6397,7 +6389,6 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     else
                     {
                         data.pc_sample_states.clear();
-                        data.source_line_sample_states.clear();
                     }
                     if(data.stall_details_loaded)
                     {

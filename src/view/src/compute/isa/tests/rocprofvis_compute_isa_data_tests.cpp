@@ -1263,25 +1263,26 @@ TEST_CASE("The maximum representable reason count remains valid at the boundary"
     CHECK(isa[0].stall_reasons[0].bar_share == 1.0);
 }
 
-static PcSamplingData
-make_source_line_state_data()
+static WorkloadSourceSamplingData
+make_workload_source_sampling_data()
 {
-    // Line 101 holds a stored whole-workload state that is larger than the
-    // kernel's own 150 samples; line 102 has kernel samples and no stored state.
-    PcSamplingData data            = make_source_sampling_data();
+    // Line 101 holds a stored state with 400 samples. The kernel attributes
+    // 150 samples to line 101 and 75 to line 102.
+    WorkloadSourceSamplingData data;
     data.source_line_sample_states = { { 11, 0, 400, 100, 300, 50.0, 80.0, 101 },
                                        { 12, 0, 7, 7, 0, {}, {}, 201 } };
-    data.pc_sample_stall_reasons.push_back({ 11, 2, 200 });
-    data.pc_sample_stall_reasons.push_back({ 11, 3, 100 });
+    data.pc_sample_stall_reasons = { { 11, 12, 200 }, { 11, 13, 100 } };
+    data.pc_sample_stall_reason_lookups = { { 12, "ALU_DEPENDENCY" }, { 13, "WAITCNT" } };
     return data;
 }
 
 TEST_CASE("Workload scope shows the stored source-line states without summing",
           "[isa][source][scope]")
 {
-    using Scope                 = IsaDataBuilder::SourceSamplingScope;
-    const PcSamplingData data     = make_source_line_state_data();
-    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data = make_source_sampling_data();
+    const WorkloadSourceSamplingData workload_data = make_workload_source_sampling_data();
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
     REQUIRE(prepared.has_source_line_states);
     CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
           Scope::kWorkload);
@@ -1319,9 +1320,10 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
 TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows alone",
           "[isa][source][scope]")
 {
-    using Scope                 = IsaDataBuilder::SourceSamplingScope;
-    const PcSamplingData data     = make_source_line_state_data();
-    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data = make_source_sampling_data();
+    const WorkloadSourceSamplingData workload_data = make_workload_source_sampling_data();
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
     auto                 rows     = IsaDataBuilder::BuildSourceLines(data, 11);
     auto                 isa      = IsaDataBuilder::BuildInstructions(data, 1);
     const uint64_t       hottest_instruction =
@@ -1341,11 +1343,8 @@ TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows
                                                Scope::kWorkload) == 400);
     CHECK(rows[0].sample_counts.total_count == 400);
 
-    PcSamplingData without_stored = data;
-    without_stored.source_line_sample_states.clear();
-    auto isa_without = IsaDataBuilder::BuildInstructions(without_stored, 1);
-    CHECK(IsaDataBuilder::UpdateSampling(
-              isa_without, IsaDataBuilder::PrepareSampling(without_stored)) ==
+    auto isa_without = IsaDataBuilder::BuildInstructions(data, 1);
+    CHECK(IsaDataBuilder::UpdateSampling(isa_without, IsaDataBuilder::PrepareSampling(data)) ==
           hottest_instruction);
     REQUIRE(isa.size() == isa_without.size());
     for(size_t i = 0; i < isa.size(); i++)
@@ -1360,21 +1359,24 @@ TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows
 TEST_CASE("Kernel source files are the ones its instructions reach",
           "[isa][source][files]")
 {
-    // The source list holds every file of the workload. Files 11 and 12 are
-    // reached by this kernel's frames; file 13 belongs to another kernel.
-    PcSamplingData data = make_source_sampling_data();
-    data.source_files.push_back({ 13, "other_kernel.cpp", { { 301, 1, "shared();" } } });
+    // Files 11 and 12 are reached by this kernel's frames. File 13 belongs to
+    // the workload and can show the stored state of its line.
+    const PcSamplingData data = make_source_sampling_data();
+    WorkloadSourceSamplingData workload_data;
+    workload_data.source_files = { { 13, "other_kernel.cpp", { { 301, 1, "shared();" } } } };
+    workload_data.source_line_sample_states = { { 21, 0, 90, 30, 60, {}, {}, 301 } };
     const std::unordered_set<uint64_t> kernel_files =
         IsaDataBuilder::BuildKernelSourceFiles(data);
     CHECK(kernel_files == std::unordered_set<uint64_t>{ 11, 12 });
+    CHECK(IsaDataBuilder::BuildSourceLines(data, 13).empty());
 
-    // A file of another kernel has no kernel samples and still shows the
-    // stored whole-workload state of its lines.
-    using Scope                    = IsaDataBuilder::SourceSamplingScope;
-    data.source_line_sample_states = { { 21, 0, 90, 30, 60, {}, {}, 301 } };
-    const auto prepared            = IsaDataBuilder::PrepareSampling(data);
-    auto       rows                = IsaDataBuilder::BuildSourceLines(data, 13);
-    REQUIRE(rows.size() == 1);
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
+    const SourceLine& line = workload_data.source_files.front().source_lines.front();
+    std::vector<IsaDataBuilder::SourceRow> rows(1);
+    rows.front().id = line.source_line_uuid;
+    rows.front().line_number = line.line_number;
+    rows.front().content = line.content;
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 13, prepared,
                                                Scope::kWorkload) == 90);
     CHECK(rows[0].sample_counts.total_count == 90);
@@ -1393,9 +1395,10 @@ TEST_CASE("Samples without a line number are summed per file and scope",
     PcSamplingData data = make_source_sampling_data();
     data.instruction_source_lines.push_back({ 60, 0, 11, 5 });
     data.pc_sample_states.push_back({ 6, 60, 40, 10, 30 });
-    data.source_line_sample_states = { { 31, 0, 700, 200, 500, {}, {}, 104 },
-                                       { 32, 0, 900, 900, 0, {}, {}, 101 } };
-    const auto prepared = IsaDataBuilder::PrepareSampling(data);
+    WorkloadSourceSamplingData workload_data;
+    workload_data.source_line_sample_states = { { 31, 0, 700, 200, 500, {}, {}, 104 },
+                                                { 32, 0, 900, 900, 0, {}, {}, 101 } };
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
 
     const IsaDataBuilder::SampleCounts workload =
         IsaDataBuilder::SumUnattributedSourceSamples(data, 11, prepared,
@@ -1420,7 +1423,6 @@ TEST_CASE("Samples without a line number are summed per file and scope",
                                                Scope::kWorkload) == 900);
 
     // Without stored states the workload request reports the kernel's figure.
-    data.source_line_sample_states.clear();
     CHECK(IsaDataBuilder::SumUnattributedSourceSamples(
               data, 11, IsaDataBuilder::PrepareSampling(data), Scope::kWorkload)
               .total_count == 40);

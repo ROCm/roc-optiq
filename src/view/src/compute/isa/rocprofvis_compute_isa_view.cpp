@@ -559,8 +559,15 @@ ComputeIsaView::RefreshCodeWidgets(PcSamplingLayer layer)
         }
         case PcSamplingLayer::kStalls:
         {
+            const WorkloadInfo* workload_info =
+                m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
+            if(!workload_info)
+            {
+                break;
+            }
             m_sample_counts_loaded = data.sample_states_loaded;
-            m_sampling_data = IsaDataBuilder::PrepareSampling(data);
+            m_sampling_data =
+                IsaDataBuilder::PrepareSampling(data, workload_info->source_sampling_data);
             m_isa.widget->UpdateSampling(m_sampling_data);
             m_source.widget->UpdateSampling(data, m_sampling_data);
             break;

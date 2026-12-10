@@ -205,11 +205,11 @@ IsaDataBuilder::SummarizePercentage(const SamplePercentage& value)
 }
 
 std::unordered_map<uint64_t, std::string>
-IsaDataBuilder::BuildStallReasonText(const PcSamplingData& data)
+IsaDataBuilder::BuildStallReasonText(const std::vector<PcSampleStallReasonLookup>& lookups)
 {
     std::unordered_map<uint64_t, std::string> text_by_lookup;
-    text_by_lookup.reserve(data.pc_sample_stall_reason_lookups.size());
-    for(const PcSampleStallReasonLookup& lookup : data.pc_sample_stall_reason_lookups)
+    text_by_lookup.reserve(lookups.size());
+    for(const PcSampleStallReasonLookup& lookup : lookups)
     {
         text_by_lookup.emplace(lookup.pc_sample_stall_reason_lookup_uuid, lookup.text);
     }
@@ -236,12 +236,12 @@ IsaDataBuilder::MergeStallReasonCounts(StallReasonCounts&       total,
 }
 
 IsaDataBuilder::GroupedStallReasonCounts
-IsaDataBuilder::GroupStallReasonCountsBySampleState(const PcSamplingData& data)
+IsaDataBuilder::GroupStallReasonCountsBySampleState(
+    const std::vector<PcSampleStallReason>& reasons, size_t state_count)
 {
     GroupedStallReasonCounts counts_by_sample_state;
-    counts_by_sample_state.reserve(data.pc_sample_states.size() +
-                                   data.source_line_sample_states.size());
-    for(const PcSampleStallReason& reason : data.pc_sample_stall_reasons)
+    counts_by_sample_state.reserve(state_count);
+    for(const PcSampleStallReason& reason : reasons)
     {
         AddStallReasonCount(counts_by_sample_state[reason.pc_sample_state_uuid],
                             reason.pc_sample_stall_reason_lookup_uuid, reason.count);
@@ -614,30 +614,33 @@ IsaDataBuilder::UpdateSourceLocations(std::vector<IsaRow>&  rows,
 }
 
 IsaDataBuilder::PreparedSamplingData
-IsaDataBuilder::PrepareSampling(const PcSamplingData& data)
+IsaDataBuilder::PrepareSampling(const PcSamplingData& data,
+                                const WorkloadSourceSamplingData& workload_data)
 {
+    PreparedSamplingData sampling;
     SampleAggregation instructions =
         AggregateSampleCounts(data.pc_sample_states, &PcSampleState::instruction_uuid);
-    SampleAggregation source_lines = AggregateSampleCounts(
-        data.source_line_sample_states, &PcSampleState::source_line_uuid);
-
-    PreparedSamplingData sampling;
-    sampling.reason_text = BuildStallReasonText(data);
-    const GroupedStallReasonCounts reasons_by_state =
-        GroupStallReasonCountsBySampleState(data);
-    const std::vector<uint64_t> other_wait_lookup_uuids =
-        FindOtherWaitLookupUuids(sampling.reason_text);
+    sampling.reason_text = BuildStallReasonText(data.pc_sample_stall_reason_lookups);
     sampling.reasons_by_instruction = AggregateStallReasonCountsByOwner(
-        reasons_by_state, instructions, &PcSampleState::instruction_uuid,
-        other_wait_lookup_uuids);
-    sampling.reasons_by_source_line = AggregateStallReasonCountsByOwner(
-        reasons_by_state, source_lines, &PcSampleState::source_line_uuid,
-        other_wait_lookup_uuids);
+        GroupStallReasonCountsBySampleState(data.pc_sample_stall_reasons,
+                                            data.pc_sample_states.size()),
+        instructions, &PcSampleState::instruction_uuid,
+        FindOtherWaitLookupUuids(sampling.reason_text));
     sampling.counts_by_instruction  = std::move(instructions.counts_by_owner);
     sampling.metrics_by_instruction = std::move(instructions.metrics_by_owner);
+
+    SampleAggregation source_lines = AggregateSampleCounts(
+        workload_data.source_line_sample_states, &PcSampleState::source_line_uuid);
+    sampling.source_line_reason_text =
+        BuildStallReasonText(workload_data.pc_sample_stall_reason_lookups);
+    sampling.reasons_by_source_line = AggregateStallReasonCountsByOwner(
+        GroupStallReasonCountsBySampleState(workload_data.pc_sample_stall_reasons,
+                                            workload_data.source_line_sample_states.size()),
+        source_lines, &PcSampleState::source_line_uuid,
+        FindOtherWaitLookupUuids(sampling.source_line_reason_text));
     sampling.counts_by_source_line  = std::move(source_lines.counts_by_owner);
     sampling.metrics_by_source_line = std::move(source_lines.metrics_by_owner);
-    sampling.has_source_line_states = !data.source_line_sample_states.empty();
+    sampling.has_source_line_states = !workload_data.source_line_sample_states.empty();
     return sampling;
 }
 
@@ -910,12 +913,14 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     uint64_t hottest_source_samples = 0;
     if(!rows.empty())
     {
+        const bool workload_scope =
+            ResolveSourceScope(prepared, scope) == SourceSamplingScope::kWorkload;
         const SourceSamplingByLine sampling_by_line =
-            ResolveSourceScope(prepared, scope) == SourceSamplingScope::kWorkload
-                ? CollectWorkloadSourceSampling(rows, prepared)
-                : AggregateKernelSourceSampling(rows, data, source_file_uuid, prepared);
-        hottest_source_samples =
-            ApplySourceSampling(rows, sampling_by_line, prepared.reason_text);
+            workload_scope ? CollectWorkloadSourceSampling(rows, prepared)
+                           : AggregateKernelSourceSampling(rows, data, source_file_uuid, prepared);
+        hottest_source_samples = ApplySourceSampling(
+            rows, sampling_by_line,
+            workload_scope ? prepared.source_line_reason_text : prepared.reason_text);
     }
     return hottest_source_samples;
 }

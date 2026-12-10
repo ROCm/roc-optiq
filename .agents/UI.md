@@ -1761,14 +1761,15 @@ The ISA implementation is organized as follows:
   `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
   normalized reason counts, and lookup names. It holds no pointers into controller
   result vectors. ISA and source projections consume the same const prepared data.
-  A sample state has one owner. `DataProvider::LoadPcSamplingStates` reads the
-  controller's single state list and keeps the owners apart: instruction states go to
-  `PcSamplingData::pc_sample_states`, the whole-workload source-line states of schema
-  2.5.0 go to `source_line_sample_states`. Stall reasons of both stay in one list and
-  are matched by state UUID. `PrepareSampling` aggregates each owner with the same
-  helpers (`AggregateSampleCounts` and `AggregateStallReasonCountsByOwner`, selected by
-  a `SampleStateOwner` member pointer) into the `*_by_instruction` and
-  `*_by_source_line` maps and sets `has_source_line_states`.
+  `PcSamplingData` stores the kernel's instruction states, stall details, and
+  referenced files. `WorkloadInfo::source_sampling_data` owns the workload's
+  source files with their line text, stored source-line states, stall reasons,
+  lookups, and layer state. `PrepareSampling` matches stall reasons by state UUID
+  within each scope and uses that scope's lookup text. It aggregates each owner
+  with the same helpers (`AggregateSampleCounts` and
+  `AggregateStallReasonCountsByOwner`, selected by a `SampleStateOwner` member
+  pointer) into the `*_by_instruction` and `*_by_source_line` maps and sets
+  `has_source_line_states`.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
   `SampleCounts::invalid_counts` preserves invalid contributors and saturated
@@ -1891,9 +1892,10 @@ independent layers:
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
-request for the same layer cancels and replaces the older one. Controller data
-is cached on the kernel-owned `PcSampling` object, including source lines by
-source-file UUID. `DataProvider` updates only the view-model portion owned by
+request for the same layer cancels and replaces the older one. The controller
+keeps instruction data on the kernel-owned `PcSampling` object and caches
+source lines by file UUID on the workload handle. `DataProvider` updates only
+the view-model portion owned by
 the completed layer. `ComputeIsaView` accepts the callback only when its layer,
 kernel, selection generation, request token, and (for source) selected file
 still match. Do not query the controller or model directly from this view.
@@ -4338,7 +4340,8 @@ All under `agenticprofiling/`, compiled only with
 - `AvailableMetrics`, `PcSampleState`, `PcSampleStallReason`,
   `PcSampleStallReasonLookup`, `PcSamplingLayerState`, `InstructionSourceLine`,
   `InstructionLine`, `KernelSymbol`, `CodeObjectStore`, `SourceLine`,
-  `SourceFile`, `PcSamplingData`, `KernelInfo`, `WorkloadInfo`,
+  `SourceFile`, `PcSamplingData`, `WorkloadSourceSamplingData`, `KernelInfo`,
+  `WorkloadInfo`,
   `MetricValue`, `MetricId`, `MetricIdHash`, `Point`, `ComputeTableInfo` ->
   `model/compute/rocprofvis_compute_model_types.h`.
 

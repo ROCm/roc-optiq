@@ -1,0 +1,2 @@
+# Build-time dependency for PACKAGE_DMG only.
+dmgbuild==1.6.7

@@ -1782,7 +1782,11 @@ The ISA implementation is organized as follows:
   grouping reuse the same checked accumulator; progress-count validity does not
   determine whether either sampled metric is available.
   `roc-optiq-isa-data-tests` exercises this interpretation under `BUILD_TESTING`
-  without a database or GPU.
+  without a database or GPU. With `ROCPROFVIS_ENABLE_UI_TESTS` enabled,
+  `roc-optiq-workload-source-sampling-tests` drives workload and kernel
+  selection against a private schema 2.5 fixture without a graphics backend.
+  It checks that the second kernel starts no workload sampling request and
+  shows the cached workload sample counts and source text.
 
 ISA completion builds instruction rows, and kernel source completion
 updates correlations and selected source text. Kernel stalls completion
@@ -1806,9 +1810,8 @@ constructors are explicit; value-producing APIs and click/status results use `[[
 Source selection is shared through `LineSelection`, with no unused forwarding getters.
 The source-file dropdown uses the workload file list and the kernel's
 source mappings. File text is reused from the workload cache by UUID.
-The current kernel's own files come first, followed by a `SeparatorText` line
-"Files from other kernels", which
-introduces the remaining files (`RenderSourceFileItems`). A file is the
+The current kernel's own files come first. The "Files from other kernels"
+separator introduces the remaining files (`RenderSourceFileItems`). A file is the
 kernel's own when one of its instruction/source frames reaches it
 (`IsaDataBuilder::BuildKernelSourceFiles`, kept in
 `SourcePane::kernel_file_uuids`); the separator is omitted when there are no

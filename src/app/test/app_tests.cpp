@@ -1221,8 +1221,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // Whether the source pane shows `scope` for the kernel's loaded data.
         // Each expectation is built apart from the widget's own rows.
         auto shows_scope = [&](const PcSamplingData& data, Scope scope) {
-            std::vector<IsaDataBuilder::SourceRow> kernel_lines =
-                IsaDataBuilder::BuildSourceLines(workload_sampling.source_files, source.SourceFileUuid());
+            std::vector<IsaDataBuilder::SourceRow> kernel_lines = IsaDataBuilder::BuildSourceLines(
+                workload_sampling.source_files, source.SourceFileUuid());
             IsaDataBuilder::UpdateSourceSampling(
                 kernel_lines, data, source.SourceFileUuid(),
                 IsaDataBuilder::PrepareSampling(data), Scope::kKernel);
@@ -1307,6 +1307,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
                 ctx->Yield(2);
             IM_CHECK(peer.SamplingLoaded());
             if (!peer.SamplingLoaded()) break;
+            IM_CHECK(workload_sampling.state == PcSamplingLayerState::kRead);
             ctx->Yield(3);
 
             const KernelInfo* kernel =

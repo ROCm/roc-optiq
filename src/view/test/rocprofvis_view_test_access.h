@@ -20,6 +20,7 @@
 #include "rocprofvis_project.h"
 #include "rocprofvis_sidebar.h"
 #include "rocprofvis_summary_view.h"
+#include "rocprofvis_timeline_selection.h"
 #include "rocprofvis_timeline_track_options.h"
 #include "rocprofvis_timeline_view.h"
 #include "rocprofvis_track_details.h"

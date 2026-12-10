@@ -1264,11 +1264,12 @@ TEST_CASE("The maximum representable reason count remains valid at the boundary"
 }
 
 static WorkloadSourceSamplingData
-make_workload_source_sampling_data()
+make_workload_source_sampling_data(const std::vector<SourceFile>& source_files)
 {
     // Line 101 holds a stored state with 400 samples. The kernel attributes
     // 150 samples to line 101 and 75 to line 102.
     WorkloadSourceSamplingData data;
+    data.source_files = source_files;
     data.source_line_sample_states = { { 11, 0, 400, 100, 300, 50.0, 80.0, 101 },
                                        { 12, 0, 7, 7, 0, {}, {}, 201 } };
     data.pc_sample_stall_reasons = { { 11, 12, 200 }, { 11, 13, 100 } };
@@ -1281,7 +1282,8 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
 {
     using Scope = IsaDataBuilder::SourceSamplingScope;
     const PcSamplingData data = make_source_sampling_data();
-    const WorkloadSourceSamplingData workload_data = make_workload_source_sampling_data();
+    const WorkloadSourceSamplingData workload_data =
+        make_workload_source_sampling_data(data.source_files);
     const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
     REQUIRE(prepared.has_source_line_states);
     CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
@@ -1289,7 +1291,7 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
     // A source-line state never becomes an instruction with ID 0.
     CHECK(prepared.counts_by_instruction.count(0) == 0);
 
-    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
     REQUIRE(rows.size() == 3);
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
                                                Scope::kWorkload) == 400);
@@ -1310,7 +1312,7 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
           IsaDataBuilder::SamplingAvailability::kMissing);
     CHECK(rows[1].stall_reasons.empty());
 
-    auto other_rows = IsaDataBuilder::BuildSourceLines(data.source_files, 12);
+    auto other_rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 12);
     CHECK(IsaDataBuilder::UpdateSourceSampling(other_rows, data, 12, prepared,
                                                Scope::kWorkload) == 7);
     CHECK(other_rows[0].wave_occupancy.availability ==
@@ -1322,9 +1324,10 @@ TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows
 {
     using Scope = IsaDataBuilder::SourceSamplingScope;
     const PcSamplingData data = make_source_sampling_data();
-    const WorkloadSourceSamplingData workload_data = make_workload_source_sampling_data();
+    const WorkloadSourceSamplingData workload_data =
+        make_workload_source_sampling_data(data.source_files);
     const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
-    auto                 rows     = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
+    auto                 rows     = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
     auto                 isa      = IsaDataBuilder::BuildInstructions(data, 1);
     const uint64_t       hottest_instruction =
         IsaDataBuilder::UpdateSampling(isa, prepared);

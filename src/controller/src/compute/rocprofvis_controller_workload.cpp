@@ -340,6 +340,12 @@ rocprofvis_result_t Workload::GetObject(rocprofvis_property_t property, uint64_t
                 result = kRocProfVisResultSuccess;
                 break;
             }
+            case kRPVControllerWorkloadSourceSampling:
+            {
+                *value = reinterpret_cast<rocprofvis_handle_t*>(&m_source_sampling);
+                result = kRocProfVisResultSuccess;
+                break;
+            }
             default:
             {
                 result = UnhandledProperty(property);

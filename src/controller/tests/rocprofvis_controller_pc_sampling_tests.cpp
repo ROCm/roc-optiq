@@ -179,6 +179,56 @@ struct PcSamplingFailureFixture
 };
 
 TEST_CASE_METHOD(PcSamplingFailureFixture,
+                 "Workload exposes its own initially empty source-sampling handle",
+                 "[pc-sampling][workload-source-sampling]")
+{
+    Initialize();
+
+    rocprofvis_handle_t* workload = nullptr;
+    REQUIRE(rocprofvis_controller_get_object(controller.get(), kRPVControllerWorkloadIndexed,
+                                             0, &workload) == kRocProfVisResultSuccess);
+    rocprofvis_handle_t* source_sampling = nullptr;
+    REQUIRE(rocprofvis_controller_get_object(workload, kRPVControllerWorkloadSourceSampling,
+                                             0, &source_sampling) == kRocProfVisResultSuccess);
+    REQUIRE(source_sampling != nullptr);
+    CHECK(source_sampling != sampling);
+    rocprofvis_handle_t* same_handle = nullptr;
+    REQUIRE(rocprofvis_controller_get_object(workload, kRPVControllerWorkloadSourceSampling,
+                                             0, &same_handle) == kRocProfVisResultSuccess);
+    CHECK(same_handle == source_sampling);
+
+    rocprofvis_controller_object_type_t type{};
+    REQUIRE(rocprofvis_controller_get_object_type(source_sampling, &type) ==
+            kRocProfVisResultSuccess);
+    CHECK(type == kRPVControllerObjectTypeWorkloadSourceSampling);
+    constexpr std::array<rocprofvis_property_t, 7> EMPTY_PROPERTIES = {
+        kRPVControllerPCSamplingNumSourceFiles,
+        kRPVControllerPCSamplingNumSourceLines,
+        kRPVControllerPCSamplingNumPcSampleStates,
+        kRPVControllerPCSamplingNumPcSampleStallReasons,
+        kRPVControllerPCSamplingNumPcSampleStallReasonLookups,
+        kRPVControllerPCSamplingSampleStatesLoaded,
+        kRPVControllerPCSamplingStallDetailsLoaded,
+    };
+    for(rocprofvis_property_t property : EMPTY_PROPERTIES)
+    {
+        CAPTURE(property);
+        uint64_t value = 1;
+        REQUIRE(rocprofvis_controller_get_uint64(source_sampling, property, 0, &value) ==
+                kRocProfVisResultSuccess);
+        CHECK(value == 0);
+    }
+
+    std::unique_ptr<rocprofvis_controller_future_t,
+                    decltype(&rocprofvis_controller_future_free)>
+        future(rocprofvis_controller_future_alloc(), &rocprofvis_controller_future_free);
+    REQUIRE(future);
+    CHECK(rocprofvis_controller_pc_sampling_fetch_stalls_async(
+              controller.get(), args.get(), future.get(), source_sampling) ==
+          kRocProfVisResultInvalidArgument);
+}
+
+TEST_CASE_METHOD(PcSamplingFailureFixture,
                  "PC sampling loads counts when optional percentage columns are absent",
                  "[pc-sampling][sample-metrics]")
 {

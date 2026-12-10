@@ -22,7 +22,7 @@ public:
     PcSampling();
     virtual ~PcSampling();
 
-    rocprofvis_controller_object_type_t GetType(void) final;
+    rocprofvis_controller_object_type_t GetType(void) override;
 
     rocprofvis_result_t GetUInt64(rocprofvis_property_t property, uint64_t index, uint64_t* value) final;
     rocprofvis_result_t GetString(rocprofvis_property_t property, uint64_t index, char* value, uint32_t* length) final;
@@ -36,6 +36,7 @@ public:
 
 private:
     friend class ComputeTrace;
+    friend class WorkloadSourceSampling;
 
     enum class DataLayer
     {
@@ -150,8 +151,7 @@ private:
     std::vector<InstructionSample>         m_instruction_samples;
     std::vector<InstructionSampleLookup>   m_instruction_sample_lookups;
 
-    std::unordered_map<uint64_t, std::string>             m_instruction_type_lookup_map;
-    std::unordered_map<uint64_t, std::vector<SourceLine>> m_source_line_cache;
+    std::unordered_map<uint64_t, std::string> m_instruction_type_lookup_map;
 
     // Protected by m_isa_data_mutex.
     bool m_code_object_store_loaded = false;
@@ -172,9 +172,24 @@ private:
     std::recursive_mutex m_isa_data_mutex;
     std::recursive_mutex m_source_data_mutex;
     std::recursive_mutex m_stalls_data_mutex;
-
 };
 
+// The workload owns the rows and completion flags for its source and stall
+// layers. The dedicated type keeps kernel fetches from populating this handle.
+class WorkloadSourceSampling final : public PcSampling
+{
+public:
+    rocprofvis_controller_object_type_t GetType(void) final
+    {
+        return kRPVControllerObjectTypeWorkloadSourceSampling;
+    }
+
+private:
+    friend class ComputeTrace;
+
+    // The source-layer mutex on this workload handle also guards its file cache.
+    std::unordered_map<uint64_t, std::vector<SourceLine>> m_source_line_cache;
+};
 
 }
 }

@@ -821,27 +821,17 @@ rocprofvis_dm_result_t
 ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
                                    uint64_t source_file_uuid, PcSampling& output)
 {
-    const uint64_t source_file_key = source_file_uuid;
-    const std::unordered_map<uint64_t, std::vector<PcSampling::SourceLine>>::const_iterator
-        cache_it = output.m_source_line_cache.find(source_file_key);
-    if(cache_it != output.m_source_line_cache.end())
-    {
-        output.m_source_lines = cache_it->second;
-        return kRocProfVisDmResultSuccess;
-    }
-
     const std::vector<PcSampling::SourceFile>::const_iterator file_it = std::find_if(
         output.m_source_files.begin(), output.m_source_files.end(),
-        [source_file_key](const PcSampling::SourceFile& source_file) {
-            return source_file.source_file_uuid == source_file_key;
+        [source_file_uuid](const PcSampling::SourceFile& source_file) {
+            return source_file.source_file_uuid == source_file_uuid;
         });
+    output.m_source_lines.clear();
     if(file_it == output.m_source_files.end())
     {
-        output.m_source_lines.clear();
         return kRocProfVisDmResultSuccess;
     }
 
-    output.m_source_lines.clear();
     QueryArgumentStore query_args = {
         {kRPVComputeParamSourceFileUuid, std::to_string(source_file_uuid)}
     };
@@ -853,19 +843,13 @@ ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
             { kRPVComputeColumnPcSamplingSourceLineContent, std::nullopt },
         }, {}
     };
-    const rocprofvis_dm_result_t result = ExecuteQuery(
+    return ExecuteQuery(
         db, m_dm_handle, nullptr, future, kRPVComputeFetchSourceFileSourceLines,
         query_args, query_out,
         [this, &output](const QueryDataStore& data_store){
             StorePcSamplingRows(output, kRPVControllerPCSamplingNumSourceLines,
                                 data_store);
         });
-    if(result == kRocProfVisDmResultSuccess)
-    {
-        output.m_source_line_cache.insert_or_assign(source_file_key,
-                                                    output.m_source_lines);
-    }
-    return result;
 }
 
 void

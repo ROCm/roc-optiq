@@ -722,10 +722,11 @@ IsaDataBuilder::BuildKernelSourceFiles(const PcSamplingData& data)
 }
 
 std::vector<IsaDataBuilder::SourceRow>
-IsaDataBuilder::BuildSourceLines(const PcSamplingData& data, uint64_t source_file_uuid)
+IsaDataBuilder::BuildSourceLines(const std::vector<SourceFile>& source_files,
+                                 uint64_t source_file_uuid)
 {
     std::vector<SourceRow> rows;
-    for(const SourceFile& file : data.source_files)
+    for(const SourceFile& file : source_files)
     {
         if(file.source_file_uuid != source_file_uuid)
         {
@@ -829,12 +830,12 @@ IsaDataBuilder::CollectWorkloadSourceSampling(const std::vector<SourceRow>& rows
 }
 
 IsaDataBuilder::SampleCounts
-IsaDataBuilder::SumWorkloadUnattributedSamples(const PcSamplingData&       data,
-                                               uint64_t                    source_file_uuid,
-                                               const PreparedSamplingData& prepared)
+IsaDataBuilder::SumWorkloadUnattributedSamples(
+    const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
+    const PreparedSamplingData& prepared)
 {
     SampleCounts total{ 0, 0, 0 };
-    for(const SourceFile& file : data.source_files)
+    for(const SourceFile& file : source_files)
     {
         if(file.source_file_uuid != source_file_uuid)
         {
@@ -873,13 +874,12 @@ IsaDataBuilder::SumKernelUnattributedSamples(const PcSamplingData&       data,
 }
 
 IsaDataBuilder::SampleCounts
-IsaDataBuilder::SumUnattributedSourceSamples(const PcSamplingData&       data,
-                                             uint64_t                    source_file_uuid,
-                                             const PreparedSamplingData& sampling,
-                                             SourceSamplingScope         scope)
+IsaDataBuilder::SumUnattributedSourceSamples(
+    const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+    uint64_t source_file_uuid, const PreparedSamplingData& sampling, SourceSamplingScope scope)
 {
     return ResolveSourceScope(sampling, scope) == SourceSamplingScope::kWorkload
-               ? SumWorkloadUnattributedSamples(data, source_file_uuid, sampling)
+               ? SumWorkloadUnattributedSamples(source_files, source_file_uuid, sampling)
                : SumKernelUnattributedSamples(data, source_file_uuid, sampling);
 }
 

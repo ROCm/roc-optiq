@@ -1764,6 +1764,7 @@ RankPcSamples(const PcSamplingData& data)
 // read yet, or zero once every one of them has.
 uint64_t
 NextSourceFileToRead(const PcSamplingData&                      data,
+                     const WorkloadSourceSamplingData&          workload_data,
                      const std::vector<PcInstructionSamples>&   ranked,
                      const IsaDataBuilder::HighestSourceFrames& located, size_t shown)
 {
@@ -1786,8 +1787,8 @@ NextSourceFileToRead(const PcSamplingData&                      data,
         // A file that failed is settled for this call too, or the re-entry
         // after the failure would fetch it again until the wait timed out.
         // The next call clears source_files_failed and tries it once more.
-        if(std::find(data.source_files_read.begin(), data.source_files_read.end(),
-                     file) == data.source_files_read.end() &&
+        const SourceFile* cached_file = workload_data.FindSourceFile(file);
+        if((!cached_file || !cached_file->source_lines_loaded) &&
            std::find(data.source_files_failed.begin(), data.source_files_failed.end(),
                      file) == data.source_files_failed.end())
         {
@@ -1838,10 +1839,16 @@ FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
     }
     std::unordered_map<uint64_t, const SourceFile*> files_by_uuid;
     std::unordered_map<uint64_t, const SourceLine*> lines_by_uuid;
-    for(const SourceFile& file : data.source_files)
+    for(const SourceFile& kernel_file : data.source_files)
     {
-        files_by_uuid.emplace(file.source_file_uuid, &file);
-        for(const SourceLine& line : file.source_lines)
+        const SourceFile* file =
+            workload.source_sampling_data.FindSourceFile(kernel_file.source_file_uuid);
+        if(!file)
+        {
+            file = &kernel_file;
+        }
+        files_by_uuid.emplace(file->source_file_uuid, file);
+        for(const SourceLine& line : file->source_lines)
         {
             lines_by_uuid.emplace(line.source_line_uuid, &line);
         }
@@ -2012,7 +2019,8 @@ FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
         std::vector<const SourceFile*> unread;
         for(const SourceFile* file : files_named)
         {
-            if(std::find(data.source_files_failed.begin(), data.source_files_failed.end(),
+            if(!file->source_lines_loaded &&
+               std::find(data.source_files_failed.begin(), data.source_files_failed.end(),
                          file->source_file_uuid) != data.source_files_failed.end())
             {
                 unread.push_back(file);
@@ -2126,7 +2134,8 @@ ToolKernelPcSamples(const AssistantToolContext& context, const jt::Json& args,
         IsaDataBuilder::BuildHighestSourceFrames(data);
     if(data.source_state == PcSamplingLayerState::kRead)
     {
-        const uint64_t unread = NextSourceFileToRead(data, ranked, located, shown);
+        const uint64_t unread =
+            NextSourceFileToRead(data, workload->source_sampling_data, ranked, located, shown);
         if(unread != 0)
         {
             return ReadPcSamplingLayer(context, *workload, *kernel,

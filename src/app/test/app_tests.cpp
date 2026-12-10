@@ -1222,7 +1222,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // Each expectation is built apart from the widget's own rows.
         auto shows_scope = [&](const PcSamplingData& data, Scope scope) {
             std::vector<IsaDataBuilder::SourceRow> kernel_lines =
-                IsaDataBuilder::BuildSourceLines(data, source.SourceFileUuid());
+                IsaDataBuilder::BuildSourceLines(workload_sampling.source_files, source.SourceFileUuid());
             IsaDataBuilder::UpdateSourceSampling(
                 kernel_lines, data, source.SourceFileUuid(),
                 IsaDataBuilder::PrepareSampling(data), Scope::kKernel);

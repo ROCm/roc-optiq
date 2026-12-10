@@ -95,9 +95,9 @@ public:
     explicit SourceCodeWidget(LineSelection& selection);
     void Render() override;
 
-    void Load(const PcSamplingData& data, uint64_t source_file_uuid,
-              const IsaDataBuilder::PreparedSamplingData& sampling);
-    void UpdateSampling(const PcSamplingData&                       data,
+    void Load(const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+              uint64_t source_file_uuid, const IsaDataBuilder::PreparedSamplingData& sampling);
+    void UpdateSampling(const PcSamplingData& data, const std::vector<SourceFile>& source_files,
                         const IsaDataBuilder::PreparedSamplingData& sampling);
 #ifdef ROCPROFVIS_DEVELOPER_MODE
     // Takes effect at the next Load or UpdateSampling.

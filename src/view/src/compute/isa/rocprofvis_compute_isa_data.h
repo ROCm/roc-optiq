@@ -236,7 +236,7 @@ public:
     [[nodiscard]] static std::unordered_set<uint64_t> BuildKernelSourceFiles(
         const PcSamplingData& data);
     [[nodiscard]] static std::vector<SourceRow> BuildSourceLines(
-        const PcSamplingData& data, uint64_t source_file_uuid);
+        const std::vector<SourceFile>& source_files, uint64_t source_file_uuid);
     // The scope the source pane can show: the workload scope needs stored
     // source-line states, so a trace without them falls back to the kernel scope.
     [[nodiscard]] static SourceSamplingScope ResolveSourceScope(
@@ -252,7 +252,8 @@ public:
     // stored states of its line-less rows, or the kernel's instructions whose
     // highest frame points into the file without a line. No source row shows them.
     [[nodiscard]] static SampleCounts SumUnattributedSourceSamples(
-        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+        uint64_t source_file_uuid,
         const PreparedSamplingData& sampling, SourceSamplingScope scope);
     [[nodiscard]] static SamplingSummary SummarizeSampling(const SampleCounts& counts);
     [[nodiscard]] static StallReasonKind ResolveStallReasonKind(std::string_view text);
@@ -332,7 +333,7 @@ private:
     static SourceSamplingByLine CollectWorkloadSourceSampling(
         const std::vector<SourceRow>& rows, const PreparedSamplingData& prepared);
     static SampleCounts SumWorkloadUnattributedSamples(
-        const PcSamplingData& data, uint64_t source_file_uuid,
+        const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
         const PreparedSamplingData& prepared);
     static SampleCounts SumKernelUnattributedSamples(
         const PcSamplingData& data, uint64_t source_file_uuid,

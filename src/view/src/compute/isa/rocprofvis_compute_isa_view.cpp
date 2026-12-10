@@ -206,7 +206,7 @@ ComputeIsaView::LoadData(uint32_t kernel_id)
 void
 ComputeIsaView::ClearCodeData()
 {
-    m_source.widget->Load({}, 0, m_sampling_data);
+    m_source.widget->Load({}, {}, 0, m_sampling_data);
     m_isa.widget->Load({}, 0, m_sampling_data);
 }
 
@@ -490,7 +490,7 @@ ComputeIsaView::SelectSourceFile(uint64_t source_file_uuid)
     }
 
     m_source.selected_uuid = source_file_uuid;
-    m_source.widget->Load({}, 0, m_sampling_data);
+    m_source.widget->Load({}, {}, 0, m_sampling_data);
     if(m_source.loaded_uuids.count(source_file_uuid))
     {
         m_source.fetch.queued        = false;
@@ -569,7 +569,8 @@ ComputeIsaView::RefreshCodeWidgets(PcSamplingLayer layer)
             m_sampling_data =
                 IsaDataBuilder::PrepareSampling(data, workload_info->source_sampling_data);
             m_isa.widget->UpdateSampling(m_sampling_data);
-            m_source.widget->UpdateSampling(data, m_sampling_data);
+            m_source.widget->UpdateSampling(
+                data, workload_info->source_sampling_data.source_files, m_sampling_data);
             break;
         }
     }
@@ -578,17 +579,20 @@ ComputeIsaView::RefreshCodeWidgets(PcSamplingLayer layer)
 void
 ComputeIsaView::RefreshSourceWidget()
 {
+    const WorkloadInfo* workload_info =
+        m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
     const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
         m_current_workload_id, m_current_kernel_id);
-    if(!kernel_info)
+    if(!workload_info || !kernel_info)
     {
         return;
     }
     if(m_source_layout_item->m_visible &&
        m_source.loaded_uuids.count(m_source.selected_uuid))
     {
-        m_source.widget->Load(kernel_info->pc_sampling_data, m_source.selected_uuid,
-                              m_sampling_data);
+        m_source.widget->Load(kernel_info->pc_sampling_data,
+                              workload_info->source_sampling_data.source_files,
+                              m_source.selected_uuid, m_sampling_data);
     }
 }
 
@@ -789,12 +793,15 @@ ComputeIsaView::SetSourceScope(IsaDataBuilder::SourceSamplingScope scope)
 {
     m_source_scope = scope;
     m_source.widget->SetSamplingScope(scope);
-    // Both scopes arrived with the stalls layer, so switching needs no new fetch.
+    const WorkloadInfo* workload_info =
+        m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
     const KernelInfo* kernel_info = m_data_provider.ComputeModel().GetKernelInfo(
         m_current_workload_id, m_current_kernel_id);
-    if(kernel_info)
+    if(workload_info && kernel_info)
     {
-        m_source.widget->UpdateSampling(kernel_info->pc_sampling_data, m_sampling_data);
+        m_source.widget->UpdateSampling(kernel_info->pc_sampling_data,
+                                        workload_info->source_sampling_data.source_files,
+                                        m_sampling_data);
     }
 }
 

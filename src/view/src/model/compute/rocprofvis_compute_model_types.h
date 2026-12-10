@@ -136,6 +136,7 @@ struct SourceFile
     uint64_t                source_file_uuid = 0;
     std::string             file_path;
     std::vector<SourceLine> source_lines;
+    bool                    source_lines_loaded = false;
 };
 
 // A sampling layer can return an empty result after a successful read.
@@ -155,7 +156,28 @@ struct WorkloadSourceSamplingData
     std::vector<PcSampleState>              source_line_sample_states;
     std::vector<PcSampleStallReason>        pc_sample_stall_reasons;
     std::vector<PcSampleStallReasonLookup>  pc_sample_stall_reason_lookups;
-    PcSamplingLayerState                   state = PcSamplingLayerState::kNotRead;
+    PcSamplingLayerState                   state                = PcSamplingLayerState::kNotRead;
+    bool                                   source_files_loaded  = false;
+    bool                                   sample_states_loaded = false;
+    bool                                   stall_details_loaded = false;
+
+    const SourceFile* FindSourceFile(uint64_t source_file_uuid) const
+    {
+        for(const SourceFile& file : source_files)
+        {
+            if(file.source_file_uuid == source_file_uuid)
+            {
+                return &file;
+            }
+        }
+        return nullptr;
+    }
+
+    SourceFile* FindSourceFile(uint64_t source_file_uuid)
+    {
+        return const_cast<SourceFile*>(
+            static_cast<const WorkloadSourceSamplingData&>(*this).FindSourceFile(source_file_uuid));
+    }
 };
 
 struct PcSamplingData
@@ -175,10 +197,6 @@ struct PcSamplingData
     PcSamplingLayerState isa_state    = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState source_state = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState stalls_state = PcSamplingLayerState::kNotRead;
-    // Files whose line text a read brought back. The source layer brings one
-    // file's lines per read. A failure is not recorded here: that would make a
-    // later call skip the file and then print its instructions with no line.
-    std::vector<uint64_t> source_files_read;
     // Files a source read tried and did not bring back. kernel_pc_samples
     // clears this at the start of a call, so a failure is retried then rather
     // than on every re-entry of the same call.

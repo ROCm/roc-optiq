@@ -1868,9 +1868,9 @@ displayed values, layout, and controls may change in future releases. The notice
 remains visible when no source file is available or the source pane is hidden.
 The button wraps to another row when the notice would overlap it. Each pane's
 sampling-column header selects Sampling State, Wave occupancy %, or Active threads %;
-there is no sampling-details button or global selection flag. PC-sampling data is fetched
-through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling` in three
-independent layers:
+there is no sampling-details button or global selection flag. Kernel PC-sampling
+data is fetched through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling`
+in three independent layers:
 
 - `kIsa` runs when the view opens or its kernel changes and loads only the
   code-object, kernel-symbol, ISA instruction, instruction-type, and
@@ -1892,13 +1892,17 @@ independent layers:
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
-request for the same layer cancels and replaces the older one. The controller
-keeps instruction data on the kernel-owned `PcSampling` object and caches
-source lines by file UUID on the workload handle. `DataProvider` updates only
-the view-model portion owned by
-the completed layer. `ComputeIsaView` accepts the callback only when its layer,
-kernel, selection generation, request token, and (for source) selected file
-still match. Do not query the controller or model directly from this view.
+request for the same kernel layer cancels and replaces the older one.
+`ComputeIsaView` accepts the callback only when its layer, kernel, selection
+generation, request token, and (for source) selected file still match. Do not
+query the controller or model directly from this view.
+
+`DataProvider::FetchWorkloadSourceSampling` uses a separate request ID per workload
+and reuses pending or successful reads. Its completion projects the source files,
+source-line sample states, stall reasons, and lookup text into
+`WorkloadInfo::source_sampling_data`. Kernel source requests store line text on
+these workload file entries by UUID. They keep ISA/source correlations and
+kernel file metadata on `PcSamplingData`.
 
 The ISA table defaults to `# | Sampling State | Offset | ISA`. Sampling State
 aggregates sample states and stall reasons by instruction UUID. The former Samples,
@@ -2154,16 +2158,14 @@ shared `SamplingStateRenderer` metric cells and headers.
 Instruction-sample metadata and dispatch UUID remain available only on the
 controller handle.
 
-`PcSamplingData` also records how far each layer has got -
-`PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`
-for a compute schema older than 2.2, which the controller reports as
-`kRocProfVisResultNotSupported`) per layer, plus
-`source_files_read` for files whose line text landed and
-`source_files_failed` for files a source read tried and did not bring
-back - set in `ProcessPcSamplingRequest` for every completion that was
-not cancelled. A successful read of a file removes it from the failed
-list and never takes back one that already landed. A layer can come
-back empty, so emptiness cannot say whether it was ever read.
+`PcSamplingData` tracks the state of each kernel layer using
+`PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`).
+`ProcessPcSamplingRequest` records failed source reads in the kernel's
+`source_files_failed` list. It records successful reads using
+`SourceFile::source_lines_loaded` on the workload's file entry, including
+files that contain zero lines. A successful read also clears that file's
+failure entry on the requesting kernel. Cancellation preserves the current
+layer and file state.
 
 Ask Optiq's `kernel_pc_samples` reads through the same three request slots,
 under two rules. It never submits while a slot is pending: a same-layer
@@ -3931,7 +3933,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Drive a virtualized table                     | Subclass `InfiniteScrollTable`                                                                 |
 | Pick a metric (Compute)                       | `QueryBuilder` + `KernelMetricTable::SetExternalQuery`                                         |
 | Display SOL / pinned compute metrics          | `MetricTable` / `PinnedMetricTable` / `MetricTableWidget`                                      |
-| Fetch data for ISA View                       | `PcSamplingRequestParams` + `DataProvider::FetchPcSampling`; extend `PcSamplingData` for new rendered fields |
+| Fetch data for ISA View                       | `DataProvider::FetchPcSampling` for kernel layers and `DataProvider::FetchWorkloadSourceSampling` for shared source sampling |
 | Add a bookmark or save view state             | The `Project` + `ProjectSetting` system, JSON keys in `rocprofvis_project.h`                   |
 | Save user-customizable layouts (Compute)      | `PresetComponent` + `PresetManager` + `PresetBrowser`                                          |
 | Save profiler launch profiles                 | `LaunchPresetManager` + `ProfilesDocument`                                                     |

@@ -12,6 +12,7 @@
 #include "rocprofvis_events_view.h"
 #include "rocprofvis_timeline_view.h"
 #include "rocprofvis_flame_track_item.h"
+#include "rocprofvis_hotkey_manager.h"
 #include "rocprofvis_measurement_controller.h"
 #include "rocprofvis_minimap.h"
 #include "rocprofvis_event_search.h"
@@ -302,6 +303,20 @@ struct ShowSummaryGuard
     }
 };
 
+// Restores an action's hotkey binding when it goes out of scope, so a test that
+// rebinds it doesn't leak the change into later tests or the user's settings.
+struct HotkeyBindingGuard
+{
+    HotkeyActionId action;
+    HotkeyBinding  prev;
+    explicit HotkeyBindingGuard(HotkeyActionId a)
+        : action(a)
+        , prev(HotkeyManager::GetInstance().GetBinding(a))
+    {
+    }
+    ~HotkeyBindingGuard() { HotkeyManager::GetInstance().SetBinding(action, prev); }
+};
+
 // Restores the tab set and active tab that existed when constructed, so a test
 // that opens extra dbs (sys_shared_db_open_dedups_and_switches) doesn't leave
 // stray tabs and a changed current project for the next test. The kTabClosed
@@ -532,6 +547,67 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         const float zoom_out = TraceViewTestPeer{*tv}.TimelineViewPtr()->GetViewCoords().z;
         IM_CHECK(zoom_out < zoom_in);
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "sys_speed_boost_chord_partial_hold_blocks_zoom");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+
+        // Speed Boost bound to Shift+Alt: holding only Shift or only Alt does
+        // not activate it, so that lone extra modifier must block W outright.
+        HotkeyBindingGuard guard(HotkeyActionId::kSpeedBoost);
+        HotkeyManager::GetInstance().SetBinding(
+            HotkeyActionId::kSpeedBoost, { ImGuiMod_Shift | ImGuiMod_Alt, ImGuiKey_None });
+
+        // Same pseudo-focus setup as sys_timeline_zoom_hotkey.
+        ctx->Yield(3);
+        ImVec2 event_center(0.0f, 0.0f);
+        bool   have_center = FirstEventScreenCenter(
+            ctx, TimelineViewTestPeer{*tlv}.FirstFlameWindowId(), event_center);
+        IM_CHECK(have_center);
+        if (!have_center) return;
+
+        ctx->MouseMoveToPos(event_center);
+        ctx->MouseDown(0);
+        ctx->Yield(1);
+        ctx->MouseUp(0);
+        ctx->Yield(2);
+
+        // Plain W gives the normal-speed zoom step to compare the boost against.
+        const float zoom_start = tlv->GetViewCoords().z;
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->Yield(3);
+        const float zoom_plain = tlv->GetViewCoords().z;
+        IM_CHECK(zoom_plain > zoom_start);
+
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->KeyUp(ImGuiMod_Shift);
+        ctx->Yield(3);
+        IM_CHECK(tlv->GetViewCoords().z == zoom_plain);
+
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyDown(ImGuiMod_Alt);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->KeyUp(ImGuiMod_Alt);
+        ctx->Yield(3);
+        IM_CHECK(tlv->GetViewCoords().z == zoom_plain);
+
+        // The full chord activates Speed Boost, so W zooms by a larger step.
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyDown(ImGuiMod_Shift | ImGuiMod_Alt);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->KeyUp(ImGuiMod_Shift | ImGuiMod_Alt);
+        ctx->Yield(3);
+        const float zoom_boost = tlv->GetViewCoords().z;
+        IM_CHECK(zoom_boost / zoom_plain > zoom_plain / zoom_start);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_bookmark_save_restore_hotkey");

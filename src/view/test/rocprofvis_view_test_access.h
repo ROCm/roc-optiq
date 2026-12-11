@@ -10,6 +10,7 @@
 
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_analysis_view.h"
+#include "rocprofvis_data_provider.h"
 #include "rocprofvis_event_search.h"
 #include "rocprofvis_events_view.h"
 #include "rocprofvis_flame_track_item.h"
@@ -19,6 +20,7 @@
 #include "rocprofvis_project.h"
 #include "rocprofvis_sidebar.h"
 #include "rocprofvis_summary_view.h"
+#include "rocprofvis_timeline_selection.h"
 #include "rocprofvis_timeline_track_options.h"
 #include "rocprofvis_timeline_view.h"
 #include "rocprofvis_track_details.h"
@@ -274,7 +276,9 @@ struct ComputeIsaViewTestPeer
     {
         return v.m_stalls.status != CodeLoadState::kLoading &&
                v.m_source.fetch.status != CodeLoadState::kLoading &&
-               v.m_isa.fetch.status != CodeLoadState::kLoading;
+               v.m_isa.fetch.status != CodeLoadState::kLoading &&
+               !v.m_data_provider.IsRequestPending(
+                   DataProvider::WorkloadSourceSamplingRequestId(v.m_current_workload_id));
     }
     bool SamplingLoaded() const { return v.m_stalls.status == CodeLoadState::kLoaded; }
     bool SourceLoaded() const { return v.m_source.fetch.status == CodeLoadState::kLoaded; }
@@ -286,7 +290,7 @@ struct ComputeIsaViewTestPeer
     // The first listed file no instruction of the current kernel reaches, or 0.
     uint64_t FirstOtherKernelFile() const
     {
-        for(const auto& [path, uuid] : v.m_source.file_uuid_by_path)
+        for(const auto& [path, uuid] : v.m_source.files_by_path)
         {
             if(!v.IsKernelSourceFile(uuid))
             {
@@ -295,7 +299,7 @@ struct ComputeIsaViewTestPeer
         }
         return 0;
     }
-    size_t SourceFileCount() const { return v.m_source.file_uuid_by_path.size(); }
+    size_t SourceFileCount() const { return v.m_source.files_by_path.size(); }
     bool   HasKernelSourceFiles() const { return !v.m_source.kernel_file_uuids.empty(); }
     // What choosing the file in the dropdown does.
     void SelectSourceFile(uint64_t uuid) { v.SelectSourceFile(uuid); }

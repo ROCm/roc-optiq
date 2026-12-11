@@ -3392,6 +3392,11 @@ DataProvider::ProcessRequest(RequestInfo& req)
             ProcessPcSamplingRequest(req);
             break;
         }
+        case RequestType::kFetchWorkloadSourceSampling:
+        {
+            ProcessWorkloadSourceSamplingRequest(req);
+            break;
+        }
         default:
         {
             spdlog::debug("Unknown request type {}", static_cast<int>(req.request_type));
@@ -5233,8 +5238,13 @@ DataProvider::FetchPcSampling(const PcSamplingRequestParams& params)
                 m_trace_controller, args, future, pc_handle);
             break;
         case PcSamplingLayer::kSource:
-            result = rocprofvis_controller_pc_sampling_fetch_source_async(
-                m_trace_controller, args, future, pc_handle);
+            result = rocprofvis_controller_set_uint64(
+                args, kRPVControllerPcSamplingArgsWorkloadId, 0, params.m_workload_id);
+            if(result == kRocProfVisResultSuccess)
+            {
+                result = rocprofvis_controller_pc_sampling_fetch_source_async(
+                    m_trace_controller, args, future, pc_handle);
+            }
             break;
         case PcSamplingLayer::kStalls:
             rocprofvis_controller_set_uint64(
@@ -5258,6 +5268,90 @@ DataProvider::FetchPcSampling(const PcSamplingRequestParams& params)
     rocprofvis_controller_arguments_free(args);
     spdlog::error("Failed to fetch PC sampling, result: {}", static_cast<int>(result));
     return false;
+}
+
+rocprofvis_handle_t*
+DataProvider::GetWorkloadSourceSamplingHandle(uint32_t workload_id) const
+{
+    rocprofvis_handle_t* workload_handle = nullptr;
+    rocprofvis_handle_t* sampling_handle = nullptr;
+    if(rocprofvis_controller_get_object(m_trace_controller, kRPVControllerWorkloadById,
+                                        workload_id, &workload_handle) ==
+       kRocProfVisResultSuccess)
+    {
+        rocprofvis_controller_get_object(workload_handle, kRPVControllerWorkloadSourceSampling,
+                                          0, &sampling_handle);
+    }
+    return sampling_handle;
+}
+
+uint64_t
+DataProvider::WorkloadSourceSamplingRequestId(uint32_t workload_id)
+{
+    return RequestIdBuilder::MakeClientRequestId(RequestType::kFetchWorkloadSourceSampling,
+                                                 workload_id);
+}
+
+void
+DataProvider::SetWorkloadSourceSamplingReadyCallback(
+    const std::function<void(uint32_t)>& callback)
+{
+    m_workload_source_sampling_ready_callback = callback;
+}
+
+bool
+DataProvider::FetchWorkloadSourceSampling(uint32_t workload_id)
+{
+    const WorkloadInfo* workload = m_compute_model.GetWorkload(workload_id);
+    if(m_state != ProviderState::kReady || !workload)
+    {
+        return false;
+    }
+
+    const uint64_t request_id = WorkloadSourceSamplingRequestId(workload_id);
+    const PcSamplingLayerState state = workload->source_sampling_data.state;
+    if(state == PcSamplingLayerState::kRead || state == PcSamplingLayerState::kUnsupported ||
+       IsRequestPending(request_id))
+    {
+        return true;
+    }
+
+    rocprofvis_handle_t* sampling_handle = GetWorkloadSourceSamplingHandle(workload_id);
+    if(!sampling_handle)
+    {
+        return false;
+    }
+
+    std::unique_ptr<rocprofvis_controller_future_t,
+                    decltype(&rocprofvis_controller_future_free)>
+        future(rocprofvis_controller_future_alloc(), &rocprofvis_controller_future_free);
+    std::unique_ptr<rocprofvis_controller_arguments_t,
+                    decltype(&rocprofvis_controller_arguments_free)>
+        args(rocprofvis_controller_arguments_alloc(), &rocprofvis_controller_arguments_free);
+    if(!future || !args ||
+       rocprofvis_controller_set_uint64(args.get(), kRPVControllerPcSamplingArgsWorkloadId,
+                                        0, workload_id) != kRocProfVisResultSuccess)
+    {
+        return false;
+    }
+
+    const rocprofvis_result_t result = rocprofvis_controller_pc_sampling_fetch_workload_source_async(
+        m_trace_controller, args.get(), future.get(), sampling_handle);
+    if(result != kRocProfVisResultSuccess)
+    {
+        spdlog::error("Failed to start source sampling for workload {}, result: {}",
+                      workload_id, static_cast<int>(result));
+        return false;
+    }
+
+    m_requests.emplace(
+        request_id,
+        RequestInfo{ request_id, future.get(), nullptr, sampling_handle, args.get(),
+                     RequestState::kLoading, RequestType::kFetchWorkloadSourceSampling,
+                     std::make_shared<WorkloadSourceSamplingRequestParams>(workload_id) });
+    future.release();
+    args.release();
+    return true;
 }
 
 void
@@ -5727,43 +5821,34 @@ read_pc_sample_state(rocprofvis_handle_t* pc_handle, uint64_t index)
 }
 
 inline void
-DataProvider::LoadPcSamplingStates(KernelInfo& kernel, rocprofvis_handle_t* pc_handle)
+DataProvider::LoadPcSamplingStates(std::vector<PcSampleState>& states,
+                                    rocprofvis_handle_t* pc_handle)
 {
     uint64_t num_sampling_states = 0;
     rocprofvis_controller_get_uint64(
         pc_handle, kRPVControllerPCSamplingNumPcSampleStates, 0,
         &num_sampling_states);
 
-    // The controller hands over both kinds of state in one list. Keep them
-    // apart here so the per-instruction consumers never see a source-line row.
-    PcSamplingData& data = kernel.pc_sampling_data;
-    data.pc_sample_states.clear();
-    data.source_line_sample_states.clear();
-    data.pc_sample_states.reserve(num_sampling_states);
+    states.resize(num_sampling_states);
     for(uint64_t i = 0; i < num_sampling_states; i++)
     {
-        PcSampleState state = read_pc_sample_state(pc_handle, i);
-        std::vector<PcSampleState>& owner_states = state.source_line_uuid != 0
-                                                       ? data.source_line_sample_states
-                                                       : data.pc_sample_states;
-        owner_states.push_back(std::move(state));
+        states[i] = read_pc_sample_state(pc_handle, i);
     }
 }
 
 inline void
-DataProvider::LoadPcSamplingStallReasons(KernelInfo&          kernel,
-                                         rocprofvis_handle_t* pc_handle)
+DataProvider::LoadPcSamplingStallReasons(std::vector<PcSampleStallReason>& reasons,
+                                          rocprofvis_handle_t* pc_handle)
 {
     uint64_t num_stall_reasons = 0;
     rocprofvis_controller_get_uint64(
         pc_handle, kRPVControllerPCSamplingNumPcSampleStallReasons, 0,
         &num_stall_reasons);
 
-    kernel.pc_sampling_data.pc_sample_stall_reasons.resize(num_stall_reasons);
+    reasons.resize(num_stall_reasons);
     for(uint64_t i = 0; i < num_stall_reasons; i++)
     {
-        PcSampleStallReason& reason =
-            kernel.pc_sampling_data.pc_sample_stall_reasons[i];
+        PcSampleStallReason& reason = reasons[i];
         rocprofvis_controller_get_uint64(
             pc_handle, kRPVControllerPCSamplingPcSampleStallReasonStateUuid, i,
             &reason.pc_sample_state_uuid);
@@ -5777,20 +5862,18 @@ DataProvider::LoadPcSamplingStallReasons(KernelInfo&          kernel,
 }
 
 inline void
-DataProvider::LoadPcSamplingStallReasonLookups(KernelInfo&          kernel,
-                                               rocprofvis_handle_t* pc_handle)
+DataProvider::LoadPcSamplingStallReasonLookups(
+    std::vector<PcSampleStallReasonLookup>& lookups, rocprofvis_handle_t* pc_handle)
 {
     uint64_t num_stall_reason_lookups = 0;
     rocprofvis_controller_get_uint64(
         pc_handle, kRPVControllerPCSamplingNumPcSampleStallReasonLookups, 0,
         &num_stall_reason_lookups);
 
-    kernel.pc_sampling_data.pc_sample_stall_reason_lookups.resize(
-        num_stall_reason_lookups);
+    lookups.resize(num_stall_reason_lookups);
     for(uint64_t i = 0; i < num_stall_reason_lookups; i++)
     {
-        PcSampleStallReasonLookup& lookup =
-            kernel.pc_sampling_data.pc_sample_stall_reason_lookups[i];
+        PcSampleStallReasonLookup& lookup = lookups[i];
         rocprofvis_controller_get_uint64(
             pc_handle,
             kRPVControllerPCSamplingPcSampleStallReasonLookupRecordUuid, i,
@@ -5800,73 +5883,106 @@ DataProvider::LoadPcSamplingStallReasonLookups(KernelInfo&          kernel,
     }
 }
 
-inline void
-DataProvider::LoadPcSamplingSourceFiles(KernelInfo&          kernel,
-                                        rocprofvis_handle_t* pc_handle,
-                                        uint64_t             refreshed_source_file_uuid)
+inline bool
+DataProvider::LoadPcSamplingSourceFiles(std::vector<SourceFile>& files,
+                                       rocprofvis_handle_t* pc_handle)
 {
     uint64_t num_source_files = 0;
-    if(kRocProfVisResultSuccess != rocprofvis_controller_get_uint64(
-           pc_handle, kRPVControllerPCSamplingNumSourceFiles, 0, &num_source_files))
-        return;
-
-    std::unordered_map<uint64_t, std::vector<SourceLine>> cached_source_lines;
-    for(SourceFile& source_file : kernel.pc_sampling_data.source_files)
+    if(rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingNumSourceFiles,
+                                        0, &num_source_files) != kRocProfVisResultSuccess)
     {
-        cached_source_lines.emplace(source_file.source_file_uuid,
-                                    std::move(source_file.source_lines));
+        return false;
     }
 
-    kernel.pc_sampling_data.source_files.clear();
-    kernel.pc_sampling_data.source_files.resize(num_source_files);
-    std::unordered_map<uint64_t, SourceFile*> source_files_by_id;
-    source_files_by_id.reserve(num_source_files);
+    files.clear();
+    files.resize(num_source_files);
     for(uint64_t i = 0; i < num_source_files; i++)
     {
-        SourceFile& source_file = kernel.pc_sampling_data.source_files[i];
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingSourceFileUuid, i,
-            &source_file.source_file_uuid);
-        source_file.file_path =
-            GetString(pc_handle, kRPVControllerPCSamplingSourceFilePath, i);
-        const auto cache_it = cached_source_lines.find(source_file.source_file_uuid);
-        if(cache_it != cached_source_lines.end())
-        {
-            source_file.source_lines = std::move(cache_it->second);
-        }
-        source_files_by_id.emplace(source_file.source_file_uuid, &source_file);
+        SourceFile& file = files[i];
+        rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingSourceFileUuid,
+                                         i, &file.source_file_uuid);
+        file.file_path = GetString(pc_handle, kRPVControllerPCSamplingSourceFilePath, i);
     }
+    return true;
+}
 
-    if(refreshed_source_file_uuid != 0)
+uint64_t
+DataProvider::LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
+                                   rocprofvis_handle_t* pc_handle, uint64_t source_file_uuid)
+{
+    PcSamplingData& data = kernel.pc_sampling_data;
+    if(data.source_state != PcSamplingLayerState::kRead)
     {
-        const auto refreshed_it = source_files_by_id.find(refreshed_source_file_uuid);
-        if(refreshed_it != source_files_by_id.end())
+        LoadPcSamplingSourceFiles(data.source_files, pc_handle);
+        LoadPcSamplingInstructionSourceLines(kernel, pc_handle);
+    }
+
+    WorkloadSourceSamplingData& shared = workload.source_sampling_data;
+    if(!shared.source_files_loaded)
+    {
+        // A successful kernel source fetch has already cached the workload file list
+        // in the controller. Read its metadata before storing any line text.
+        rocprofvis_handle_t* sampling_handle = GetWorkloadSourceSamplingHandle(workload.id);
+        if(sampling_handle)
         {
-            refreshed_it->second->source_lines.clear();
+            shared.source_files_loaded =
+                LoadPcSamplingSourceFiles(shared.source_files, sampling_handle);
         }
     }
 
-    bool     refreshed_source_lines_cleared = refreshed_source_file_uuid != 0;
+    if(source_file_uuid == 0)
+    {
+        if(!data.source_files.empty())
+        {
+            source_file_uuid = data.source_files.front().source_file_uuid;
+        }
+        else if(!shared.source_files.empty())
+        {
+            source_file_uuid = shared.source_files.front().source_file_uuid;
+        }
+    }
+    SourceFile* file = shared.FindSourceFile(source_file_uuid);
+    if(file && !file->source_lines_loaded)
+    {
+        LoadPcSamplingSourceLines(*file, pc_handle);
+    }
+    return source_file_uuid;
+}
+
+inline void
+DataProvider::LoadPcSamplingSourceLines(SourceFile& file, rocprofvis_handle_t* pc_handle)
+{
     uint64_t num_source_lines = 0;
-    rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingNumSourceLines, 0, &num_source_lines);
-    for(uint64_t li = 0; li < num_source_lines; li++)
+    if(rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingNumSourceLines,
+                                        0, &num_source_lines) != kRocProfVisResultSuccess)
     {
-        uint64_t sf_id = 0;
-        rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingSourceLineSourceFileUuid, li, &sf_id);
-        const std::unordered_map<uint64_t, SourceFile*>::iterator source_file_it =
-            source_files_by_id.find(sf_id);
-        if(source_file_it != source_files_by_id.end())
+        return;
+    }
+    if(num_source_lines != 0)
+    {
+        uint64_t loaded_file_uuid = 0;
+        if(rocprofvis_controller_get_uint64(
+               pc_handle, kRPVControllerPCSamplingSourceLineSourceFileUuid, 0,
+               &loaded_file_uuid) != kRocProfVisResultSuccess)
         {
-            // Source-file ID 0 means the controller selected the first file.
-            if(!refreshed_source_lines_cleared)
-            {
-                source_file_it->second->source_lines.clear();
-                refreshed_source_lines_cleared = true;
-            }
-            source_file_it->second->source_lines.emplace_back();
-            LoadPcSamplingSourceLine(source_file_it->second->source_lines.back(), pc_handle, li);
+            spdlog::warn("Could not read the source-line file UUID for requested file {}",
+                         file.source_file_uuid);
+            return;
+        }
+        if(loaded_file_uuid != file.source_file_uuid)
+        {
+            spdlog::warn("Source lines for file {} were returned for requested file {}",
+                         loaded_file_uuid, file.source_file_uuid);
+            return;
         }
     }
+
+    file.source_lines.resize(num_source_lines);
+    for(uint64_t i = 0; i < num_source_lines; i++)
+    {
+        LoadPcSamplingSourceLine(file.source_lines[i], pc_handle, i);
+    }
+    file.source_lines_loaded = true;
 }
 
 inline void
@@ -6323,6 +6439,14 @@ DataProvider::ProcessMetricPivotTable(RequestInfo& req)
     }
 }
 
+static bool
+pc_sampling_group_loaded(rocprofvis_handle_t* pc_handle, rocprofvis_property_t property)
+{
+    uint64_t loaded = 0;
+    return rocprofvis_controller_get_uint64(pc_handle, property, 0, &loaded) ==
+               kRocProfVisResultSuccess && loaded != 0;
+}
+
 void
 DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
 {
@@ -6348,9 +6472,13 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
 
     const bool           success   = (req.response_code == kRocProfVisResultSuccess);
     rocprofvis_handle_t* pc_handle = req.request_obj_handle;
+    rocprofvis_result_t  callback_result = static_cast<rocprofvis_result_t>(req.response_code);
     uint64_t             completed_source_file_uuid = params->m_source_file_uuid;
     KernelInfo*          kernel =
         m_compute_model.GetKernelInfoMutable(params->m_workload_id, params->m_kernel_id);
+    WorkloadInfo* workload = params->m_layer == PcSamplingLayer::kSource
+        ? m_compute_model.GetWorkloadMutable(params->m_workload_id)
+        : nullptr;
 
     if(pc_handle && req.response_code != kRocProfVisResultCancelled &&
        (success || params->m_layer == PcSamplingLayer::kStalls))
@@ -6363,46 +6491,31 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     LoadPcSamplingCodeObjects(*kernel, pc_handle);
                     break;
                 case PcSamplingLayer::kSource:
-                    LoadPcSamplingSourceFiles(*kernel, pc_handle,
-                                              params->m_source_file_uuid);
-                    LoadPcSamplingInstructionSourceLines(*kernel, pc_handle);
-                    if(completed_source_file_uuid == 0 &&
-                       !kernel->pc_sampling_data.source_files.empty())
+                    if(workload)
                     {
-                        completed_source_file_uuid =
-                            kernel->pc_sampling_data.source_files.front()
-                                .source_file_uuid;
+                        completed_source_file_uuid = LoadKernelSourceData(
+                            *kernel, *workload, pc_handle, params->m_source_file_uuid);
                     }
                     break;
                 case PcSamplingLayer::kStalls:
                 {
-                    PcSamplingData& data           = kernel->pc_sampling_data;
-                    uint64_t        states_loaded  = 0;
-                    uint64_t        details_loaded = 0;
-                    data.sample_states_loaded =
-                        rocprofvis_controller_get_uint64(
-                            pc_handle, kRPVControllerPCSamplingSampleStatesLoaded, 0,
-                            &states_loaded) == kRocProfVisResultSuccess &&
-                        states_loaded != 0;
-                    data.stall_details_loaded =
-                        data.sample_states_loaded &&
-                        rocprofvis_controller_get_uint64(
-                            pc_handle, kRPVControllerPCSamplingStallDetailsLoaded, 0,
-                            &details_loaded) == kRocProfVisResultSuccess &&
-                        details_loaded != 0;
+                    PcSamplingData& data = kernel->pc_sampling_data;
+                    data.sample_states_loaded = pc_sampling_group_loaded(
+                        pc_handle, kRPVControllerPCSamplingSampleStatesLoaded);
+                    data.stall_details_loaded = data.sample_states_loaded && pc_sampling_group_loaded(
+                        pc_handle, kRPVControllerPCSamplingStallDetailsLoaded);
                     if(data.sample_states_loaded)
                     {
-                        LoadPcSamplingStates(*kernel, pc_handle);
+                        LoadPcSamplingStates(data.pc_sample_states, pc_handle);
                     }
                     else
                     {
                         data.pc_sample_states.clear();
-                        data.source_line_sample_states.clear();
                     }
                     if(data.stall_details_loaded)
                     {
-                        LoadPcSamplingStallReasons(*kernel, pc_handle);
-                        LoadPcSamplingStallReasonLookups(*kernel, pc_handle);
+                        LoadPcSamplingStallReasons(data.pc_sample_stall_reasons, pc_handle);
+                        LoadPcSamplingStallReasonLookups(data.pc_sample_stall_reason_lookups, pc_handle);
                     }
                     else
                     {
@@ -6419,11 +6532,7 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
         spdlog::warn("PC sampling request failed with code {}", req.response_code);
     }
 
-    // A cancelled read is left unmarked, so whoever still wants the layer reads
-    // it again. A source file is recorded as read only when its lines landed;
-    // a failed or unsupported read is recorded apart from that, so the same
-    // call does not ask for it again, and does not take back a file whose
-    // lines already did.
+    // A cancelled request leaves existing layer and file statuses intact.
     if(kernel && req.response_code != kRocProfVisResultCancelled)
     {
         PcSamplingLayerState outcome = PcSamplingLayerState::kFailed;
@@ -6448,27 +6557,30 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                 }
                 if(completed_source_file_uuid != 0)
                 {
-                    const std::vector<uint64_t>::iterator read = std::find(
-                        data.source_files_read.begin(), data.source_files_read.end(),
-                        completed_source_file_uuid);
-                    const std::vector<uint64_t>::iterator failed = std::find(
-                        data.source_files_failed.begin(), data.source_files_failed.end(),
-                        completed_source_file_uuid);
-                    if(outcome == PcSamplingLayerState::kRead)
+                    const SourceFile* file = workload
+                        ? workload->source_sampling_data.FindSourceFile(completed_source_file_uuid)
+                        : nullptr;
+                    const auto failed = std::find(data.source_files_failed.begin(),
+                                                  data.source_files_failed.end(),
+                                                  completed_source_file_uuid);
+                    if(file && file->source_lines_loaded)
                     {
-                        if(read == data.source_files_read.end())
-                        {
-                            data.source_files_read.push_back(completed_source_file_uuid);
-                        }
                         if(failed != data.source_files_failed.end())
                         {
                             data.source_files_failed.erase(failed);
                         }
                     }
-                    else if(read == data.source_files_read.end() &&
-                            failed == data.source_files_failed.end())
+                    else
                     {
-                        data.source_files_failed.push_back(completed_source_file_uuid);
+                        if(success)
+                        {
+                            // Kernel mappings can be read even if the file text did not reach the cache.
+                            callback_result = kRocProfVisResultNotLoaded;
+                        }
+                        if(failed == data.source_files_failed.end())
+                        {
+                            data.source_files_failed.push_back(completed_source_file_uuid);
+                        }
                     }
                 }
                 break;
@@ -6485,7 +6597,81 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
         m_pc_sampling_fetch_callback(m_model.GetTraceFilePath(), params->m_layer,
                                       params->m_kernel_id, completed_source_file_uuid,
                                       params->m_generation, params->m_request_token,
-                                      static_cast<rocprofvis_result_t>(req.response_code));
+                                      callback_result);
+    }
+}
+
+void
+DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
+{
+    if(req.request_args)
+    {
+        rocprofvis_controller_arguments_free(req.request_args);
+        req.request_args = nullptr;
+    }
+
+    rocprofvis_handle_t* sampling_handle = req.request_obj_handle;
+    req.request_obj_handle = nullptr;
+    if(req.response_code == kRocProfVisResultCancelled)
+    {
+        return;
+    }
+
+    const auto params =
+        std::dynamic_pointer_cast<WorkloadSourceSamplingRequestParams>(req.custom_params);
+    if(!params)
+    {
+        return;
+    }
+    WorkloadInfo* workload = m_compute_model.GetWorkloadMutable(params->m_workload_id);
+    if(!workload)
+    {
+        return;
+    }
+
+    WorkloadSourceSamplingData& data = workload->source_sampling_data;
+    const bool supported = req.response_code != kRocProfVisResultNotSupported;
+    const bool success   = req.response_code == kRocProfVisResultSuccess;
+    if(supported && sampling_handle)
+    {
+        if(!data.source_files_loaded && LoadPcSamplingSourceFiles(data.source_files, sampling_handle))
+        {
+            // Without a successful future, empty metadata can be an unread group.
+            data.source_files_loaded = success || !data.source_files.empty();
+        }
+        if(!data.sample_states_loaded && pc_sampling_group_loaded(
+               sampling_handle, kRPVControllerPCSamplingSampleStatesLoaded))
+        {
+            LoadPcSamplingStates(data.source_line_sample_states, sampling_handle);
+            data.sample_states_loaded = true;
+        }
+        if(data.sample_states_loaded && !data.stall_details_loaded && pc_sampling_group_loaded(
+               sampling_handle, kRPVControllerPCSamplingStallDetailsLoaded))
+        {
+            LoadPcSamplingStallReasons(data.pc_sample_stall_reasons, sampling_handle);
+            LoadPcSamplingStallReasonLookups(data.pc_sample_stall_reason_lookups, sampling_handle);
+            data.stall_details_loaded = true;
+        }
+    }
+
+    if(!supported)
+    {
+        data.state = PcSamplingLayerState::kUnsupported;
+    }
+    else if(success && data.source_files_loaded && data.sample_states_loaded && data.stall_details_loaded)
+    {
+        data.state = PcSamplingLayerState::kRead;
+    }
+    else
+    {
+        data.state = PcSamplingLayerState::kFailed;
+        spdlog::warn("Workload {} source sampling did not complete, result: {}",
+                     workload->id, req.response_code);
+    }
+
+    if(m_workload_source_sampling_ready_callback)
+    {
+        m_workload_source_sampling_ready_callback(workload->id);
     }
 }
 

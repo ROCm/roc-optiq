@@ -3,11 +3,11 @@
 
 #pragma once
 
-#include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 #include "compute/rocprofvis_compute_selection.h"
 #include "rocprofvis_compute_code_widgets.h"
@@ -65,18 +65,19 @@ private:
         PcSamplingFetchState              fetch;
         uint64_t                          selected_uuid = 0;
         // Every file of the workload, and the ones the current kernel reaches.
-        std::map<std::string, uint64_t>   file_uuid_by_path;
-        std::unordered_set<uint64_t>      kernel_file_uuids;
-        std::set<uint64_t>                loaded_uuids;
+        std::set<std::pair<std::string, uint64_t>> files_by_path;
+        std::unordered_set<uint64_t>              kernel_file_uuids;
+        SamplingStateRenderer::LoadState         sampling_state =
+            SamplingStateRenderer::LoadState::kLoading;
         std::shared_ptr<SourceCodeWidget> widget;
 
         void Reset()
         {
             fetch         = {};
             selected_uuid = 0;
-            file_uuid_by_path.clear();
+            files_by_path.clear();
             kernel_file_uuids.clear();
-            loaded_uuids.clear();
+            sampling_state = SamplingStateRenderer::LoadState::kLoading;
         }
     };
 
@@ -101,7 +102,9 @@ private:
     void LoadData(uint32_t kernel_id);
     void ClearCodeData();
     void ClearSelectionData();
-    void LoadSourceFileList(const PcSamplingData& data);
+    void LoadSourceFileList(const PcSamplingData& data,
+                            const WorkloadSourceSamplingData& workload_data);
+    [[nodiscard]] bool IsSourceFileLoaded(uint64_t source_file_uuid) const;
     void SelectSourceFile(uint64_t source_file_uuid);
     void SelectSourceFileForScroll();
     void QueuePcSamplingFetch(PcSamplingLayer layer);
@@ -111,10 +114,15 @@ private:
     void SubmitPcSamplingFetch(PcSamplingLayer layer);
     void FetchPendingPcSampling();
     void RefreshCodeWidgets(PcSamplingLayer layer);
+    void RefreshSamplingWidgets(const PcSamplingData& data,
+                                const WorkloadSourceSamplingData& workload_data);
     void RefreshSourceWidget();
+    [[nodiscard]] SamplingStateRenderer::LoadState GetSourceSamplingLoadState(
+        SamplingStateRenderer::LoadState kernel_state) const;
     void UpdateWidgetLoadStates();
     void RetryFailedLayers();
     void NotifyLoadFailure(PcSamplingLayer layer);
+    void OnWorkloadSourceSamplingReady(uint32_t workload_id);
     void OnPcSamplingReady(PcSamplingLayer layer, uint32_t kernel_id,
                                          uint64_t source_file_uuid, uint32_t generation,
                                          uint64_t request_token, rocprofvis_result_t result);

@@ -642,7 +642,7 @@ TEST_CASE("ISA and source percentages use sample weights through primary mapping
     // The snapshot owns its values, and source projection needs no ISA text.
     data.pc_sample_states.clear();
     data.code_objects.clear();
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared);
     CHECK(rows[0].wave_occupancy.availability == Availability::kValid);
     CHECK(rows[0].active_threads.availability == Availability::kValid);
@@ -651,7 +651,7 @@ TEST_CASE("ISA and source percentages use sample weights through primary mapping
     CHECK(rows[1].wave_occupancy.percent == Catch::Approx(20.0));
     CHECK(rows[2].wave_occupancy.availability == Availability::kMissing);
     CHECK(rows[2].active_threads.availability == Availability::kMissing);
-    auto other_rows = IsaDataBuilder::BuildSourceLines(data, 12);
+    auto other_rows = IsaDataBuilder::BuildSourceLines(data.source_files, 12);
     IsaDataBuilder::UpdateSourceSampling(other_rows, data, 12, prepared);
     CHECK(other_rows[0].wave_occupancy.percent == Catch::Approx(90.0));
     CHECK(other_rows[0].active_threads.percent == Catch::Approx(10.0));
@@ -686,7 +686,7 @@ TEST_CASE("Missing and invalid percentages propagate without masking other metri
     CHECK(isa_rows[0].wave_occupancy.availability == instruction_availability);
     CHECK(isa_rows[0].active_threads.availability == Availability::kValid);
     CHECK(isa_rows[0].active_threads.percent == Catch::Approx(100.0 / 3.0));
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared);
     CHECK(rows[0].wave_occupancy.availability == source_availability);
     CHECK(rows[0].active_threads.availability == Availability::kValid);
@@ -714,7 +714,7 @@ TEST_CASE("Zero-sample states do not contribute to sampled percentages",
     CHECK(isa_rows[0].active_threads.percent == 50.0);
     CHECK(isa_rows[1].wave_occupancy.availability == Availability::kMissing);
     CHECK(isa_rows[1].active_threads.availability == Availability::kMissing);
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared);
     CHECK(rows[0].wave_occupancy.percent == 40.0);
     CHECK(rows[0].active_threads.percent == 50.0);
@@ -745,7 +745,7 @@ TEST_CASE("Sample weight overflow invalidates percentages at either grouping sta
     CHECK(isa_rows[0].wave_occupancy.availability ==
           (data.pc_sample_states[1].instruction_uuid == 10 ? Availability::kInvalid
                                                            : Availability::kValid));
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared);
     CHECK(rows[0].wave_occupancy.availability == Availability::kInvalid);
     CHECK(rows[0].active_threads.availability == Availability::kInvalid);
@@ -759,7 +759,7 @@ TEST_CASE("Sampling updates clear stale percentages and reuse current source map
     data.pc_sample_states = { { 1, 10, 100, 100, 0, 49.4, 100.0 } };
     const auto prepared   = IsaDataBuilder::PrepareSampling(data);
     auto       isa_rows   = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       rows       = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       rows       = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     const auto mappings   = data.instruction_source_lines;
     data.instruction_source_lines.clear();
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared);
@@ -785,12 +785,12 @@ TEST_CASE("Source sampling combines primary ISA mappings and normalizes before s
 {
     PcSamplingData                         data = make_source_sampling_data();
     std::vector<IsaDataBuilder::SourceRow> rows =
-        IsaDataBuilder::BuildSourceLines(data, 11);
+        IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     REQUIRE(rows.size() == 3);
     CHECK(rows[0].content == "first();");
     CHECK(rows[0].id == 101);
     CHECK(rows[0].line_number == 1);
-    CHECK(IsaDataBuilder::BuildSourceLines(data, 99).empty());
+    CHECK(IsaDataBuilder::BuildSourceLines(data.source_files, 99).empty());
 
     const uint64_t hottest = IsaDataBuilder::UpdateSourceSampling(
         rows, data, 11, IsaDataBuilder::PrepareSampling(data));
@@ -818,7 +818,7 @@ TEST_CASE("Source sampling combines primary ISA mappings and normalizes before s
 
     // Another file, duplicate mappings, and instructions without mappings cannot inflate
     // the selected source file's totals or its hottest-line scale.
-    auto other_rows = IsaDataBuilder::BuildSourceLines(data, 12);
+    auto other_rows = IsaDataBuilder::BuildSourceLines(data.source_files, 12);
     CHECK(IsaDataBuilder::UpdateSourceSampling(
               other_rows, data, 12, IsaDataBuilder::PrepareSampling(data)) == 1000);
     REQUIRE(other_rows.size() == 1);
@@ -845,7 +845,7 @@ TEST_CASE(
     CHECK(frame->source_line_uuid == 101);
     CHECK(frame->source_file_uuid == 11);
 
-    auto source_rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto source_rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     REQUIRE(source_rows.size() == 3);
     CHECK(IsaDataBuilder::UpdateSourceSampling(source_rows, data, 11, prepared) == 100);
     CHECK(source_rows[0].sample_counts.total_count == 100);
@@ -854,7 +854,7 @@ TEST_CASE(
     CHECK(source_rows[1].sample_counts.total_count == 0);
     CHECK(source_rows[2].sample_counts.total_count == 0);
 
-    auto other_rows = IsaDataBuilder::BuildSourceLines(data, 12);
+    auto other_rows = IsaDataBuilder::BuildSourceLines(data.source_files, 12);
     REQUIRE(other_rows.size() == 1);
     CHECK(IsaDataBuilder::UpdateSourceSampling(other_rows, data, 12, prepared) == 50);
     CHECK(other_rows[0].sample_counts.total_count == 50);
@@ -887,7 +887,7 @@ TEST_CASE("A highest frame with an unknown line keeps its chain but maps no sour
     CHECK(inlined->source_line_uuid == 101);
 
     // The inlined line must not inherit the samples of the unmapped instruction.
-    auto source_rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto source_rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     REQUIRE(source_rows.size() == 3);
     CHECK(IsaDataBuilder::UpdateSourceSampling(
               source_rows, data, 11, IsaDataBuilder::PrepareSampling(data)) == 50);
@@ -908,7 +908,7 @@ TEST_CASE("Source sampling preserves missing counts and genuine zero observation
         data.pc_sample_states[1].stall_count.reset();
     }
     data.pc_sample_states.push_back({ 6, 50, 0, 0, 0 });
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11,
                                          IsaDataBuilder::PrepareSampling(data));
     CHECK(rows[0].sample_counts.total_count == 150);
@@ -937,7 +937,7 @@ TEST_CASE("Source aggregation cannot mask malformed instruction counts or overfl
         data.pc_sample_states = { { 1, 10, UINT64_MAX, UINT64_MAX, 0 },
                                   { 2, 20, 1, 0, 0 } };
     }
-    auto           rows    = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto           rows    = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     const uint64_t hottest = IsaDataBuilder::UpdateSourceSampling(
         rows, data, 11, IsaDataBuilder::PrepareSampling(data));
     CHECK(hottest == 0);
@@ -955,7 +955,7 @@ TEST_CASE("Source sampling refreshes cached lines when sampling arrives or clear
           "[isa][source]")
 {
     PcSamplingData                   data    = make_source_sampling_data();
-    auto                             rows    = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto                             rows    = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     const IsaDataBuilder::SourceRow* storage = rows.data();
     IsaDataBuilder::UpdateSourceSampling(rows, data, 11,
                                          IsaDataBuilder::PrepareSampling(data));
@@ -999,7 +999,7 @@ TEST_CASE("Malformed sample states remain invalid after instruction and source g
     }
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     for(const IsaDataBuilder::SamplingRow* row :
@@ -1041,7 +1041,7 @@ TEST_CASE("Instruction count overflow is bounded and stays invalid in source tot
     }
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     CHECK(IsaDataBuilder::UpdateSampling(isa, prepared) == 0);
     CHECK(IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared) == 0);
     CHECK(isa[0].sample_counts.total_count == UINT64_MAX);
@@ -1072,7 +1072,7 @@ TEST_CASE("Invalid instructions do not collapse other ISA or source sample bars"
     }
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     CHECK(IsaDataBuilder::UpdateSampling(isa, prepared) == 100);
     CHECK(IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared) == 100);
     CHECK(isa[0].sampling.availability == IsaDataBuilder::SamplingAvailability::kInvalid);
@@ -1093,7 +1093,7 @@ TEST_CASE("Source overflow does not hide another line or invalidate ISA totals",
                               { 3, 30, 250, 100, 150 } };
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     CHECK(IsaDataBuilder::UpdateSampling(isa, prepared) == UINT64_MAX);
     CHECK(IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared) == 250);
     CHECK(isa[0].sampling.availability == IsaDataBuilder::SamplingAvailability::kValid);
@@ -1112,8 +1112,8 @@ TEST_CASE(
     PcSamplingData data     = make_source_sampling_data();
     const auto     prepared = IsaDataBuilder::PrepareSampling(data);
     auto           isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto           source   = IsaDataBuilder::BuildSourceLines(data, 11);
-    auto           other    = IsaDataBuilder::BuildSourceLines(data, 12);
+    auto           source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
+    auto           other    = IsaDataBuilder::BuildSourceLines(data.source_files, 12);
 
     // The prepared data owns its values and normalized reason names, with no pointers
     // into the sample-state or reason vectors that later layer updates can replace.
@@ -1178,7 +1178,7 @@ TEST_CASE("Overflowing reason records cannot wrap into valid normalization total
     CHECK(prepared.reasons_by_instruction.at(10).overflow);
     CHECK(prepared.reasons_by_instruction.at(10).total_count == UINT64_MAX);
     auto isa    = IsaDataBuilder::BuildInstructions(data, 1);
-    auto source = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto source = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     check_unavailable_reason_breakdown(isa[0], 100, 40, 60);
@@ -1218,7 +1218,7 @@ TEST_CASE("Instruction reason merges retain overflow from sums across sample sta
     }
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     check_unavailable_reason_breakdown(isa[0], 200, 80, 120);
@@ -1236,7 +1236,7 @@ TEST_CASE(
     CHECK_FALSE(prepared.reasons_by_instruction.at(10).overflow);
     CHECK_FALSE(prepared.reasons_by_instruction.at(20).overflow);
     auto isa    = IsaDataBuilder::BuildInstructions(data, 1);
-    auto source = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto source = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     CHECK_FALSE(isa[0].stall_reason_counts_overflow);
@@ -1252,7 +1252,7 @@ TEST_CASE("The maximum representable reason count remains valid at the boundary"
     data.pc_sample_stall_reasons = { { 1, 2, UINT64_MAX }, { 1, 3, 0 } };
     const auto prepared          = IsaDataBuilder::PrepareSampling(data);
     auto       isa               = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source            = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source            = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     CHECK_FALSE(isa[0].stall_reason_counts_overflow);
@@ -1263,32 +1263,35 @@ TEST_CASE("The maximum representable reason count remains valid at the boundary"
     CHECK(isa[0].stall_reasons[0].bar_share == 1.0);
 }
 
-static PcSamplingData
-make_source_line_state_data()
+static WorkloadSourceSamplingData
+make_workload_source_sampling_data(const std::vector<SourceFile>& source_files)
 {
-    // Line 101 holds a stored whole-workload state that is larger than the
-    // kernel's own 150 samples; line 102 has kernel samples and no stored state.
-    PcSamplingData data            = make_source_sampling_data();
+    // Line 101 holds a stored state with 400 samples. The kernel attributes
+    // 150 samples to line 101 and 75 to line 102.
+    WorkloadSourceSamplingData data;
+    data.source_files = source_files;
     data.source_line_sample_states = { { 11, 0, 400, 100, 300, 50.0, 80.0, 101 },
                                        { 12, 0, 7, 7, 0, {}, {}, 201 } };
-    data.pc_sample_stall_reasons.push_back({ 11, 2, 200 });
-    data.pc_sample_stall_reasons.push_back({ 11, 3, 100 });
+    data.pc_sample_stall_reasons = { { 11, 12, 200 }, { 11, 13, 100 } };
+    data.pc_sample_stall_reason_lookups = { { 12, "ALU_DEPENDENCY" }, { 13, "WAITCNT" } };
     return data;
 }
 
 TEST_CASE("Workload scope shows the stored source-line states without summing",
           "[isa][source][scope]")
 {
-    using Scope                 = IsaDataBuilder::SourceSamplingScope;
-    const PcSamplingData data     = make_source_line_state_data();
-    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data = make_source_sampling_data();
+    const WorkloadSourceSamplingData workload_data =
+        make_workload_source_sampling_data(data.source_files);
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
     REQUIRE(prepared.has_source_line_states);
     CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
           Scope::kWorkload);
     // A source-line state never becomes an instruction with ID 0.
     CHECK(prepared.counts_by_instruction.count(0) == 0);
 
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
     REQUIRE(rows.size() == 3);
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
                                                Scope::kWorkload) == 400);
@@ -1309,7 +1312,7 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
           IsaDataBuilder::SamplingAvailability::kMissing);
     CHECK(rows[1].stall_reasons.empty());
 
-    auto other_rows = IsaDataBuilder::BuildSourceLines(data, 12);
+    auto other_rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 12);
     CHECK(IsaDataBuilder::UpdateSourceSampling(other_rows, data, 12, prepared,
                                                Scope::kWorkload) == 7);
     CHECK(other_rows[0].wave_occupancy.availability ==
@@ -1319,10 +1322,12 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
 TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows alone",
           "[isa][source][scope]")
 {
-    using Scope                 = IsaDataBuilder::SourceSamplingScope;
-    const PcSamplingData data     = make_source_line_state_data();
-    const auto           prepared = IsaDataBuilder::PrepareSampling(data);
-    auto                 rows     = IsaDataBuilder::BuildSourceLines(data, 11);
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    const PcSamplingData data = make_source_sampling_data();
+    const WorkloadSourceSamplingData workload_data =
+        make_workload_source_sampling_data(data.source_files);
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
+    auto                 rows     = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
     auto                 isa      = IsaDataBuilder::BuildInstructions(data, 1);
     const uint64_t       hottest_instruction =
         IsaDataBuilder::UpdateSampling(isa, prepared);
@@ -1341,11 +1346,8 @@ TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows
                                                Scope::kWorkload) == 400);
     CHECK(rows[0].sample_counts.total_count == 400);
 
-    PcSamplingData without_stored = data;
-    without_stored.source_line_sample_states.clear();
-    auto isa_without = IsaDataBuilder::BuildInstructions(without_stored, 1);
-    CHECK(IsaDataBuilder::UpdateSampling(
-              isa_without, IsaDataBuilder::PrepareSampling(without_stored)) ==
+    auto isa_without = IsaDataBuilder::BuildInstructions(data, 1);
+    CHECK(IsaDataBuilder::UpdateSampling(isa_without, IsaDataBuilder::PrepareSampling(data)) ==
           hottest_instruction);
     REQUIRE(isa.size() == isa_without.size());
     for(size_t i = 0; i < isa.size(); i++)
@@ -1360,20 +1362,20 @@ TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows
 TEST_CASE("Kernel source files are the ones its instructions reach",
           "[isa][source][files]")
 {
-    // The source list holds every file of the workload. Files 11 and 12 are
-    // reached by this kernel's frames; file 13 belongs to another kernel.
-    PcSamplingData data = make_source_sampling_data();
-    data.source_files.push_back({ 13, "other_kernel.cpp", { { 301, 1, "shared();" } } });
+    // Files 11 and 12 are reached by this kernel's frames. File 13 belongs to
+    // the workload and can show the stored state of its line.
+    const PcSamplingData data = make_source_sampling_data();
+    WorkloadSourceSamplingData workload_data;
+    workload_data.source_files = { { 13, "other_kernel.cpp", { { 301, 1, "shared();" } } } };
+    workload_data.source_line_sample_states = { { 21, 0, 90, 30, 60, {}, {}, 301 } };
     const std::unordered_set<uint64_t> kernel_files =
         IsaDataBuilder::BuildKernelSourceFiles(data);
     CHECK(kernel_files == std::unordered_set<uint64_t>{ 11, 12 });
+    CHECK(IsaDataBuilder::BuildSourceLines(data.source_files, 13).empty());
 
-    // A file of another kernel has no kernel samples and still shows the
-    // stored whole-workload state of its lines.
-    using Scope                    = IsaDataBuilder::SourceSamplingScope;
-    data.source_line_sample_states = { { 21, 0, 90, 30, 60, {}, {}, 301 } };
-    const auto prepared            = IsaDataBuilder::PrepareSampling(data);
-    auto       rows                = IsaDataBuilder::BuildSourceLines(data, 13);
+    using Scope = IsaDataBuilder::SourceSamplingScope;
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
+    auto rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 13);
     REQUIRE(rows.size() == 1);
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 13, prepared,
                                                Scope::kWorkload) == 90);
@@ -1393,36 +1395,40 @@ TEST_CASE("Samples without a line number are summed per file and scope",
     PcSamplingData data = make_source_sampling_data();
     data.instruction_source_lines.push_back({ 60, 0, 11, 5 });
     data.pc_sample_states.push_back({ 6, 60, 40, 10, 30 });
-    data.source_line_sample_states = { { 31, 0, 700, 200, 500, {}, {}, 104 },
-                                       { 32, 0, 900, 900, 0, {}, {}, 101 } };
-    const auto prepared = IsaDataBuilder::PrepareSampling(data);
+    WorkloadSourceSamplingData workload_data;
+    workload_data.source_files = data.source_files;
+    for(SourceFile& file : data.source_files)
+    {
+        file.source_lines.clear();
+    }
+    workload_data.source_line_sample_states = { { 31, 0, 700, 200, 500, {}, {}, 104 },
+                                                { 32, 0, 900, 900, 0, {}, {}, 101 } };
+    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
 
-    const IsaDataBuilder::SampleCounts workload =
-        IsaDataBuilder::SumUnattributedSourceSamples(data, 11, prepared,
-                                                     Scope::kWorkload);
+    const IsaDataBuilder::SampleCounts workload = IsaDataBuilder::SumUnattributedSourceSamples(
+        data, workload_data.source_files, 11, prepared, Scope::kWorkload);
     CHECK(workload.total_count == 700);
     CHECK(workload.issue_count == 200);
     CHECK(workload.stall_count == 500);
-    const IsaDataBuilder::SampleCounts kernel =
-        IsaDataBuilder::SumUnattributedSourceSamples(data, 11, prepared, Scope::kKernel);
+    const IsaDataBuilder::SampleCounts kernel = IsaDataBuilder::SumUnattributedSourceSamples(
+        data, workload_data.source_files, 11, prepared, Scope::kKernel);
     CHECK(kernel.total_count == 40);
     CHECK(kernel.issue_count == 10);
 
     // Another file has none, and no source row ever shows the line-less samples.
-    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(data, 12, prepared,
-                                                       Scope::kWorkload)
-              .total_count == 0);
-    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(data, 12, prepared, Scope::kKernel)
-              .total_count == 0);
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(
+              data, workload_data.source_files, 12, prepared, Scope::kWorkload).total_count == 0);
+    CHECK(IsaDataBuilder::SumUnattributedSourceSamples(
+              data, workload_data.source_files, 12, prepared, Scope::kKernel).total_count == 0);
+    auto rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
     REQUIRE(rows.size() == 3);
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
                                                Scope::kWorkload) == 900);
 
     // Without stored states the workload request reports the kernel's figure.
-    data.source_line_sample_states.clear();
     CHECK(IsaDataBuilder::SumUnattributedSourceSamples(
-              data, 11, IsaDataBuilder::PrepareSampling(data), Scope::kWorkload)
+              data, workload_data.source_files, 11, IsaDataBuilder::PrepareSampling(data),
+              Scope::kWorkload)
               .total_count == 40);
 }
 
@@ -1435,7 +1441,7 @@ TEST_CASE("A trace without stored source-line states falls back to the kernel sc
     CHECK_FALSE(prepared.has_source_line_states);
     CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
           Scope::kKernel);
-    auto rows = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
                                                Scope::kWorkload) == 150);
     CHECK(rows[0].sample_counts.total_count == 150);

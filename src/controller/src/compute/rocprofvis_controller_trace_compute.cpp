@@ -163,17 +163,15 @@ rocprofvis_result_t ComputeTrace::GetObject(rocprofvis_property_t property, uint
             }
             case kRPVControllerWorkloadById:
             {
-                result = kRocProfVisResultOutOfRange;
-                for(Workload* workload : m_workloads)
+                Workload* workload = FindWorkload(index);
+                if(workload)
                 {
-                    uint64_t id = 0;
-                    if(workload->GetUInt64(kRPVControllerWorkloadId, 0, &id) == kRocProfVisResultSuccess
-                       && id == index)
-                    {
-                        *value = (rocprofvis_handle_t*)workload;
-                        result = kRocProfVisResultSuccess;
-                        break;
-                    }
+                    *value = reinterpret_cast<rocprofvis_handle_t*>(workload);
+                    result = kRocProfVisResultSuccess;
+                }
+                else
+                {
+                    result = kRocProfVisResultOutOfRange;
                 }
                 break;
             }
@@ -399,6 +397,7 @@ ComputeTrace::AsyncFetchPcSamplingSource(Arguments& args, Future& future,
 {
     uint64_t kernel_id        = 0;
     uint64_t source_file_uuid = 0;
+    uint64_t workload_id      = 0;
     if(kRocProfVisResultSuccess !=
            args.GetUInt64(kRPVControllerPcSamplingArgsKernelId, 0, &kernel_id) ||
        kRocProfVisResultSuccess !=
@@ -407,17 +406,37 @@ ComputeTrace::AsyncFetchPcSamplingSource(Arguments& args, Future& future,
     {
         return kRocProfVisResultInvalidArgument;
     }
+    const bool has_workload_id =
+        args.GetUInt64(kRPVControllerPcSamplingArgsWorkloadId, 0, &workload_id) ==
+        kRocProfVisResultSuccess;
 
     future.Set(JobSystem::Get().IssueJob(
-        [this, &output, kernel_id,
-         source_file_uuid](Future* future) -> rocprofvis_result_t {
+        [this, &output, kernel_id, source_file_uuid, has_workload_id,
+         workload_id](Future* future) -> rocprofvis_result_t {
             std::unique_lock<std::recursive_mutex> data_lock(
                 output.GetLayerMutex(PcSampling::DataLayer::kSource));
             if(future->IsCancelled()) return kRocProfVisResultCancelled;
+            Workload* workload = nullptr;
+            if(has_workload_id)
+            {
+                workload = FindWorkload(workload_id);
+                rocprofvis_handle_t* kernel = nullptr;
+                rocprofvis_handle_t* sampling = nullptr;
+                if(!workload ||
+                   workload->GetObject(kRPVControllerWorkloadKernelById, kernel_id,
+                                        &kernel) != kRocProfVisResultSuccess ||
+                   reinterpret_cast<Kernel*>(kernel)->GetObject(
+                       kRPVControllerKernelPcSampling, 0, &sampling) !=
+                       kRocProfVisResultSuccess ||
+                   sampling != reinterpret_cast<rocprofvis_handle_t*>(&output))
+                {
+                    return kRocProfVisResultInvalidArgument;
+                }
+            }
             rocprofvis_dm_database_t db = rocprofvis_dm_get_property_as_handle(
                 m_dm_handle, kRPVDMDatabaseHandle, 0);
             const rocprofvis_dm_result_t dm_result = FetchPcSamplingSourceData(
-                db, future, kernel_id, source_file_uuid, output);
+                db, future, kernel_id, source_file_uuid, workload, output);
             if(future->IsCancelled()) return kRocProfVisResultCancelled;
             return PcSamplingJobResult(dm_result);
         },
@@ -451,6 +470,85 @@ ComputeTrace::AsyncFetchPcSamplingStalls(Arguments& args, Future& future,
                 db, future, kernel_id, include_instruction_samples != 0, output);
             if(future->IsCancelled()) return kRocProfVisResultCancelled;
             return PcSamplingJobResult(dm_result);
+        },
+        &future));
+    return future.IsValid() ? kRocProfVisResultSuccess : kRocProfVisResultUnknownError;
+}
+
+Workload*
+ComputeTrace::FindWorkload(uint64_t workload_id) const
+{
+    for(Workload* workload : m_workloads)
+    {
+        if(workload->GetId() == workload_id)
+        {
+            return workload;
+        }
+    }
+    return nullptr;
+}
+
+Workload*
+ComputeTrace::FindKernelWorkload(uint64_t kernel_id) const
+{
+    for(Workload* workload : m_workloads)
+    {
+        rocprofvis_handle_t* kernel = nullptr;
+        if(workload->GetObject(kRPVControllerWorkloadKernelById, kernel_id, &kernel) ==
+           kRocProfVisResultSuccess)
+        {
+            return workload;
+        }
+    }
+    return nullptr;
+}
+
+rocprofvis_result_t
+ComputeTrace::AsyncFetchWorkloadSourceSampling(Arguments& args, Future& future,
+                                              WorkloadSourceSampling& output)
+{
+    uint64_t workload_id = 0;
+    if(args.GetUInt64(kRPVControllerPcSamplingArgsWorkloadId, 0, &workload_id) !=
+       kRocProfVisResultSuccess)
+    {
+        return kRocProfVisResultInvalidArgument;
+    }
+    Workload* workload = FindWorkload(workload_id);
+    if(!workload || &workload->GetSourceSampling() != &output)
+    {
+        return kRocProfVisResultInvalidArgument;
+    }
+
+    future.Set(JobSystem::Get().IssueJob(
+        [this, &output, workload_id](Future* future) -> rocprofvis_result_t {
+            if(future->IsCancelled())
+            {
+                return kRocProfVisResultCancelled;
+            }
+            rocprofvis_dm_database_t db = rocprofvis_dm_get_property_as_handle(
+                m_dm_handle, kRPVDMDatabaseHandle, 0);
+            rocprofvis_dm_result_t result =
+                FetchWorkloadSourceFiles(db, future, workload_id, output);
+            if(result == kRocProfVisDmResultSuccess)
+            {
+                std::lock_guard<std::recursive_mutex> lock(
+                    output.GetLayerMutex(PcSampling::DataLayer::kStalls));
+                if(future->IsCancelled())
+                {
+                    return kRocProfVisResultCancelled;
+                }
+                result = FetchPcSamplingStallData(db, future, workload_id, false, output);
+                if(result == kRocProfVisDmResultNotSupported &&
+                   !output.m_pc_sample_states_loaded)
+                {
+                    // Earlier schemas can supply source files without per-line sampling.
+                    output.m_pc_sample_states_loaded = true;
+                    output.m_stalls_loaded = true;
+                    result = kRocProfVisDmResultSuccess;
+                }
+            }
+            return future->IsCancelled() ? kRocProfVisResultCancelled
+                                         : PcSamplingJobResult(result);
         },
         &future));
     return future.IsValid() ? kRocProfVisResultSuccess : kRocProfVisResultUnknownError;
@@ -491,7 +589,7 @@ ComputeTrace::FetchPcSamplingIsaData(rocprofvis_dm_database_t db, Future* future
 rocprofvis_dm_result_t
 ComputeTrace::FetchPcSamplingSourceData(rocprofvis_dm_database_t db, Future* future,
                                         uint64_t kernel_id, uint64_t source_file_uuid,
-                                        PcSampling& output)
+                                        Workload* workload, PcSampling& output)
 {
     rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
     if(!output.m_source_files_loaded)
@@ -518,31 +616,40 @@ ComputeTrace::FetchPcSamplingSourceData(rocprofvis_dm_database_t db, Future* fut
     {
         selected_source_file_uuid = output.m_source_files.front().source_file_uuid;
     }
-    if(result == kRocProfVisDmResultSuccess && selected_source_file_uuid != 0)
+    if(result == kRocProfVisDmResultSuccess)
     {
-        result = FetchSourceFileLines(db, future, selected_source_file_uuid, output);
+        if(!workload)
+        {
+            workload = FindKernelWorkload(kernel_id);
+        }
+        result = FetchSourceFileLines(db, future, selected_source_file_uuid,
+                                      workload, output);
     }
     return result;
 }
 
 rocprofvis_dm_result_t
 ComputeTrace::FetchPcSamplingStallData(rocprofvis_dm_database_t db, Future* future,
-                                       uint64_t    kernel_id,
+                                       uint64_t    owner_id,
                                        bool        include_instruction_samples,
                                        PcSampling& output)
 {
     rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
     if(!output.m_pc_sample_states_loaded)
     {
-        result = FetchPcSampleStates(db, future, kernel_id, output);
+        result = FetchPcSampleStates(db, future, owner_id, output);
         if(result == kRocProfVisDmResultSuccess)
         {
             output.m_pc_sample_states_loaded = true;
         }
     }
+    if(future && future->IsCancelled())
+    {
+        return kRocProfVisDmResultDbAbort;
+    }
     if(result == kRocProfVisDmResultSuccess && !output.m_stalls_loaded)
     {
-        result = FetchStalls(db, future, kernel_id, output);
+        result = FetchStalls(db, future, owner_id, output);
         if(result == kRocProfVisDmResultSuccess)
         {
             output.m_stalls_loaded = true;
@@ -551,7 +658,7 @@ ComputeTrace::FetchPcSamplingStallData(rocprofvis_dm_database_t db, Future* futu
     if(result == kRocProfVisDmResultSuccess && include_instruction_samples &&
        !output.m_instruction_samples_loaded)
     {
-        result = FetchInstructionSamples(db, future, kernel_id, output);
+        result = FetchInstructionSamples(db, future, owner_id, output);
         if(result == kRocProfVisDmResultSuccess)
         {
             output.m_instruction_samples_loaded = true;
@@ -654,9 +761,16 @@ ComputeTrace::FetchInstructionSourceLines(rocprofvis_dm_database_t db, Future* f
 
 rocprofvis_dm_result_t
 ComputeTrace::FetchPcSampleStates(rocprofvis_dm_database_t db, Future* future,
-                                  uint64_t kernel_id, PcSampling& output)
+                                  uint64_t owner_id, PcSampling& output)
 {
-    QueryArgumentStore query_args = { {kRPVComputeParamKernelId, std::to_string(kernel_id)} };
+    const bool workload_scope = output.GetType() == kRPVControllerObjectTypeWorkloadSourceSampling;
+    QueryArgumentStore query_args = {
+        {workload_scope ? kRPVComputeParamWorkloadId : kRPVComputeParamKernelId,
+         std::to_string(owner_id)}
+    };
+    const rocprofvis_db_compute_use_case_enum_t use_case = workload_scope
+        ? kRPVComputeFetchWorkloadSourceLinePcSampleStates
+        : kRPVComputeFetchKernelPcSampleStates;
     QueryDataStore query_out = {
         {
             { kRPVComputeColumnPcSampleStateUuid,            std::nullopt },
@@ -671,7 +785,7 @@ ComputeTrace::FetchPcSampleStates(rocprofvis_dm_database_t db, Future* future,
         }, {}
     };
     rocprofvis_dm_result_t result = ExecuteQuery(
-        db, m_dm_handle, nullptr, future, kRPVComputeFetchKernelPcSampleStates,
+        db, m_dm_handle, nullptr, future, use_case,
         query_args, query_out,
         [this, &output](const QueryDataStore& data_store){
             StorePcSamplingRows(output, kRPVControllerPCSamplingNumPcSampleStates,
@@ -682,47 +796,48 @@ ComputeTrace::FetchPcSampleStates(rocprofvis_dm_database_t db, Future* future,
 
 rocprofvis_dm_result_t
 ComputeTrace::FetchStalls(rocprofvis_dm_database_t db, Future* future,
-                          uint64_t kernel_id, PcSampling& output)
+                          uint64_t owner_id, PcSampling& output)
 {
-    rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
-
-    if(result == kRocProfVisDmResultSuccess)
+    const bool workload_scope = output.GetType() == kRPVControllerObjectTypeWorkloadSourceSampling;
+    QueryArgumentStore query_args = {
+        {workload_scope ? kRPVComputeParamWorkloadId : kRPVComputeParamKernelId,
+         std::to_string(owner_id)}
+    };
+    const rocprofvis_db_compute_use_case_enum_t reasons_use_case = workload_scope
+        ? kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons
+        : kRPVComputeFetchKernelPcSampleStallReasons;
+    QueryDataStore reason_rows = {
+        {
+            { kRPVComputeColumnPcSampleStallReasonUuid,       std::nullopt },
+            { kRPVComputeColumnPcSampleStallReasonStateUuid,  std::nullopt },
+            { kRPVComputeColumnPcSampleStallReasonLookupUuid, std::nullopt },
+            { kRPVComputeColumnPcSampleStallReasonCount,      std::nullopt },
+        }, {}
+    };
+    rocprofvis_dm_result_t result = ExecuteQuery(
+        db, m_dm_handle, nullptr, future, reasons_use_case, query_args, reason_rows,
+        [this, &output](const QueryDataStore& data_store) {
+            StorePcSamplingRows(output, kRPVControllerPCSamplingNumPcSampleStallReasons,
+                                data_store);
+        });
+    if(future && future->IsCancelled())
     {
-        QueryArgumentStore query_args = {
-            {kRPVComputeParamKernelId, std::to_string(kernel_id)}
-        };
-        QueryDataStore query_out = {
-            {
-                { kRPVComputeColumnPcSampleStallReasonUuid,     std::nullopt },
-                { kRPVComputeColumnPcSampleStallReasonStateUuid, std::nullopt },
-                { kRPVComputeColumnPcSampleStallReasonLookupUuid, std::nullopt },
-                { kRPVComputeColumnPcSampleStallReasonCount,    std::nullopt },
-            }, {}
-        };
-        result = ExecuteQuery(
-            db, m_dm_handle, nullptr, future,
-            kRPVComputeFetchKernelPcSampleStallReasons, query_args, query_out,
-            [this, &output](const QueryDataStore& data_store){
-                StorePcSamplingRows(output,
-                                    kRPVControllerPCSamplingNumPcSampleStallReasons,
-                                    data_store);
-            });
+        return kRocProfVisDmResultDbAbort;
     }
     if(result == kRocProfVisDmResultSuccess)
     {
-        QueryArgumentStore query_args = {
-            {kRPVComputeParamKernelId, std::to_string(kernel_id)}
-        };
-        QueryDataStore query_out = {
+        const rocprofvis_db_compute_use_case_enum_t lookups_use_case = workload_scope
+            ? kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups
+            : kRPVComputeFetchKernelPcSampleStallReasonLookups;
+        QueryDataStore lookup_rows = {
             {
                 { kRPVComputeColumnPcSampleStallReasonLookupRecordUuid, std::nullopt },
                 { kRPVComputeColumnPcSampleStallReasonLookupText,       std::nullopt },
             }, {}
         };
         result = ExecuteQuery(
-            db, m_dm_handle, nullptr, future,
-            kRPVComputeFetchKernelPcSampleStallReasonLookups, query_args, query_out,
-            [this, &output](const QueryDataStore& data_store){
+            db, m_dm_handle, nullptr, future, lookups_use_case, query_args, lookup_rows,
+            [this, &output](const QueryDataStore& data_store) {
                 StorePcSamplingRows(
                     output, kRPVControllerPCSamplingNumPcSampleStallReasonLookups,
                     data_store);
@@ -795,13 +910,15 @@ ComputeTrace::FetchInstructionSamples(rocprofvis_dm_database_t db, Future* futur
 
 rocprofvis_dm_result_t
 ComputeTrace::FetchSourceFiles(rocprofvis_dm_database_t db, Future* future,
-                               uint64_t kernel_id, PcSampling& output)
+                               uint64_t owner_id, PcSampling& output)
 {
-    QueryArgumentStore query_args = { { kRPVComputeParamKernelId,
-                                        std::to_string(kernel_id) } };
-    QueryDataStore     query_out  = {
+    const bool workload_scope = output.GetType() == kRPVControllerObjectTypeWorkloadSourceSampling;
+    QueryArgumentStore query_args = {
+        {workload_scope ? kRPVComputeParamWorkloadId : kRPVComputeParamKernelId,
+         std::to_string(owner_id)}
+    };
+    QueryDataStore query_out = {
         {
-            { kRPVComputeColumnKernelUUID, std::nullopt },
             { kRPVComputeColumnPcSamplingSourceFileUuid, std::nullopt },
             { kRPVComputeColumnPcSamplingSourceFileWorkloadId, std::nullopt },
             { kRPVComputeColumnPcSamplingSourceFilePath, std::nullopt },
@@ -809,39 +926,102 @@ ComputeTrace::FetchSourceFiles(rocprofvis_dm_database_t db, Future* future,
         },
         {}
     };
+    if(!workload_scope)
+    {
+        query_out.columns.emplace(kRPVComputeColumnKernelUUID, std::nullopt);
+    }
+    const rocprofvis_db_compute_use_case_enum_t use_case = workload_scope
+        ? kRPVComputeFetchWorkloadSourceFiles
+        : kRPVComputeFetchKernelSourceFiles;
     return ExecuteQuery(
-        db, m_dm_handle, nullptr, future, kRPVComputeFetchKernelSourceFiles, query_args,
-        query_out, [this, &output](const QueryDataStore& data_store) {
+        db, m_dm_handle, nullptr, future, use_case, query_args, query_out,
+        [this, &output](const QueryDataStore& data_store) {
             StorePcSamplingRows(output, kRPVControllerPCSamplingNumSourceFiles,
                                 data_store);
         });
 }
 
 rocprofvis_dm_result_t
-ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
-                                   uint64_t source_file_uuid, PcSampling& output)
+ComputeTrace::FetchWorkloadSourceFiles(rocprofvis_dm_database_t db, Future* future,
+                                      uint64_t workload_id, WorkloadSourceSampling& output)
 {
-    const uint64_t source_file_key = source_file_uuid;
-    const std::unordered_map<uint64_t, std::vector<PcSampling::SourceLine>>::const_iterator
-        cache_it = output.m_source_line_cache.find(source_file_key);
-    if(cache_it != output.m_source_line_cache.end())
+    std::lock_guard<std::recursive_mutex> lock(
+        output.GetLayerMutex(PcSampling::DataLayer::kSource));
+    if(future->IsCancelled())
     {
-        output.m_source_lines = cache_it->second;
-        return kRocProfVisDmResultSuccess;
+        return kRocProfVisDmResultDbAbort;
     }
 
-    const std::vector<PcSampling::SourceFile>::const_iterator file_it = std::find_if(
-        output.m_source_files.begin(), output.m_source_files.end(),
-        [source_file_key](const PcSampling::SourceFile& source_file) {
-            return source_file.source_file_uuid == source_file_key;
-        });
-    if(file_it == output.m_source_files.end())
+    rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
+    if(!output.m_source_files_loaded)
     {
-        output.m_source_lines.clear();
-        return kRocProfVisDmResultSuccess;
+        result = FetchSourceFiles(db, future, workload_id, output);
+        output.m_source_files_loaded = result == kRocProfVisDmResultSuccess;
     }
+    return result;
+}
 
+rocprofvis_dm_result_t
+ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
+                                  uint64_t source_file_uuid, Workload* workload,
+                                  PcSampling& output)
+{
+    const auto contains_file = [&source_file_uuid](const std::vector<PcSampling::SourceFile>& files) {
+        return std::any_of(files.begin(), files.end(),
+                           [source_file_uuid](const PcSampling::SourceFile& file) {
+                               return file.source_file_uuid == source_file_uuid;
+                           });
+    };
     output.m_source_lines.clear();
+    if(!workload)
+    {
+        return contains_file(output.m_source_files)
+            ? QuerySourceFileLines(db, future, source_file_uuid, output)
+            : kRocProfVisDmResultSuccess;
+    }
+
+    WorkloadSourceSampling& shared = workload->GetSourceSampling();
+    rocprofvis_dm_result_t result = FetchWorkloadSourceFiles(
+        db, future, workload->GetId(), shared);
+    if(result != kRocProfVisDmResultSuccess)
+    {
+        return result;
+    }
+
+    std::lock_guard<std::recursive_mutex> lock(
+        shared.GetLayerMutex(PcSampling::DataLayer::kSource));
+    if(future->IsCancelled())
+    {
+        return kRocProfVisDmResultDbAbort;
+    }
+    if(source_file_uuid == 0 && !shared.m_source_files.empty())
+    {
+        source_file_uuid = shared.m_source_files.front().source_file_uuid;
+    }
+    if(!contains_file(shared.m_source_files))
+    {
+        return kRocProfVisDmResultSuccess;
+    }
+
+    const auto cached = shared.m_source_line_cache.find(source_file_uuid);
+    if(cached != shared.m_source_line_cache.end())
+    {
+        output.m_source_lines = cached->second;
+        return kRocProfVisDmResultSuccess;
+    }
+
+    result = QuerySourceFileLines(db, future, source_file_uuid, output);
+    if(result == kRocProfVisDmResultSuccess)
+    {
+        shared.m_source_line_cache.try_emplace(source_file_uuid, output.m_source_lines);
+    }
+    return result;
+}
+
+rocprofvis_dm_result_t
+ComputeTrace::QuerySourceFileLines(rocprofvis_dm_database_t db, Future* future,
+                                  uint64_t source_file_uuid, PcSampling& output)
+{
     QueryArgumentStore query_args = {
         {kRPVComputeParamSourceFileUuid, std::to_string(source_file_uuid)}
     };
@@ -853,19 +1033,13 @@ ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
             { kRPVComputeColumnPcSamplingSourceLineContent, std::nullopt },
         }, {}
     };
-    const rocprofvis_dm_result_t result = ExecuteQuery(
+    return ExecuteQuery(
         db, m_dm_handle, nullptr, future, kRPVComputeFetchSourceFileSourceLines,
         query_args, query_out,
         [this, &output](const QueryDataStore& data_store){
             StorePcSamplingRows(output, kRPVControllerPCSamplingNumSourceLines,
                                 data_store);
         });
-    if(result == kRocProfVisDmResultSuccess)
-    {
-        output.m_source_line_cache.insert_or_assign(source_file_key,
-                                                    output.m_source_lines);
-    }
-    return result;
 }
 
 void

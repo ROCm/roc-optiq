@@ -163,11 +163,12 @@ public:
         std::unordered_map<uint64_t, SampleCounts>  counts_by_instruction;
         std::unordered_map<uint64_t, SampleMetrics> metrics_by_instruction;
         GroupedStallReasonCounts                    reasons_by_instruction;
+        std::unordered_map<uint64_t, std::string>    reason_text;
         // Whole-workload sampling the trace stores per source line.
         std::unordered_map<uint64_t, SampleCounts>  counts_by_source_line;
         std::unordered_map<uint64_t, SampleMetrics> metrics_by_source_line;
         GroupedStallReasonCounts                    reasons_by_source_line;
-        std::unordered_map<uint64_t, std::string>   reason_text;
+        std::unordered_map<uint64_t, std::string>   source_line_reason_text;
         // False when the trace stores no source-line states (schema before 2.5.0).
         bool has_source_line_states = false;
     };
@@ -226,16 +227,16 @@ public:
     static void UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data);
     // Prepares owned counts and normalized reasons once for both panes.
-    [[nodiscard]] static PreparedSamplingData PrepareSampling(const PcSamplingData& data);
+    [[nodiscard]] static PreparedSamplingData PrepareSampling(
+        const PcSamplingData& data, const WorkloadSourceSamplingData& workload_data = {});
     // Updates row sampling and returns the largest usable instruction sample count.
     static uint64_t                             UpdateSampling(std::vector<IsaRow>&        rows,
                                                                const PreparedSamplingData& sampling);
     // Files the current kernel's instructions reach through any inline frame.
-    // The source list also holds the other files of the workload.
     [[nodiscard]] static std::unordered_set<uint64_t> BuildKernelSourceFiles(
         const PcSamplingData& data);
     [[nodiscard]] static std::vector<SourceRow> BuildSourceLines(
-        const PcSamplingData& data, uint64_t source_file_uuid);
+        const std::vector<SourceFile>& source_files, uint64_t source_file_uuid);
     // The scope the source pane can show: the workload scope needs stored
     // source-line states, so a trace without them falls back to the kernel scope.
     [[nodiscard]] static SourceSamplingScope ResolveSourceScope(
@@ -251,7 +252,8 @@ public:
     // stored states of its line-less rows, or the kernel's instructions whose
     // highest frame points into the file without a line. No source row shows them.
     [[nodiscard]] static SampleCounts SumUnattributedSourceSamples(
-        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+        uint64_t source_file_uuid,
         const PreparedSamplingData& sampling, SourceSamplingScope scope);
     [[nodiscard]] static SamplingSummary SummarizeSampling(const SampleCounts& counts);
     [[nodiscard]] static StallReasonKind ResolveStallReasonKind(std::string_view text);
@@ -311,9 +313,9 @@ private:
     static SampleAggregation AggregateSampleCounts(
         const std::vector<PcSampleState>& states, SampleStateOwner owner);
     static std::unordered_map<uint64_t, std::string> BuildStallReasonText(
-        const PcSamplingData& data);
+        const std::vector<PcSampleStallReasonLookup>& lookups);
     static GroupedStallReasonCounts GroupStallReasonCountsBySampleState(
-        const PcSamplingData& data);
+        const std::vector<PcSampleStallReason>& reasons, size_t state_count);
     static std::vector<uint64_t> FindOtherWaitLookupUuids(
         const std::unordered_map<uint64_t, std::string>& reason_text);
     static void RemoveIssuedSamplesFromOtherWait(
@@ -331,7 +333,7 @@ private:
     static SourceSamplingByLine CollectWorkloadSourceSampling(
         const std::vector<SourceRow>& rows, const PreparedSamplingData& prepared);
     static SampleCounts SumWorkloadUnattributedSamples(
-        const PcSamplingData& data, uint64_t source_file_uuid,
+        const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
         const PreparedSamplingData& prepared);
     static SampleCounts SumKernelUnattributedSamples(
         const PcSamplingData& data, uint64_t source_file_uuid,

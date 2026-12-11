@@ -318,29 +318,31 @@ SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
 {}
 
 void
-SourceCodeWidget::Load(const PcSamplingData& data, uint64_t source_file_uuid,
+SourceCodeWidget::Load(const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+                       uint64_t source_file_uuid,
                        const IsaDataBuilder::PreparedSamplingData& sampling)
 {
     m_source_file_uuid = source_file_uuid;
-    m_lines            = IsaDataBuilder::BuildSourceLines(data, source_file_uuid);
+    m_lines            = IsaDataBuilder::BuildSourceLines(source_files, source_file_uuid);
     RebuildRowIndex(m_lines.size(), [this](uint32_t i) { return m_lines[i].id; });
     m_largest_line_number = 0;
     for(const SourceRow& row : m_lines)
     {
         m_largest_line_number = std::max(m_largest_line_number, row.line_number);
     }
-    UpdateSampling(data, sampling);
+    UpdateSampling(data, source_files, sampling);
 }
 
 void
-SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
+SourceCodeWidget::UpdateSampling(const PcSamplingData& data,
+                                 const std::vector<SourceFile>& source_files,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
     m_shown_scope     = IsaDataBuilder::ResolveSourceScope(sampling, m_sampling_scope);
     m_hottest_samples = IsaDataBuilder::UpdateSourceSampling(
         m_lines, data, m_source_file_uuid, sampling, m_shown_scope);
     m_unattributed_samples = IsaDataBuilder::SumUnattributedSourceSamples(
-        data, m_source_file_uuid, sampling, m_shown_scope);
+        data, source_files, m_source_file_uuid, sampling, m_shown_scope);
 }
 
 void
@@ -364,20 +366,16 @@ SourceCodeWidget::RenderUnattributedNotice()
                        whole_workload ? UNATTRIBUTED_WORKLOAD_LABEL : UNATTRIBUTED_KERNEL_LABEL,
                        count.c_str());
     ImGui::EndGroup();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
+       !m_unattributed_samples.invalid_counts &&
+       ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
         BeginTooltipStyled();
-        if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
-           !m_unattributed_samples.invalid_counts)
-        {
-            ImGui::Text("Issued: %s, stalled: %s",
-                        IsaDataBuilder::FormatSampleCount(
-                            *m_unattributed_samples.issue_count)
-                            .c_str(),
-                        IsaDataBuilder::FormatSampleCount(
-                            *m_unattributed_samples.stall_count)
-                            .c_str());
-        }
+        ImGui::Text("Issued: %s, stalled: %s",
+                    IsaDataBuilder::FormatSampleCount(*m_unattributed_samples.issue_count)
+                        .c_str(),
+                    IsaDataBuilder::FormatSampleCount(*m_unattributed_samples.stall_count)
+                        .c_str());
         EndTooltipStyled();
     }
 }

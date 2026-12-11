@@ -673,6 +673,10 @@ typedef enum rocprofvis_db_compute_use_case_enum_t
     kRPVComputeFetchKernelInstructionSamples,
     kRPVComputeFetchKernelInstructionSampleLookups,
     kRPVComputeFetchMetadata,
+    kRPVComputeFetchWorkloadSourceFiles,
+    kRPVComputeFetchWorkloadSourceLinePcSampleStates,
+    kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons,
+    kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups,
 } rocprofvis_db_compute_use_case_enum_t;
 
 // Compute database query parameter enumeration

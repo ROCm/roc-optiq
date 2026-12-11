@@ -3,10 +3,12 @@
 
 #pragma once
 
-#include "rocprofvis_controller_handle.h"
-#include "rocprofvis_c_interface_types.h"
 #include <string>
 #include <vector>
+
+#include "rocprofvis_c_interface_types.h"
+#include "rocprofvis_controller_handle.h"
+#include "rocprofvis_controller_pc_sampling.h"
 
 namespace RocProfVis
 {
@@ -22,6 +24,9 @@ public:
     Workload();
 
     virtual ~Workload();
+
+    uint64_t GetId() const;
+    WorkloadSourceSampling& GetSourceSampling();
 
     rocprofvis_controller_object_type_t GetType(void) final;
 
@@ -66,6 +71,7 @@ private:
     std::vector<MetricDefinition> m_available_metrics;
     std::vector<MetricValueName>  m_metric_value_names;
     std::vector<Kernel*> m_kernels;
+    WorkloadSourceSampling m_source_sampling;
     Roofline* m_roofline;
 };
 

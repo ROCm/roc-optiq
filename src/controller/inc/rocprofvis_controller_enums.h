@@ -124,6 +124,8 @@ typedef enum rocprofvis_controller_object_type_t
     kRPVControllerObjectTypePCSampling = 29,
     // Result of a Python analysis script
     kRPVControllerObjectTypeScriptResult = 30,
+    // Source sampling object owned by a compute workload
+    kRPVControllerObjectTypeWorkloadSourceSampling = 31,
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     // Remote connection object
     kRPVControllerObjectTypeRemoteConnection = 205,
@@ -960,6 +962,8 @@ typedef enum rocprofvis_controller_workload_properties_t : uint32_t
     kRPVControllerWorkloadKernelIndexed,
     kRPVControllerWorkloadKernelById,
     kRPVControllerWorkloadMemoryChartLayout,
+    // Borrowed workload source-sampling handle, using PC-sampling data properties.
+    kRPVControllerWorkloadSourceSampling,
     __kRPVControllerWorkloadPropertiesLast
 } rocprofvis_controller_workload_properties_t;
 

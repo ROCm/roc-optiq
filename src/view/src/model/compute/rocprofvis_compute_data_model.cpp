@@ -62,6 +62,13 @@ ComputeDataModel::GetWorkload(uint32_t workload_id) const
     return nullptr;
 }
 
+WorkloadInfo*
+ComputeDataModel::GetWorkloadMutable(uint32_t workload_id)
+{
+    const auto workload = m_workloads.find(workload_id);
+    return workload == m_workloads.end() ? nullptr : &workload->second;
+}
+
 const AnalysisInfo&
 ComputeDataModel::GetAnalysisInfo() const
 {

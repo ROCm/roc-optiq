@@ -190,6 +190,10 @@ set(VIEW_FILES
     src/view/src/rocprofvis_stickynote.cpp
     src/view/src/rocprofvis_click_manager.cpp
     src/view/src/rocprofvis_measurement_controller.cpp
+    src/view/src/rocprofvis_multinode_builder.cpp
+    src/view/src/rocprofvis_multinode_builder.h
+    src/view/src/rocprofvis_multinode_dialog.cpp
+    src/view/src/rocprofvis_multinode_dialog.h
     src/view/src/rocprofvis_analysis_view.cpp
     src/view/src/rocprofvis_trace_view.cpp
     src/view/src/rocprofvis_top_events_view.cpp

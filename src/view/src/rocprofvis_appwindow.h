@@ -36,6 +36,7 @@ namespace View
 
 class ConfirmationDialog;
 class MessageDialog;
+class MultiNodeTraceDialog;
 #ifdef ROCPROFVIS_ENABLE_PROFILER
 class ProfilerLauncherDialog;  // TEMPORARY (profiler launch)
 #endif
@@ -84,6 +85,12 @@ public:
                             const std::string&               initial_path,
                             std::function<void(std::string)> callback);
 
+    // Open dialog that allows picking several files at once.
+    void ShowOpenFilesDialog(const std::string&                            title,
+                             const std::vector<FileFilter>&                file_filters,
+                             const std::string&                            initial_path,
+                             std::function<void(std::vector<std::string>)> callback);
+
     void ShowPathPickerDialog(const std::string&               title,
                             const std::string&               initial_path,
                             std::function<void(std::string)> callback);
@@ -101,6 +108,10 @@ public:
     std::shared_ptr<TabContainer> GetTabContainer() const;
 
     void OpenFile(std::string file_path);
+    // Opens dropped files. Several .db files or a folder go to the multi-node
+    // dialog, which can still open them as separate traces.
+    void OpenFiles(const std::vector<std::string>& file_paths);
+    void ShowMultiNodeTraceDialog();
 
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
     // Opens two trace files as a single compare project (combined timeline, A/B tags).
@@ -195,13 +206,15 @@ private:
                               const std::string&               initial_path,
                               std::function<void(std::string)> callback,
                               bool                             save_dialog,
-                              bool                             path_picker = false);
+                              bool                             path_picker  = false,
+                              bool                             multi_select = false);
 #endif
     void ShowImGuiFileDialog(const std::string&             title,
                         const std::vector<FileFilter>& file_filters,
                         const std::string& initial_path, const bool& confirm_overwrite,
                         std::function<void(std::string)> callback,
-                        bool                             folder_mode = false);
+                        bool                             folder_mode  = false,
+                        bool                             multi_select = false);
     static AppWindow* s_instance;
 
     std::shared_ptr<VFixedContainer> m_main_view;
@@ -245,19 +258,22 @@ private:
     // shared ImGui callback site needs to know which to read.
     bool                             m_imgui_file_dialog_folder_mode = false;
 #ifdef ROCPROFVIS_HAVE_NATIVE_FILE_DIALOG
-    std::atomic<bool>                m_is_native_file_dialog_open;
-    std::future<std::string>         m_file_dialog_future;
+    std::atomic<bool>                     m_is_native_file_dialog_open;
+    std::future<std::vector<std::string>> m_file_dialog_future;
 #endif
 
     std::function<void(std::string)>    m_file_dialog_callback;
+    // Set instead of m_file_dialog_callback while a multi-select open dialog is up.
+    std::function<void(std::vector<std::string>)> m_file_dialog_multi_callback;
     bool                                m_file_dialog_self_managed;
     std::unique_ptr<ConfirmationDialog> m_confirmation_dialog;
     std::unique_ptr<MessageDialog>      m_message_dialog;
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
     std::unique_ptr<CompareFilesDialog> m_compare_files_dialog;
 #endif
-    std::unique_ptr<SettingsPanel>      m_settings_panel;
-    std::unique_ptr<WelcomePage>        m_welcome_page;
+    std::unique_ptr<SettingsPanel>        m_settings_panel;
+    std::unique_ptr<MultiNodeTraceDialog> m_multinode_dialog;
+    std::unique_ptr<WelcomePage>          m_welcome_page;
 
 #ifdef ROCPROFVIS_ENABLE_PROFILER
     std::unique_ptr<ProfilerLauncherDialog> m_profiler_launcher_dialog;  // TEMPORARY (profiler launch)

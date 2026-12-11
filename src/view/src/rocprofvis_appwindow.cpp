@@ -16,6 +16,7 @@
 #include "rocprofvis_project.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_hotkey_manager.h"
+#include "rocprofvis_multinode_dialog.h"
 #include "rocprofvis_render_scheduler.h"
 #include "rocprofvis_settings_panel.h"
 #include "rocprofvis_version.h"
@@ -211,9 +212,13 @@ AppWindow::Init()
         spdlog::warn("Failed to initialize SettingsManager");
     }
 
+    m_multinode_dialog = std::make_unique<MultiNodeTraceDialog>(
+        [this](const std::string& file_path) { OpenFile(file_path); });
+
     m_welcome_page = std::make_unique<WelcomePage>(
         [this]() { HandleOpenFile(); },
-        [this](const std::string& file_path) { OpenFile(file_path); });
+        [this](const std::string& file_path) { OpenFile(file_path); },
+        [this]() { ShowMultiNodeTraceDialog(); });
 
     constexpr float initial_status_bar_height = 30.0f;
     LayoutItem status_bar_item(-1, initial_status_bar_height);
@@ -535,6 +540,24 @@ AppWindow::ShowOpenFileDialog(const std::string& title, const std::vector<FileFi
     }
 #endif
     ShowImGuiFileDialog(title, file_filters, initial_path, false, callback);
+}
+
+void
+AppWindow::ShowOpenFilesDialog(const std::string&                            title,
+                               const std::vector<FileFilter>&                file_filters,
+                               const std::string&                            initial_path,
+                               std::function<void(std::vector<std::string>)> callback)
+{
+    m_file_dialog_multi_callback = std::move(callback);
+#ifdef ROCPROFVIS_HAVE_NATIVE_FILE_DIALOG
+    if(m_use_native_file_dialog.load())
+    {
+        (void)title;
+        ShowNativeFileDialog(file_filters, initial_path, nullptr, false, false, true);
+        return;
+    }
+#endif
+    ShowImGuiFileDialog(title, file_filters, initial_path, false, nullptr, false, true);
 }
 
 void
@@ -932,6 +955,9 @@ AppWindow::Render()
     m_compare_files_dialog->Render();
 #endif
     m_settings_panel->Render();
+    // After the settings panel: both claim the file dialog while open, and the
+    // settings panel releases it every frame it is closed.
+    m_multinode_dialog->Render();
 #ifdef ROCPROFVIS_ENABLE_PROFILER
     if (m_profiler_launcher_dialog)
     {
@@ -1067,7 +1093,23 @@ AppWindow::RenderFileDialog()
 
     if(ImGuiFileDialog::Instance()->Display(FILE_DIALOG_NAME))
     {
-        if(ImGuiFileDialog::Instance()->IsOk())
+        if(ImGuiFileDialog::Instance()->IsOk() && m_file_dialog_multi_callback)
+        {
+            std::vector<std::string> results;
+            for(const std::pair<const std::string, std::string>& entry :
+                ImGuiFileDialog::Instance()->GetSelection())
+            {
+                results.push_back(std::filesystem::path(entry.second).string());
+            }
+            std::function<void(std::vector<std::string>)> callback =
+                std::move(m_file_dialog_multi_callback);
+            m_file_dialog_multi_callback = nullptr;
+            if(!results.empty())
+            {
+                callback(results);
+            }
+        }
+        else if(ImGuiFileDialog::Instance()->IsOk() && m_file_dialog_callback)
         {
             // Directory mode reports its result via GetCurrentPath(); GetFilePathName()
             // is empty in that case.
@@ -1088,8 +1130,70 @@ AppWindow::GetTabContainer() const
 }
 
 void
+AppWindow::ShowMultiNodeTraceDialog()
+{
+    m_multinode_dialog->Show();
+}
+
+void
+AppWindow::OpenFiles(const std::vector<std::string>& file_paths)
+{
+    if(m_multinode_dialog->IsOpen())
+    {
+        m_multinode_dialog->AddPaths(file_paths);
+        return;
+    }
+#ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
+    if(m_compare_files_dialog->IsOpen())
+    {
+        for(const std::string& path : file_paths)
+        {
+            OpenFile(path);
+        }
+        return;
+    }
+#endif
+
+    // A folder, or more than one .db file, is most likely the per-rank output
+    // of one run.
+    size_t trace_count = 0;
+    bool   has_folder  = false;
+    bool   has_other   = false;
+    for(const std::string& path : file_paths)
+    {
+        std::error_code ec;
+        if(std::filesystem::is_directory(path, ec))
+        {
+            has_folder = true;
+        }
+        else if(std::filesystem::path(path).extension() == ".db")
+        {
+            trace_count++;
+        }
+        else
+        {
+            has_other = true;
+        }
+    }
+    if(!has_other && (has_folder || trace_count > 1))
+    {
+        m_multinode_dialog->ShowWithPaths(file_paths);
+        return;
+    }
+    for(const std::string& path : file_paths)
+    {
+        OpenFile(path);
+    }
+}
+
+void
 AppWindow::OpenFile(std::string file_path)
 {
+    if(m_multinode_dialog && m_multinode_dialog->IsOpen())
+    {
+        m_multinode_dialog->AddPaths({ file_path });
+        return;
+    }
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
     // While the Compare dialog is up, dropped/opened files fill its slots rather than
     // opening standalone trace tabs behind the modal.
@@ -1229,6 +1333,11 @@ AppWindow::RenderFileMenu(Project* project)
             HandleTestRemoteSSH();
         }
 #endif
+        if(ImGui::MenuItem("New Multi-Node Trace...", nullptr, false,
+                           !is_open_file_dialog_open))
+        {
+            ShowMultiNodeTraceDialog();
+        }
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
         // TEMPORARY (trace compare): remove guard when the feature graduates.
         if(ImGui::MenuItem("Compare", nullptr, false, !is_open_file_dialog_open))
@@ -1742,14 +1851,19 @@ AppWindow::UpdateNativeFileDialog()
            m_file_dialog_future.wait_for(std::chrono::seconds(0)) ==
                std::future_status::ready)
         {
-            m_disable_app_interaction = false;
-            std::string file_path     = m_file_dialog_future.get();
-            if(!file_path.empty() && m_file_dialog_callback)
+            m_disable_app_interaction           = false;
+            std::vector<std::string> file_paths = m_file_dialog_future.get();
+            if(!file_paths.empty() && m_file_dialog_multi_callback)
             {
-                m_file_dialog_callback(file_path);
+                m_file_dialog_multi_callback(file_paths);
+            }
+            else if(!file_paths.empty() && m_file_dialog_callback)
+            {
+                m_file_dialog_callback(file_paths.front());
             }
             m_is_native_file_dialog_open = false;
             m_file_dialog_callback       = nullptr;
+            m_file_dialog_multi_callback = nullptr;
 
             if(m_restore_fullscreen_later)
             {
@@ -1771,7 +1885,8 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
                                 const std::string&               initial_path,
                                 std::function<void(std::string)> callback,
                                 bool                             save_dialog,
-                                bool                             path_picker)
+                                bool                             path_picker,
+                                bool                             multi_select)
 {
     if(m_is_native_file_dialog_open)
     {
@@ -1779,6 +1894,10 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
     }
     m_is_native_file_dialog_open = true;
     m_file_dialog_callback       = callback;
+    if(!multi_select)
+    {
+        m_file_dialog_multi_callback = nullptr;
+    }
     m_disable_app_interaction    = true;
 
     if(m_is_fullscreen)
@@ -1792,7 +1911,8 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
         }
     }
 
-    auto dialog_task = [=]() -> std::string {
+    auto dialog_task = [=]() -> std::vector<std::string> {
+        std::vector<std::string> file_paths;
         nfdresult_t init_result = NFD_Init();
         if(init_result != NFD_OKAY)
         {
@@ -1801,7 +1921,7 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
                           err ? err : "unknown");
             NFD_ClearError();
             m_use_native_file_dialog.store(false);
-            return std::string();
+            return file_paths;
         }
         nfdu8char_t* outPath = nullptr;
 
@@ -1830,7 +1950,45 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
         }
 
         nfdresult_t result;
-        if(path_picker)
+        if(multi_select)
+        {
+            nfdopendialogu8args_t args = {};
+            args.filterList  = filters;
+            args.filterCount = static_cast<nfdfiltersize_t>(file_filters.size());
+            if(!initial_path.empty())
+            {
+                args.defaultPath = initial_path.c_str();
+            }
+            const nfdpathset_t* path_set = nullptr;
+            result = NFD_OpenDialogMultipleU8_With(&path_set, &args);
+            if(result == NFD_OKAY && path_set)
+            {
+                nfdpathsetsize_t count = 0;
+                NFD_PathSet_GetCount(path_set, &count);
+                for(nfdpathsetsize_t i = 0; i < count; ++i)
+                {
+                    nfdu8char_t* path = nullptr;
+                    if(NFD_PathSet_GetPathU8(path_set, i, &path) == NFD_OKAY && path)
+                    {
+                        file_paths.emplace_back(path);
+                        NFD_PathSet_FreePathU8(path);
+                    }
+                }
+                NFD_PathSet_Free(path_set);
+            }
+            if(filters != nullptr)
+            {
+                delete[] filters;
+            }
+            if(result == NFD_ERROR)
+            {
+                spdlog::error("Error opening dialog: {}", NFD_GetError());
+                NFD_ClearError();
+            }
+            NFD_Quit();
+            return file_paths;
+        }
+        else if(path_picker)
         {
             nfdpickfolderu8args_t args = {};
             if(!initial_path.empty())
@@ -1893,14 +2051,18 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
             NFD_ClearError();
         }
         NFD_Quit();
-        return file_path;
+        if(!file_path.empty())
+        {
+            file_paths.push_back(file_path);
+        }
+        return file_paths;
     };
 
 #if defined(__APPLE__)
     // NSOpenPanel / NSSavePanel are AppKit objects and must be driven from the
     // main thread. Run synchronously here and hand the result to the existing
     // future-polling path via a ready promise.
-    std::promise<std::string> dialog_promise;
+    std::promise<std::vector<std::string>> dialog_promise;
     dialog_promise.set_value(dialog_task());
     m_file_dialog_future = dialog_promise.get_future();
 #else
@@ -1913,11 +2075,16 @@ AppWindow::ShowNativeFileDialog(const std::vector<FileFilter>&   file_filters,
 void
 AppWindow::ShowImGuiFileDialog(const std::string& title, const std::vector<FileFilter>& file_filters,
                           const std::string& initial_path, const bool& confirm_overwrite,
-                          std::function<void(std::string)> callback, bool folder_mode)
+                          std::function<void(std::string)> callback, bool folder_mode,
+                          bool multi_select)
 {
     m_file_dialog_callback          = callback;
     m_init_file_dialog              = true;
     m_imgui_file_dialog_folder_mode = folder_mode;
+    if(!multi_select)
+    {
+        m_file_dialog_multi_callback = nullptr;
+    }
 
     std::stringstream filter_stream;
     for(const auto& filter : file_filters)
@@ -1950,7 +2117,8 @@ AppWindow::ShowImGuiFileDialog(const std::string& title, const std::vector<FileF
     }
 
     IGFD::FileDialogConfig config;
-    config.path  = initial_path;
+    config.path              = initial_path;
+    config.countSelectionMax = multi_select ? 0 : 1;
     config.flags = confirm_overwrite
                        ? ImGuiFileDialogFlags_Default
                        : ImGuiFileDialogFlags_Modal | ImGuiFileDialogFlags_HideColumnType;

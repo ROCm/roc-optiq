@@ -23,8 +23,10 @@ class WelcomePage
 public:
     using OpenFileFn       = std::function<void()>;
     using OpenRecentFileFn = std::function<void(const std::string& file_path)>;
+    using NewMultiNodeFn   = std::function<void()>;
 
-    WelcomePage(OpenFileFn on_open_file, OpenRecentFileFn on_open_recent);
+    WelcomePage(OpenFileFn on_open_file, OpenRecentFileFn on_open_recent,
+                NewMultiNodeFn on_new_multinode);
 
     void Render();
 
@@ -35,6 +37,7 @@ private:
 
     OpenFileFn       m_on_open_file;
     OpenRecentFileFn m_on_open_recent;
+    NewMultiNodeFn   m_on_new_multinode;
 
     // Two-card body layout; left = Start + Recent, right = Resources.
     FlexContainer m_flex;

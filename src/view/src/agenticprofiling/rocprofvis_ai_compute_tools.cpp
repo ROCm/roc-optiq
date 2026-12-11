@@ -140,7 +140,8 @@ constexpr const char* ASSISTANT_CEILING_COMPUTE_NAMES[] = {
     "VALU FP16", "MFMA FP16", "MFMA BF16", "VALU FP32", "MFMA FP32",
     "VALU I32",  "VALU FP64", "MFMA FP64", "VALU I64",
 };
-constexpr const char* ASSISTANT_CEILING_BANDWIDTH_NAMES[] = { "HBM", "L2", "L1", "LDS" };
+constexpr const char* ASSISTANT_CEILING_BANDWIDTH_NAMES[] = { "HBM", "L2", "L1",
+                                                               "LDS", "L0" };
 static_assert(sizeof(ASSISTANT_CEILING_COMPUTE_NAMES) /
                       sizeof(ASSISTANT_CEILING_COMPUTE_NAMES[0]) ==
                   __KRPVControllerRooflineCeilingComputeTypeLast,
@@ -183,6 +184,7 @@ IntensityName(rocprofvis_controller_roofline_kernel_intensity_type_t type)
         case kRPVControllerRooflineKernelIntensityTypeL2: return "L2";
         case kRPVControllerRooflineKernelIntensityTypeL1: return "L1";
         case kRPVControllerRooflineKernelIntensityTypeLDS: return "LDS";
+        case kRPVControllerRooflineKernelIntensityTypeL0: return "L0";
     }
     return "unknown";
 }
@@ -462,7 +464,7 @@ AppendKernelIntensities(std::ostringstream& out, const KernelInfo& kernel)
 
     out << "kernel_intensities:\n";
     for(uint32_t i = kRPVControllerRooflineKernelIntensityTypeHBM;
-        i <= kRPVControllerRooflineKernelIntensityTypeLDS; ++i)
+        i < __kRPVControllerRooflineKernelIntensityTypeLast; ++i)
     {
         const rocprofvis_controller_roofline_kernel_intensity_type_t type =
             static_cast<rocprofvis_controller_roofline_kernel_intensity_type_t>(i);
@@ -1758,41 +1760,26 @@ RankPcSamples(const PcSamplingData& data)
     return ranked;
 }
 
-// Where each instruction came from, taking frame 0 as the ISA View does so the
-// line named here is the line the user sees there.
-std::unordered_map<uint64_t, const InstructionSourceLine*>
-SourceByInstruction(const PcSamplingData& data)
-{
-    std::unordered_map<uint64_t, const InstructionSourceLine*> located;
-    for(const InstructionSourceLine& mapping : data.instruction_source_lines)
-    {
-        if(mapping.frame_index == 0)
-        {
-            located.emplace(mapping.instruction_uuid, &mapping);
-        }
-    }
-    return located;
-}
-
 // The first file the listed instructions map to whose line table has not been
 // read yet, or zero once every one of them has.
 uint64_t
-NextSourceFileToRead(
-    const PcSamplingData& data, const std::vector<PcInstructionSamples>& ranked,
-    const std::unordered_map<uint64_t, const InstructionSourceLine*>& located,
-    size_t                                                            shown)
+NextSourceFileToRead(const PcSamplingData&                      data,
+                     const std::vector<PcInstructionSamples>&   ranked,
+                     const IsaDataBuilder::HighestSourceFrames& located, size_t shown)
 {
     std::vector<uint64_t> files;
     for(size_t i = 0; i < shown && files.size() < ASSISTANT_PC_MAX_SOURCE_FILES; ++i)
     {
         auto found = located.find(ranked[i].instruction_uuid);
-        if(found == located.end() || found->second->source_file_uuid == 0 ||
-           std::find(files.begin(), files.end(), found->second->source_file_uuid) !=
+        // A frame with an unknown line has no text to read from its file.
+        if(found == located.end() || found->second.source_file_uuid == 0 ||
+           found->second.source_line_uuid == 0 ||
+           std::find(files.begin(), files.end(), found->second.source_file_uuid) !=
                files.end())
         {
             continue;
         }
-        files.push_back(found->second->source_file_uuid);
+        files.push_back(found->second.source_file_uuid);
     }
     for(uint64_t file : files)
     {
@@ -1833,9 +1820,8 @@ FileName(const std::string& path)
 
 std::string
 FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
-                const std::vector<PcInstructionSamples>&                          ranked,
-                const std::unordered_map<uint64_t, const InstructionSourceLine*>& located,
-                size_t                                                            shown)
+                const std::vector<PcInstructionSamples>&   ranked,
+                const IsaDataBuilder::HighestSourceFrames& located, size_t shown)
 {
     const PcSamplingData& data = kernel.pc_sampling_data;
 
@@ -1938,8 +1924,8 @@ FormatPcSamples(const WorkloadInfo& workload, const KernelInfo& kernel,
         auto        where = located.find(entry.instruction_uuid);
         if(where != located.end())
         {
-            auto       file     = files_by_uuid.find(where->second->source_file_uuid);
-            auto       line     = lines_by_uuid.find(where->second->source_line_uuid);
+            auto       file     = files_by_uuid.find(where->second.source_file_uuid);
+            auto       line     = lines_by_uuid.find(where->second.source_line_uuid);
             const bool has_file = file != files_by_uuid.end();
             const bool has_line = line != lines_by_uuid.end();
             const bool numbered = has_line && line->second->line_number != 0;
@@ -2136,8 +2122,8 @@ ToolKernelPcSamples(const AssistantToolContext& context, const jt::Json& args,
 
     const std::vector<PcInstructionSamples> ranked = RankPcSamples(data);
     const size_t                            shown  = std::min(ranked.size(), limit);
-    const std::unordered_map<uint64_t, const InstructionSourceLine*> located =
-        SourceByInstruction(data);
+    const IsaDataBuilder::HighestSourceFrames located =
+        IsaDataBuilder::BuildHighestSourceFrames(data);
     if(data.source_state == PcSamplingLayerState::kRead)
     {
         const uint64_t unread = NextSourceFileToRead(data, ranked, located, shown);

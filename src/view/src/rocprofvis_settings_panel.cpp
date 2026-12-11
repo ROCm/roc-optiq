@@ -71,9 +71,9 @@ SettingsPanel::ShowAtCategory(Category category)
             HotkeyManager::GetInstance().GetBinding(static_cast<HotkeyActionId>(i));
     }
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-    DiscardAssistantTokenEdits();
+    DiscardAssistantEdits();
+    m_assistant_draft      = m_usersettings.assistant;
     m_assistant_show_token = false;
-    RequestAssistantModels(true);
 #endif
 }
 
@@ -239,7 +239,7 @@ SettingsPanel::Render()
                     m_hotkeys_changed = false;
                 }
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-                ApplyAssistantTokenEdits();
+                ApplyAssistantEdits();
 #endif
                 ImGui::CloseCurrentPopup();
             }
@@ -266,14 +266,7 @@ SettingsPanel::Render()
             {
                 m_should_open = false;
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-                DiscardAssistantTokenEdits();
-                // Cancel restored the saved endpoint, so restore its list. OK
-                // refreshed it in ApplyAssistantTokenEdits, once a host change
-                // had removed the old key.
-                if(!m_settings_confirmed)
-                {
-                    RequestAssistantModels(true);
-                }
+                DiscardAssistantEdits();
 #endif
                 ImGui::CloseCurrentPopup();
             }

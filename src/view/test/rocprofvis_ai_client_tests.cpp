@@ -186,6 +186,127 @@ TEST_CASE("A reply too large to read is not asked for twice", "[assistant][chat]
     CHECK(posts == 1);
 }
 
+// The 400 a reasoning model's chat route gives for tools beside the effort it
+// fills in, in the gateway's words. Nothing in it is a model name.
+constexpr char TOOLS_BESIDE_REASONING_REFUSAL[] =
+    R"({"error":{"message":"Function tools with reasoning_effort are not )"
+    R"(supported for this model in /v1/chat/completions. To use function )"
+    R"(tools, use /v1/responses or set reasoning_effort to 'none'."}})";
+
+TEST_CASE("Tools refused beside a reasoning effort are asked for again, once per route",
+          "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> refused{ 0 };
+    std::atomic<int> without_effort{ 0 };
+    std::atomic<int> effort_none{ 0 };
+    server.Http().Post("/v1/chat/completions", [&](const httplib::Request& request,
+                                                   httplib::Response&      response) {
+        const bool tools  = request.body.find("tool_choice") != std::string::npos;
+        const bool effort = request.body.find("reasoning_effort") != std::string::npos;
+        if(tools && !effort)
+        {
+            ++refused;
+            response.status = 400;
+            response.set_content(TOOLS_BESIDE_REASONING_REFUSAL, JSON_TYPE);
+            return;
+        }
+        if(effort && request.body.find("\"none\"") != std::string::npos)
+        {
+            ++effort_none;
+        }
+        else if(!effort)
+        {
+            ++without_effort;
+        }
+        response.set_content(Completion("answered"), JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest tool_round = ChatRequest(server.Url("/v1"), "gpt-6-luna");
+    tool_round.enable_tools         = true;
+    AssistantChatCall         first_call;
+    const AssistantChatResult first = first_call.Send(tool_round);
+    CHECK(first.ok);
+    CHECK(first.reply == "answered");
+    CHECK(refused == 1);
+    CHECK(effort_none == 1);
+
+    // The next tool round of the session goes out with none from the start.
+    AssistantChatCall second_call;
+    CHECK(second_call.Send(tool_round).ok);
+    CHECK(refused == 1);
+    CHECK(effort_none == 2);
+
+    // The write-up has no tools, so the model keeps its own effort there.
+    AssistantChatRequest write_up = tool_round;
+    write_up.enable_tools         = false;
+    AssistantChatCall write_up_call;
+    CHECK(write_up_call.Send(write_up).ok);
+    CHECK(without_effort == 1);
+
+    // Another model behind the same URL is asked as usual first.
+    AssistantChatRequest other_model = tool_round;
+    other_model.model                = "gpt-5.6-luna";
+    AssistantChatCall other_call;
+    CHECK(other_call.Send(other_model).ok);
+    CHECK(refused == 2);
+}
+
+TEST_CASE("An ordinary 400 for a tool round is not asked for again", "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> posts{ 0 };
+    server.Http().Post("/v1/chat/completions",
+                       [&posts](const httplib::Request&, httplib::Response& response) {
+                           ++posts;
+                           response.status = 400;
+                           response.set_content(
+                               R"({"error":{"message":"The model does not exist."}})",
+                               JSON_TYPE);
+                       });
+    server.Start();
+
+    AssistantChatRequest tool_round = ChatRequest(server.Url("/v1"), "missing");
+    tool_round.enable_tools         = true;
+    AssistantChatCall         call;
+    const AssistantChatResult result = call.Send(tool_round);
+    CHECK_FALSE(result.ok);
+    CHECK(posts == 1);
+}
+
+TEST_CASE("A route that refuses none as well is not remembered", "[assistant][chat]")
+{
+    LocalServer      server;
+    std::atomic<int> refused{ 0 };
+    std::atomic<int> none_refused{ 0 };
+    server.Http().Post("/v1/chat/completions", [&](const httplib::Request& request,
+                                                   httplib::Response&      response) {
+        response.status = 400;
+        if(request.body.find("reasoning_effort") == std::string::npos)
+        {
+            ++refused;
+            response.set_content(TOOLS_BESIDE_REASONING_REFUSAL, JSON_TYPE);
+            return;
+        }
+        ++none_refused;
+        response.set_content(
+            R"({"error":{"message":"Unsupported value: 'none' for reasoning_effort."}})",
+            JSON_TYPE);
+    });
+    server.Start();
+
+    AssistantChatRequest tool_round = ChatRequest(server.Url("/v1"), "model");
+    tool_round.enable_tools         = true;
+    AssistantChatCall first_call;
+    CHECK_FALSE(first_call.Send(tool_round).ok);
+    AssistantChatCall second_call;
+    CHECK_FALSE(second_call.Send(tool_round).ok);
+    // Each request asked without the field first, and then once with none.
+    CHECK(refused == 2);
+    CHECK(none_refused == 2);
+}
+
 TEST_CASE("A long provider error is cut on a character boundary", "[assistant][chat]")
 {
     // The error reads "The endpoint returned HTTP 400: " and then the message,
@@ -377,13 +498,13 @@ TEST_CASE("An Azure-style URL lists the gateway's /v1 models with the subscripti
                 response.status = 401;
                 return;
             }
-            response.set_content(R"({"data":[{"id":"gpt-5.6-luna"}]})", JSON_TYPE);
+            response.set_content(R"({"data":[{"id":"listed-model"}]})", JSON_TYPE);
         });
     server.Start();
 
     // A pasted key brings whitespace along, which no header may carry.
     CHECK(ListFrom(server.Url("/azure"), " secret\n") ==
-          std::vector<std::string>{ "gpt-5.6-luna" });
+          std::vector<std::string>{ "listed-model" });
     CHECK(ListFrom(server.Url("/azure")).empty());
 }
 
@@ -634,6 +755,127 @@ TEST_CASE("An OpenAI-compatible API on a longer path ending in /openai is not Az
         CHECK(result.ok);
         CHECK(result.reply == "compatible ok");
     }
+}
+
+TEST_CASE("A blank model is required only when the URL does not already name one",
+          "[assistant][url]")
+{
+    CHECK(AssistantUrlNeedsModel("https://api.openai.com/v1"));
+    CHECK(AssistantUrlNeedsModel("http://127.0.0.1:11434"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/v1beta/openai"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/openai"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/azure"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/azure/engines"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/openai/deployments"));
+    CHECK(AssistantUrlNeedsModel("https://host.example/v1?x=/deployments/my-dep"));
+    CHECK_FALSE(
+        AssistantUrlNeedsModel("https://host.example/openai/deployments/my-dep"));
+    CHECK_FALSE(AssistantUrlNeedsModel(
+        "https://host.example/openai/deployments/my-dep/chat/completions"));
+    CHECK_FALSE(AssistantUrlNeedsModel(
+        "https://host.example/azure/engines/my-dep?api-version=2024-09-01-preview"));
+    CHECK_FALSE(
+        AssistantUrlNeedsModel("  https://host.example/azure/engines/my-dep/  "));
+    // An Azure-flavoured URL that is not a bare base and does not name a
+    // deployment never reads the model name, so a blank one is allowed.
+    CHECK_FALSE(AssistantUrlNeedsModel("https://host.example/service/azure/health"));
+    CHECK(
+        AssistantModelCaption("https://host.example/service/azure/health", "").empty());
+
+    CHECK(AssistantNamedDeployment("https://host.example/openai/deployments/my-dep") ==
+          "my-dep");
+    CHECK(AssistantNamedDeployment(
+              "https://host.example/azure/engines/my-dep/chat/completions") == "my-dep");
+    CHECK(AssistantNamedDeployment(
+              "https://host.example/openai/deployments/my-dep#section") == "my-dep");
+    CHECK(AssistantNamedDeployment("https://api.openai.com/v1").empty());
+    CHECK(AssistantNamedDeployment("https://host.example/openai").empty());
+
+    CHECK(AssistantModelCaption("https://api.openai.com/v1", "  ").empty());
+    CHECK(AssistantModelCaption("https://api.openai.com/v1", "  listed  ") == "listed");
+    CHECK(AssistantModelCaption("https://host.example/openai/deployments/my-dep", "") ==
+          "my-dep");
+    CHECK(AssistantModelCaption("https://host.example/openai/deployments/my-dep",
+                                "other") == "other");
+
+    const std::string openai_blank =
+        AssistantBlankModelReason("https://api.openai.com/v1", " \t\n\v\f\r", false);
+    CHECK(openai_blank.find("No model") != std::string::npos);
+    CHECK(openai_blank.find("list") == std::string::npos);
+    const std::string openai_listed =
+        AssistantBlankModelReason("https://api.openai.com/v1", "", true);
+    CHECK(openai_listed.find("No model") != std::string::npos);
+    CHECK(openai_listed.find("list") != std::string::npos);
+    CHECK(AssistantBlankModelReason("https://api.openai.com/v1", "listed", true).empty());
+    CHECK(AssistantBlankModelReason("https://host.example/openai/deployments/my-dep", "",
+                                    true)
+              .empty());
+    CHECK(AssistantBlankModelReason("https://host.example/openai", "  ", false)
+              .find("deployment") != std::string::npos);
+    CHECK(AssistantBlankModelReason("https://host.example/azure", "", true)
+              .find("deployment") != std::string::npos);
+}
+
+TEST_CASE("A blank model is refused on an OpenAI URL and accepted when Azure names "
+          "the deployment",
+          "[assistant][chat]")
+{
+    LocalServer       server;
+    std::atomic<int>  openai_posts{ 0 };
+    std::atomic<int>  azure_posts{ 0 };
+    std::atomic<int>  bare_posts{ 0 };
+    std::atomic<bool> azure_named_model{ false };
+
+    server.Http().Post(
+        "/v1/chat/completions",
+        [&openai_posts](const httplib::Request&, httplib::Response& response) {
+            ++openai_posts;
+            response.set_content(Completion("openai"), JSON_TYPE);
+        });
+    server.Http().Post(
+        "/openai/deployments/my-dep/chat/completions",
+        [&azure_posts, &azure_named_model](const httplib::Request& request,
+                                           httplib::Response&      response) {
+            ++azure_posts;
+            azure_named_model = request.body.find("\"model\"") != std::string::npos;
+            response.set_content(Completion("named"), JSON_TYPE);
+        });
+    server.Http().Post(
+        "/openai/chat/completions",
+        [&bare_posts](const httplib::Request&, httplib::Response& response) {
+            ++bare_posts;
+            response.set_content(Completion("bare"), JSON_TYPE);
+        });
+    server.Start();
+
+    AssistantChatCall         openai_call;
+    const AssistantChatResult openai =
+        openai_call.Send(ChatRequest(server.Url("/v1"), " \t\n\v\f\r"));
+    CHECK_FALSE(openai.ok);
+    CHECK(openai.error.find("No model") != std::string::npos);
+    CHECK(openai_posts == 0);
+
+    AssistantChatCall         named_call;
+    const AssistantChatResult named =
+        named_call.Send(ChatRequest(server.Url("/openai/deployments/my-dep"), ""));
+    CHECK(named.ok);
+    CHECK(named.reply == "named");
+    CHECK_FALSE(azure_named_model);
+    CHECK(azure_posts == 1);
+
+    AssistantChatCall         whitespace_call;
+    const AssistantChatResult whitespace = whitespace_call.Send(
+        ChatRequest(server.Url("/openai/deployments/my-dep"), " \t"));
+    CHECK(whitespace.ok);
+    CHECK(azure_posts == 2);
+    CHECK_FALSE(azure_named_model);
+
+    AssistantChatCall         bare_call;
+    const AssistantChatResult bare =
+        bare_call.Send(ChatRequest(server.Url("/openai"), ""));
+    CHECK_FALSE(bare.ok);
+    CHECK(bare.error.find("deployment") != std::string::npos);
+    CHECK(bare_posts == 0);
 }
 
 TEST_CASE("Redacting a key in place against itself does not read freed memory",

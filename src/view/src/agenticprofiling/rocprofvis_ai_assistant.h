@@ -17,12 +17,12 @@
 #include <unordered_map>
 #include <vector>
 
-class TextSelect;
-
 namespace RocProfVis
 {
 namespace View
 {
+
+class MarkdownView;
 
 enum class Colors;
 
@@ -51,12 +51,8 @@ public:
     // Toolbar control for the system trace toolbar.
     static void RenderToolbarButton();
 
-    // The models the active endpoint lists. The settings dialog and the model
-    // picker in the header share it, so both offer the same names.
-    AssistantModelCatalog& ModelCatalog();
-    // The widest listed name in the current face and size, for sizing either
-    // picker. Measured again only when the list, the face, or the size changes.
-    float ModelNameWidth();
+    // Ask for models again the next time we render the saved endpoint.
+    void RefreshModelCatalog();
 
 private:
     friend struct AssistantPanelTestPeer;
@@ -81,7 +77,8 @@ private:
     {
         Speaker     speaker;
         std::string text;
-        uint64_t    track_id = 0;  // kChart only
+        uint64_t    track_id    = 0;      // kChart only
+        bool        show_source = false;  // reply drawn with its markers
         // kChart only: the trace the chart draws, which a read of a linked
         // trace makes different from the conversation's own.
         std::string project_id;
@@ -102,10 +99,10 @@ private:
         std::vector<ChatLine> lines;
         // Parallel to lines. Text rows create one; charts do not. Cleared with
         // the transcript so a new conversation does not keep an old highlight.
-        std::vector<std::unique_ptr<TextSelect>> message_select;
-        std::vector<std::vector<std::string>>    message_lines;
-        std::vector<AssistantMessage>            messages;
-        // Clickable follow-ups from offer_next_steps. Cleared on a new turn.
+        std::vector<std::unique_ptr<MarkdownView>> message_views;
+        std::vector<AssistantMessage>              messages;
+        // Clickable follow-ups from offer_next_steps, set with the answer they
+        // follow. Cleared on a new turn.
         std::vector<std::string> next_steps;
         std::string              input;
         // Whether messages already carry this trace's briefing.
@@ -113,7 +110,16 @@ private:
         // The linked-trace block the model was last given, so a change is
         // announced on the next turn instead of leaving it an outdated list.
         std::string links_announced;
-        bool        scroll_to_bottom = false;
+        // Where the transcript is headed when it is next drawn: the bottom, for
+        // activity that is not an answer, or the first line of an answer. Kept
+        // here because a turn can write to a trace that is not on screen.
+        bool scroll_to_bottom = false;
+        bool scroll_to_answer = false;
+        // Frames still to spend pinning the transcript. ImGui applies a scroll
+        // request on the next frame, and a new message's height is not final until
+        // then, so the pin has to outlast the frame that asked for it.
+        uint32_t scroll_settle_frames = 0;
+        size_t   scroll_target_line   = 0;
 
         // Token counts the endpoint reported for this trace's conversation.
         // Kept across the end of a turn and cleared with the conversation.
@@ -199,6 +205,14 @@ private:
     void HandleSummaryEvent(const SummaryEvent& event);
 
     void AppendLine(Speaker speaker, const std::string& text);
+    // Pins a transcript to its newest activity, for long enough that the view
+    // actually moves. One frame never does.
+    void FollowTranscript(Conversation& conversation);
+    // Cancels the visible scroll target and pauses activity follow for its turn.
+    void CancelTranscriptScroll(Conversation& conversation);
+    // Puts the first line of a complete assistant answer at the top instead of
+    // skipping the reader to its conclusion.
+    void ShowAnswerStart(Conversation& conversation, size_t line_index);
     void        AppendChart(const std::string& project_id, uint64_t track_id);
     void        RenderActivityChart(const std::string& project_id, ChatLine& line);
     void        RenderHeaderCard();
@@ -206,16 +220,24 @@ private:
     // The model, context, and token-usage pill under the title.
     void        RenderContextChip(const std::string& model, const std::string& endpoint);
     void        RenderSetupChip();
-    // The list the arrow on the pill opens when the endpoint names its models.
-    void        RenderModelMenu(const ImVec2& anchor, const std::string& model,
-                                const std::string& endpoint);
+    // The model editor under the pill: a text name, the endpoint's list when
+    // it has one, and the way to the URL and key. A pick, a finished edit, or
+    // closing the editor saves the name.
+    void        RenderModelMenu(const ImVec2& anchor, const std::string& endpoint);
+    // Writes the editor's text into the saved model, trimmed. An empty name
+    // clears it. Unchanged text is not written again.
+    void        CommitModelDraft();
+    // The widest listed name, measured again when the list or font changes.
+    float       ModelNameWidth();
     void        RenderTranscript();
     void        RenderMessageCard(Conversation& conversation, size_t index,
                                   ChatLine& line);
     void        RenderSelectableMessage(Conversation& conversation, size_t index,
                                         const std::string& text, Colors text_color);
-    TextSelect* MessageSelect(Conversation& conversation, size_t index);
-    void        RenderComposer();
+    MarkdownView* MessageView(Conversation& conversation, size_t index);
+    // Selectable, and plain unless this is a reply left in its formatted view.
+    uint32_t MessageFlags(const ChatLine& line) const;
+    void     RenderComposer();
     // Explain this view on an empty chat, or the model's offered follow-ups
     // after a turn.
     void RenderSuggestedActions();
@@ -292,10 +314,13 @@ private:
         size_t overhead_tokens       = 0;
     };
     ContextLoad MeasureContext() const;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+    // Hover card for the context pill. Release builds do not show it.
     void        RenderContextTooltip(const Conversation& conversation,
                                      const ContextLoad& load, float fill,
                                      const std::string& model,
                                      const std::string& endpoint) const;
+#endif
 
     static AssistantPanel* s_instance;
 
@@ -309,7 +334,7 @@ private:
     float m_composer_height;
 
     // Every open trace's conversation, keyed by Project::GetID(). Held by
-    // pointer so a TextSelect callback can keep its conversation's address.
+    // pointer so a Conversation& stays valid when another trace's is added.
     std::unordered_map<std::string, std::unique_ptr<Conversation>> m_conversations;
     // The trace whose conversation is on screen. Read while drawing, after the
     // tab bar has applied a switch: during Update() the active tab can still be
@@ -336,6 +361,9 @@ private:
     // go to this trace's conversation, whichever tab is in front while it runs.
     // Moves only through PinTurnTrace.
     std::string m_turn_project_id;
+    // Manual scrolling on the turn's own transcript pauses activity follow
+    // until the turn ends, even if the user switches traces in the meantime.
+    bool m_turn_activity_scroll_paused = false;
     // Which kind of trace that is, which picks the prompt body and the tool
     // schema. Pinned with the project rather than read per round, so the schema
     // a round goes out with always matches the tools the dispatcher will run
@@ -350,6 +378,9 @@ private:
     // What this turn's tools have used up, handed to them with each call.
     AssistantTurnLimits m_turn_limits;
     FetchWait           m_fetch_wait;
+    // The follow-ups this turn's offer_next_steps chose, held back until the
+    // answer is written so the buttons never sit under a turn still running.
+    std::vector<std::string> m_turn_next_steps;
 
     EventManager::SubscriptionToken m_tab_closed_token;
     EventManager::SubscriptionToken m_summary_event_token;
@@ -359,9 +390,14 @@ private:
     std::vector<AbandonedRequest>      m_abandoned;
 
     AssistantModelCatalog m_model_catalog;
-    // Set once the open panel has asked for the saved endpoint's models, and
-    // cleared when it closes. The settings dialog asks again whenever the
-    // endpoint or key changes.
+    // The name being typed in the header's model editor. Saved when the edit
+    // finishes, so a half-typed name is not what the next request sends.
+    std::string m_model_draft;
+    // Set while the editor is drawn, so the frame after it closes can save
+    // what was typed.
+    bool m_model_editor_open = false;
+    // Set once the open panel has asked for the saved endpoint's models.
+    // Cleared when the panel closes or the saved endpoint or key changes.
     bool            m_models_requested;
     ModelWidthCache m_model_width_cache;
 };

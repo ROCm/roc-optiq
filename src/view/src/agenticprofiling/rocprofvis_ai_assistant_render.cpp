@@ -15,21 +15,23 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "imgui.h"
-#include "textselect.hpp"
+#include "imgui_internal.h"
+#include "widgets/rocprofvis_markdown.h"
 
 #include "icons/rocprovfis_icon_defines.h"
 #include "model/rocprofvis_summary_model.h"
 #include "rocprofvis_appwindow.h"
+#include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_data_provider.h"
 #include "rocprofvis_render_scheduler.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_settings_panel.h"
 #include "rocprofvis_timeline_selection.h"
+#include "rocprofvis_utils.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 #include "widgets/rocprofvis_notification_manager.h"
 #include "widgets/rocprofvis_tab_container.h"
@@ -271,23 +273,41 @@ WrapButtonLabel(const std::string& text, float wrap_width)
     return out.empty() ? text : out;
 }
 
-std::vector<std::string>
-SplitMessageLines(const std::string& text)
+// Replies come from a model, so only web links open. The callback is also
+// asked while drawing, with activate false, and must not open anything then.
+// A click asks again and confirms before the browser is launched, because a
+// reply can be steered by names and paths in the trace.
+bool
+OpenReplyLink(const std::string& url, bool activate)
 {
-    std::vector<std::string> lines;
-    size_t                   start = 0;
-    do
+    const bool web = url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
+    if(web && activate)
     {
-        const size_t end = text.find('\n', start);
-        if(end == std::string::npos)
+        AppWindow* window = AppWindow::GetInstance();
+        if(window != nullptr)
         {
-            lines.emplace_back(text, start, text.size() - start);
-            break;
+            window->ShowConfirmationDialog("Open link",
+                                           "Open this link in your browser?\n\n" + url,
+                                           [url]() { open_url(url); });
         }
-        lines.emplace_back(text, start, end - start);
-        start = end + 1;
-    } while(start <= text.size());
-    return lines;
+    }
+    return web;
+}
+
+MarkdownStyle
+MessageStyle(Colors text_color)
+{
+    SettingsManager& settings = SettingsManager::GetInstance();
+    MarkdownStyle    style;
+    style.code_font         = settings.GetFontManager().GetFont(FontType::kCode);
+    style.text_color        = settings.GetColor(text_color);
+    style.link_color        = settings.GetColor(Colors::kAccent);
+    style.code_background   = settings.GetColor(Colors::kBgFrame);
+    style.quote_color       = settings.GetColor(Colors::kTextDim);
+    style.line_color        = settings.GetColor(Colors::kBorderColor);
+    style.header_background = settings.GetColor(Colors::kTableHeaderBg);
+    style.open_link         = OpenReplyLink;
+    return style;
 }
 
 // The endpoint as a hover card may show it: no userinfo, query or fragment,
@@ -639,9 +659,6 @@ AssistantPanel::RenderDocked()
 {
     if(!m_visible)
     {
-        // Reopening asks for the model list again, in case the endpoint could
-        // not be reached the last time.
-        m_models_requested = false;
         return;
     }
 
@@ -689,11 +706,17 @@ AssistantPanel::RenderHeaderCard()
 
     const AssistantProvider* provider = settings.GetActiveAssistantProvider();
     const bool configured = provider != nullptr && !provider->endpoint_url.empty();
-    // An empty Model field sends the default, so name what is actually sent.
-    const std::string model = !configured ? std::string()
-                              : provider->model.empty()
-                                  ? std::string(ASSISTANT_DEFAULT_MODEL)
-                                  : provider->model;
+    // A blank model name reads "No model", unless the URL already names an
+    // Azure deployment, in which case that id is what the request calls.
+    std::string model;
+    if(configured)
+    {
+        model = AssistantModelCaption(provider->endpoint_url, provider->model);
+        if(model.empty())
+        {
+            model = "No model";
+        }
+    }
 
     // With the key the chat request would use, so the list is what it can reach.
     if(configured && !m_models_requested)
@@ -710,8 +733,10 @@ AssistantPanel::RenderHeaderCard()
     const AssistantToolContext view     = MakeAssistantToolContext(m_view_project_id);
     const bool                 can_link = CanLinkTrace(view);
 
-    // Top row: identity on the left, link and close at the right edge.
-    // Aligning to the frame padding centers the icon and title on the buttons.
+    // Top row: title and tech-preview badge on the left, link and close at the
+    // right edge. Aligning to the frame padding centers the icon and title on
+    // the buttons. TechPreview() draws on the current line, so the spacer below
+    // still measures whatever width is left after the badge.
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ASSISTANT_HEADER_BUTTON_PADDING);
     ImGui::AlignTextToFramePadding();
     PanelIcon(ICON_COMPASS, Colors::kAccent, &settings);
@@ -721,6 +746,8 @@ AssistantPanel::RenderHeaderCard()
     ImGui::TextUnformatted("Ask Optiq");
     ImGui::PopFont();
     const bool title_hovered = ImGui::IsItemHovered();
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    RenderTechPreview();
 
     const float link_width =
         ImGui::CalcTextSize("Link runs").x + 2.0f * ASSISTANT_HEADER_BUTTON_PADDING.x;
@@ -800,8 +827,9 @@ AssistantPanel::RenderHeaderCard()
     {
         ImGui::Spacing();
         ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextWarning));
-        ImGui::TextWrapped("Set the URL, model, and key from the Not configured pill, "
-                           "or in Edit > Preferences > Assistant.");
+        ImGui::TextWrapped("Set the URL and key from the Not configured pill, or in "
+                           "Edit > Preferences > Assistant. The model is set from "
+                           "the header pill once a URL is saved.");
         ImGui::PopStyleColor();
     }
 
@@ -927,7 +955,7 @@ AssistantPanel::RenderSetupChip()
     if(hovered)
     {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        SetTooltipStyled("Open the Assistant settings to set the URL, model, and key.");
+        SetTooltipStyled("Open the Assistant settings to set the URL and key.");
     }
     if(pressed)
     {
@@ -938,9 +966,8 @@ AssistantPanel::RenderSetupChip()
 /*
  * The pill under the title: the model, a ring for how full the kept history is,
  * the conversation's size against that budget, and - once the endpoint has
- * reported any - the tokens this conversation has used. The model name opens
- * its settings. The arrow beside it, when the endpoint lists models, opens
- * that list.
+ * reported any - the tokens this conversation has used. The model name, and
+ * the arrow beside it when the endpoint lists models, open the model editor.
  */
 void
 AssistantPanel::RenderContextChip(const std::string& model, const std::string& endpoint)
@@ -981,11 +1008,13 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
                           ImGui::CalcTextSize(out_label).x;
     const float pads = ASSISTANT_CONTEXT_CHIP_PAD_X * 2.0f;
 
-    // An arrow after the name means the pill opens the endpoint's model list.
-    // Dimmed while an answer is on its way, which keeps a turn on one model.
+    // An arrow after the name means the endpoint listed models. The name
+    // itself opens the editor either way, so a server that lists nothing can
+    // still be given a typed name. Dimmed during an answer, which stays on
+    // one model.
     const bool listed =
         !m_model_catalog.Models().empty() && m_model_catalog.Url() == endpoint;
-    const bool  can_pick = listed && !Busy();
+    const bool  can_edit = !Busy();
     const float arrow_w  = text_h * ASSISTANT_MODEL_ARROW_SCALE;
     const float picker_w = listed ? ASSISTANT_MODEL_ARROW_GAP + arrow_w : 0.0f;
 
@@ -1015,12 +1044,12 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     const float width = total();
 
     const bool pressed = ImGui::InvisibleButton(
-        "##assistant_context_chip", ImVec2(width, chip_h + ASSISTANT_CONTEXT_CHIP_BELOW));
+        "##assistant_context_chip", ImVec2(width, chip_h + ASSISTANT_CONTEXT_CHIP_BELOW),
+        ImGuiButtonFlags_EnableNav);
     const bool hovered = ImGui::IsItemHovered();
-    // The name opens Assistant settings. The arrow, drawn only when this
-    // endpoint listed models, opens that list. The rest of the pill reports
-    // and has its own hover card. Enter or Space on the focused pill has no
-    // pointer over the name, but it is still an activation of the name.
+    // The name, and the arrow when this endpoint listed models, open the
+    // model editor. Enter or Space on the focused pill has no pointer over
+    // the name, but it is still an activation of the name.
     const float name_right =
         origin.x + ASSISTANT_CONTEXT_CHIP_PAD_X + ImGui::CalcTextSize(label.c_str()).x;
     const float name_hit_right =
@@ -1029,18 +1058,16 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     const bool  over_name  = hovered && mouse_x < name_hit_right;
     const bool  over_arrow = listed && hovered && mouse_x >= name_right &&
                              mouse_x <= name_right + picker_w;
-    if(over_name || (can_pick && over_arrow))
+    if(can_edit && (over_name || over_arrow))
     {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     const bool mouse_click = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-    if(pressed && can_pick && over_arrow && mouse_click)
+    const bool on_model    = (over_name || over_arrow) && mouse_click;
+    // A key activation has no pointer over the name, and is still the name.
+    if(pressed && can_edit && (on_model || !mouse_click))
     {
         ImGui::OpenPopup(ASSISTANT_MODEL_POPUP);
-    }
-    else if(pressed && (over_name || !mouse_click))
-    {
-        OpenAssistantSettings();
     }
 
     ImDrawList*  draw     = ImGui::GetWindowDrawList();
@@ -1078,7 +1105,7 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
         const float bottom = center_y + arrow_w * 0.25f;
         draw->AddTriangleFilled(ImVec2(x, top), ImVec2(x + arrow_w, top),
                                 ImVec2(x + arrow_w * 0.5f, bottom),
-                                can_pick ? main : dim);
+                                can_edit ? main : dim);
         x += arrow_w;
     }
     rule();
@@ -1119,13 +1146,17 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     }
     ImGui::PopFont();
 
+    // Endpoint, history budget, and token counts. Release builds leave the
+    // pill silent; the figures on the pill itself stay.
+#ifdef ROCPROFVIS_DEVELOPER_MODE
     if(hovered && !ImGui::IsPopupOpen(ASSISTANT_MODEL_POPUP))
     {
         BeginTooltipStyled();
         RenderContextTooltip(conversation, load, fill, model, endpoint);
         EndTooltipStyled();
     }
-    RenderModelMenu(ImVec2(chip_min.x, chip_max.y + ASSISTANT_CONTEXT_CHIP_BELOW), model,
+#endif
+    RenderModelMenu(ImVec2(chip_min.x, chip_max.y + ASSISTANT_CONTEXT_CHIP_BELOW),
                     endpoint);
 }
 
@@ -1150,66 +1181,150 @@ AssistantPanel::ModelNameWidth()
     return cache.width;
 }
 
-// The model list under the pill, with the model in use checked. A pick is
-// saved like any setting, and the next request goes to it.
 void
-AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& model,
-                                const std::string& endpoint)
+AssistantPanel::CommitModelDraft()
+{
+    m_model_draft                     = Core::String::trim_copy(m_model_draft);
+    SettingsManager&         settings = SettingsManager::GetInstance();
+    const AssistantProvider* provider = settings.GetActiveAssistantProvider();
+    // Opening and closing the editor is not an edit, even when the saved name
+    // still carries whitespace from a paste.
+    if(provider != nullptr && Core::String::trim_copy(provider->model) != m_model_draft)
+    {
+        settings.SetActiveAssistantModel(m_model_draft);
+    }
+}
+
+// The model editor under the pill. The name is always typed here. When the
+// endpoint listed models, they sit under the field and a pick fills it.
+void
+AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoint)
 {
     if(!ImGui::IsPopupOpen(ASSISTANT_MODEL_POPUP))
     {
+        // A click elsewhere closes the editor without a frame in which its
+        // field reports the edit, so the name is kept here.
+        if(m_model_editor_open)
+        {
+            CommitModelDraft();
+            m_model_editor_open = false;
+        }
         return;
     }
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float       max_h =
-        ImGui::GetTextLineHeightWithSpacing() * ASSISTANT_MODEL_MENU_ROWS +
-        style.WindowPadding.y * 2.0f;
+    // An answer already pinned its model, so the editor closes rather than
+    // look as if it could change that answer.
+    if(Busy())
+    {
+        if(ImGui::BeginPopup(ASSISTANT_MODEL_POPUP))
+        {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        return;
+    }
+
+    SettingsManager&  settings = SettingsManager::GetInstance();
+    const ImGuiStyle& style    = ImGui::GetStyle();
+    const bool        listed =
+        !m_model_catalog.Models().empty() && m_model_catalog.Url() == endpoint;
     const float text_w = ModelNameWidth();
     const float max_w =
         ImGui::GetMainViewport()->WorkSize.x * ASSISTANT_MODEL_MENU_MAX_SCREEN;
     const float popup_w =
         std::min(max_w, std::max(ASSISTANT_MODEL_MENU_MIN_WIDTH,
                                  text_w + style.WindowPadding.x * 2.0f));
+    const float max_h = ImGui::GetMainViewport()->WorkSize.y;
     ImGui::SetNextWindowPos(anchor, ImGuiCond_Appearing);
     ImGui::SetNextWindowSizeConstraints(ImVec2(popup_w, 0.0f), ImVec2(popup_w, max_h));
     PushContextMenuStyles();
-    if(ImGui::BeginPopup(ASSISTANT_MODEL_POPUP, ImGuiWindowFlags_HorizontalScrollbar))
+    if(ImGui::BeginPopup(ASSISTANT_MODEL_POPUP))
     {
-        if(m_model_catalog.Url() != endpoint || m_model_catalog.Models().empty())
+        m_model_editor_open               = true;
+        const AssistantProvider* provider = settings.GetActiveAssistantProvider();
+        const std::string stored = provider != nullptr ? provider->model : std::string();
+        if(ImGui::IsWindowAppearing())
+        {
+            m_model_draft = stored;
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        const bool entered =
+            InputTextStringWithHint("##assistant_model_name", "Model name",
+                                    m_model_draft, ImGuiInputTextFlags_EnterReturnsTrue);
+        if(entered || ImGui::IsItemDeactivatedAfterEdit())
+        {
+            CommitModelDraft();
+        }
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        if(ImGui::IsItemHovered())
+        {
+            SetTooltipStyled(
+                "Name sent with an OpenAI-style request. For a URL path of "
+                "/openai, or one ending in /azure, /azure/engines, or "
+                "/openai/deployments, this is the deployment id.");
+        }
+#endif
+        if(entered)
         {
             ImGui::CloseCurrentPopup();
         }
-        // The names are drawn over the rows, not as their labels, so the row
-        // width alone sets how far the menu scrolls: the menu's full width, or
-        // the widest name when that is wider.
-        const float row_w = std::max(text_w, ImGui::GetContentRegionAvail().x);
-        for(size_t i = 0;
-            m_model_catalog.Url() == endpoint && i < m_model_catalog.Models().size(); ++i)
+
+        if(listed)
         {
-            const std::string& name     = m_model_catalog.Models()[i];
-            const bool         selected = name == model;
-            ImGui::PushID(static_cast<int>(i));
-            const ImVec2 text_pos = ImGui::GetCursorScreenPos();
-            const bool   picked =
-                ImGui::Selectable("##model", selected, ImGuiSelectableFlags_None,
-                                  ImVec2(row_w, ImGui::GetTextLineHeight()));
-            ImGui::GetWindowDrawList()->AddText(
-                text_pos, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
-            if(picked && !selected)
+            ImGui::Separator();
+            const size_t row_cap    = static_cast<size_t>(ASSISTANT_MODEL_MENU_ROWS);
+            const size_t shown_rows = std::min(m_model_catalog.Models().size(), row_cap);
+            float        list_h =
+                ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(shown_rows);
+            if(text_w > popup_w - style.WindowPadding.x * 2.0f)
             {
-                SettingsManager::GetInstance().SetActiveAssistantModel(name);
+                list_h += style.ScrollbarSize;
             }
-            if(selected)
+            ImGui::BeginChild("##assistant_model_rows", ImVec2(0.0f, list_h),
+                              ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
+            // The names are drawn over the rows, not as their labels, so the
+            // row width alone sets how far the menu scrolls.
+            const float row_w = std::max(text_w, ImGui::GetContentRegionAvail().x);
+            for(size_t i = 0; i < m_model_catalog.Models().size(); ++i)
             {
-                ImGui::SetItemDefaultFocus();
+                const std::string& name     = m_model_catalog.Models()[i];
+                const bool         selected = name == stored;
+                ImGui::PushID(static_cast<int>(i));
+                const ImVec2 text_pos = ImGui::GetCursorScreenPos();
+                const bool   picked =
+                    ImGui::Selectable("##model", selected, ImGuiSelectableFlags_None,
+                                      ImVec2(row_w, ImGui::GetTextLineHeight()));
+                ImGui::GetWindowDrawList()->AddText(
+                    text_pos, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
+                // A row in a child window does not close the popup on its own.
+                if(picked)
+                {
+                    m_model_draft = name;
+                    settings.SetActiveAssistantModel(name);
+                    ImGui::CloseCurrentPopup();
+                }
+                if(selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
+                ImGui::PopID();
             }
-            ImGui::PopID();
+            ImGui::EndChild();
+        }
+
+        ImGui::Separator();
+        if(ImGui::Selectable("Edit URL and key..."))
+        {
+            CommitModelDraft();
+            m_model_editor_open = false;
+            OpenAssistantSettings();
         }
         ImGui::EndPopup();
     }
     PopContextMenuStyles();
 }
 
+#ifdef ROCPROFVIS_DEVELOPER_MODE
 // The pill's hover card: which endpoint answers, the history against its
 // budget, what rides along on every request, and the reported token counts.
 void
@@ -1231,7 +1346,8 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
     ImGui::TextUnformatted(model.c_str());
     ImGui::PushStyleColor(ImGuiCol_Text, dim);
     ImGui::TextWrapped("%s", DisplayEndpoint(endpoint).c_str());
-    ImGui::TextUnformatted("Click the model name to change these.");
+    ImGui::TextUnformatted("Click the model name to set it.");
+    ImGui::TextWrapped("The URL and key are in Edit > Preferences > Assistant.");
     ImGui::PopStyleColor();
 
     ImGui::Spacing();
@@ -1342,6 +1458,7 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
 
     ImGui::PopTextWrapPos();
 }
+#endif
 
 void
 AssistantPanel::RenderTranscript()
@@ -1365,6 +1482,23 @@ AssistantPanel::RenderTranscript()
     ImGui::BeginChild("assistant_history", ImVec2(0.0f, -composer_height),
                       ImGuiChildFlags_Borders);
 
+    // The reader went looking at something earlier. Stop following, or the next
+    // frame pulls them back to our target. Messages are child windows, so the
+    // wheel has to count over them too. The scrollbar is tested unclipped: it
+    // lies outside the clip rectangle this child gives its contents.
+    const ImRect scrollbar =
+        ImGui::GetWindowScrollbarRect(ImGui::GetCurrentWindow(), ImGuiAxis_Y);
+    const bool scrollbar_clicked =
+        scrollbar.GetWidth() > 0.0f &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        ImGui::IsMouseHoveringRect(scrollbar.Min, scrollbar.Max, false);
+    if((ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        ImGui::GetIO().MouseWheel > 0.0f) ||
+       scrollbar_clicked)
+    {
+        CancelTranscriptScroll(conversation);
+    }
+
     if(conversation.lines.empty())
     {
         ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextMain));
@@ -1379,6 +1513,10 @@ AssistantPanel::RenderTranscript()
     for(size_t i = 0; i < conversation.lines.size(); ++i)
     {
         RenderMessageCard(conversation, i, conversation.lines[i]);
+        if(conversation.scroll_to_answer && i == conversation.scroll_target_line)
+        {
+            ImGui::SetScrollHereY(0.0f);
+        }
     }
 
     // Drawn from live state rather than stored, so it cannot outlive its turn,
@@ -1393,10 +1531,24 @@ AssistantPanel::RenderTranscript()
         PanelFieldLabel(m_status.c_str(), false, &settings);
     }
 
+    // Kept up for several frames. The request is only applied the next time this
+    // child begins, and the app draws on demand, so without another frame asked
+    // for the view never moves. A message's height is also not final on the
+    // frame it first appears.
+    const bool following = conversation.scroll_to_bottom || conversation.scroll_to_answer;
     if(conversation.scroll_to_bottom)
     {
         ImGui::SetScrollHereY(1.0f);
+    }
+    if(following && conversation.scroll_settle_frames > 0)
+    {
+        --conversation.scroll_settle_frames;
+        RenderScheduler::GetInstance().RequestRender();
+    }
+    else if(following)
+    {
         conversation.scroll_to_bottom = false;
+        conversation.scroll_to_answer = false;
     }
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
@@ -1470,128 +1622,61 @@ AssistantPanel::RenderMessageCard(Conversation& conversation, size_t index,
     ImGui::PopID();
 }
 
-TextSelect*
-AssistantPanel::MessageSelect(Conversation& conversation, size_t index)
+uint32_t
+AssistantPanel::MessageFlags(const ChatLine& line) const
+{
+    // Replies are Markdown until Show source; everything else is already plain.
+    const bool plain = line.speaker != Speaker::kAssistant || line.show_source;
+    return MARKDOWN_SELECTABLE | (plain ? MARKDOWN_PLAIN : 0u);
+}
+
+MarkdownView*
+AssistantPanel::MessageView(Conversation& conversation, size_t index)
 {
     if(index >= conversation.lines.size())
     {
         return nullptr;
     }
-    if(conversation.message_select.size() < conversation.lines.size())
+    if(conversation.message_views.size() < conversation.lines.size())
     {
-        conversation.message_select.resize(conversation.lines.size());
+        conversation.message_views.resize(conversation.lines.size());
     }
-    if(conversation.message_lines.size() < conversation.lines.size())
+    if(conversation.message_views[index] == nullptr)
     {
-        conversation.message_lines.resize(conversation.lines.size());
+        conversation.message_views[index] = std::make_unique<MarkdownView>();
+        conversation.message_views[index]->SetText(
+            conversation.lines[index].text, MessageFlags(conversation.lines[index]));
     }
-    if(conversation.message_select[index] == nullptr)
-    {
-        // The conversation is heap-held by the map, so its address is stable for
-        // as long as these callbacks, which it owns, can run.
-        Conversation* owner                = &conversation;
-        conversation.message_select[index] = std::make_unique<TextSelect>(
-            [owner, index](size_t line_index) {
-                if(index >= owner->message_lines.size() ||
-                   line_index >= owner->message_lines[index].size())
-                {
-                    return std::string_view();
-                }
-                return std::string_view(owner->message_lines[index][line_index]);
-            },
-            [owner, index]() {
-                return index < owner->message_lines.size()
-                           ? owner->message_lines[index].size()
-                           : size_t{ 0 };
-            },
-            true);
-    }
-    return conversation.message_select[index].get();
+    return conversation.message_views[index].get();
 }
 
 void
 AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index,
                                         const std::string& text, Colors text_color)
 {
-    const ImU32 color  = SettingsManager::GetInstance().GetColor(text_color);
-    TextSelect* select = MessageSelect(conversation, index);
-    if(select == nullptr)
+    MarkdownView* view = MessageView(conversation, index);
+    if(view == nullptr)
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushStyleColor(ImGuiCol_Text,
+                              SettingsManager::GetInstance().GetColor(text_color));
         ImGui::TextWrapped("%s", text.c_str());
         ImGui::PopStyleColor();
         return;
     }
-    if(conversation.message_lines[index].empty())
-    {
-        conversation.message_lines[index] = SplitMessageLines(text);
-    }
 
-    // TextSelect expects a text-only window whose first glyph is at its origin.
-    // Splitting on explicit newlines preserves blank paragraphs while its word
-    // wrapping handles each visual line.
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(0, 0, 0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    const ImVec2 message_spacing = ImGui::GetStyle().ItemSpacing;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
-                        ImVec2(message_spacing.x, 0.0f));
-    const bool text_visible = ImGui::BeginChild(
-        "##message_text", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY,
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-            ImGuiWindowFlags_NoScrollWithMouse);
-    // Scoped to the text so the copy menu below keeps the theme's text color.
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
-    for(const std::string& line : conversation.message_lines[index])
-    {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(line.data(), line.data() + line.size());
-        ImGui::PopTextWrapPos();
-    }
-    ImGui::PopStyleColor();
-
-    // Only one message keeps a highlight, so Ctrl+C copies what is on screen.
-    // Ctrl+C reaches only the focused window, and right-click does not focus
-    // on its own. The popup flag keeps this working when the click lands while
-    // another message's menu is still open.
-    if(ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
-       (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-        ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
-    {
-        ImGui::SetWindowFocus();
-        for(const std::unique_ptr<TextSelect>& other : conversation.message_select)
-        {
-            if(other != nullptr && other.get() != select)
-            {
-                other->clearSelection();
-            }
-        }
-    }
-    // update() word-wraps the whole message, so a clipped one skips it. Mouse
-    // frames still run, so a drag that ends off screen releases its state.
-    const bool update_select = text_visible || select->hasSelection() ||
-                               ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
-                               ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-    if(update_select)
-    {
-        select->update();
-    }
-    // update() copies on Ctrl+C but does not report it. The same chord in the
-    // same window fires on the same press.
-    bool copied_selection = update_select &&
-                            ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C) &&
-                            select->hasSelection();
+    bool copied_selection = view->Render(MessageStyle(text_color));
 
     PushContextMenuStyles();
-    if(ImGui::BeginPopupContextWindow("##message_copy"))
+    if(ImGui::BeginPopupContextItem("##message_copy"))
     {
-        if(IconMenuItem(ICON_COPY, "Copy", select->hasSelection()))
+        if(IconMenuItem(ICON_COPY, "Copy", view->HasSelection()))
         {
-            select->copy();
+            view->Copy();
             copied_selection = true;
         }
         if(IconMenuItem(ICON_LIST, "Select all"))
         {
-            select->selectAll();
+            view->SelectAll();
         }
         ImGui::Separator();
         if(IconMenuItem(ICON_DOCUMENT, "Copy message"))
@@ -1599,6 +1684,15 @@ AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index
             ImGui::SetClipboardText(text.c_str());
             NotificationManager::GetInstance().Show("Message copied to clipboard",
                                                     NotificationLevel::Info);
+        }
+        ChatLine& line = conversation.lines[index];
+        if(line.speaker == Speaker::kAssistant)
+        {
+            if(IconMenuItem(ICON_EYE, "Show source", true, line.show_source))
+            {
+                line.show_source = !line.show_source;
+                view->SetText(text, MessageFlags(line));
+            }
         }
         ImGui::EndPopup();
     }
@@ -1608,9 +1702,6 @@ AssistantPanel::RenderSelectableMessage(Conversation& conversation, size_t index
         NotificationManager::GetInstance().Show("Selection copied to clipboard",
                                                 NotificationLevel::Info);
     }
-    ImGui::EndChild();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor();
 }
 
 // Stacked follow-ups under the transcript: Explain this view on an empty chat,
@@ -1836,8 +1927,7 @@ AssistantPanel::ClearConversation()
     }
     Conversation& conversation = ViewConversation();
     conversation.lines.clear();
-    conversation.message_select.clear();
-    conversation.message_lines.clear();
+    conversation.message_views.clear();
     conversation.input.clear();
     conversation.next_steps.clear();
     ResetHistory(conversation);

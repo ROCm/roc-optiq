@@ -55,6 +55,16 @@ namespace DataModel
         MetricIdFormat ClassifyMetricIdFormat(const std::string& s);
         std::string SanitizeMetricValueName(const std::string& name);
         void ParseMetricParam(std::string metric_str, uint32_t workload_id, std::set<uint32_t>& metric_ids);
+        // True when compute_pc_sample_state rows can be owned by a source line
+        // (schema 2.5.0 and the source_line_uuid column is present). A factory
+        // without a database trusts the schema version alone.
+        bool HasPcSourceLineOwner();
+        // FROM/JOIN/WHERE selecting the sample states owned by a source line of any
+        // file of the kernel's workload. compute_pc_sample_state is aliased as "s".
+        std::string WorkloadSourceLineStatesClause(const char* kernel_id) const;
+        // Comma-separated kernel IDs for an IN list. False when a parameter is not
+        // a kernel ID made only of digits.
+        static bool JoinKernelIds(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, std::string& ids_out);
         ComputeDatabase * m_db;
     };
 
@@ -159,6 +169,7 @@ namespace DataModel
         bool m_has_memory_chart_layout_extdata = false;
         bool                                      m_has_pc_wave_occupancy_percent = false;
         bool                                      m_has_pc_active_thread_percent  = false;
+        bool                                      m_has_pc_source_line_uuid       = false;
         std::unordered_map<uint32_t, KernelStats> m_kernel_stats;
         std::vector<MetricRow> m_metric_rows;
         std::mutex m_mutex;
@@ -176,9 +187,9 @@ namespace DataModel
         static int CallbackGetComputeKernelMetricsMatrix(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackParseMetadata(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackDetectMemoryChartColumn(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
-        static int CallbackDetectPcSamplingMetricColumns(void* data, int argc,
-                                                         sqlite3_stmt* stmt,
-                                                         char**        azColName);
+        static int CallbackDetectPcSampleStateColumns(void* data, int argc,
+                                                      sqlite3_stmt* stmt,
+                                                      char**        azColName);
         static int CallbackGetComputeWorkloadTopKernels(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackGetComputeMetricsData(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackStoreMetricsLookupTable(void* data, int argc, sqlite3_stmt* stmt, char** azColName);

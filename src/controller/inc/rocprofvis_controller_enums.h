@@ -1066,6 +1066,10 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
     kRPVControllerPCSamplingSampleStatesLoaded,
     kRPVControllerPCSamplingStallDetailsLoaded,
 
+    // Source line that owns a sample state, or 0 when an instruction owns it.
+    // Appended to preserve the numeric values of the properties above.
+    kRPVControllerPCSamplingPcSampleStateSourceLineUuid,
+
     __kRPVControllerPCSamplingPropertiesLast
 
 } rocprofvis_controller_pc_sampling_data_properties_t;
@@ -1238,6 +1242,7 @@ typedef enum rocprofvis_controller_roofline_ceiling_bandwidth_type_t : uint32_t
     kRPVControllerRooflineCeilingTypeBandwidthL2,
     kRPVControllerRooflineCeilingTypeBandwidthL1,
     kRPVControllerRooflineCeilingTypeBandwidthLDS,
+    kRPVControllerRooflineCeilingTypeBandwidthL0,
     __KRPVControllerRooflineCeilingBandwidthTypeLast
 } rocprofvis_controller_roofline_ceiling_bandwidth_type_t;
 
@@ -1251,6 +1256,7 @@ typedef enum rocprofvis_controller_roofline_kernel_intensity_type_t : uint32_t
     kRPVControllerRooflineKernelIntensityTypeL2,
     kRPVControllerRooflineKernelIntensityTypeL1,
     kRPVControllerRooflineKernelIntensityTypeLDS,
+    kRPVControllerRooflineKernelIntensityTypeL0,
     __kRPVControllerRooflineKernelIntensityTypeLast,
 } rocprofvis_controller_roofline_kernel_intensity_type_t;
 

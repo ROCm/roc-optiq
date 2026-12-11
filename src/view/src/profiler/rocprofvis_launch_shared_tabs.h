@@ -51,13 +51,6 @@ void LaunchCardHeader(const char* icon, const char* title, const char* help = nu
 // tooltip) used to separate blocks inside a card.
 void LaunchSubHeader(const char* text, const char* help = nullptr);
 
-// iOS-style animated on/off switch. Returns true on the frame it is toggled.
-// Draws the label (and keeps it clickable) to the right of the switch.
-bool ToggleSwitch(const char* label, bool* value);
-
-// Advance width of a ToggleSwitch, for laying out controls beside it.
-float ToggleSwitchWidth();
-
 void HelpTip(const char* tooltip);
 
 // A dimmed "(?)" marker whose tooltip body is drawn by `render_tooltip`,

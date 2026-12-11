@@ -28,8 +28,10 @@ The ROCm Optiq project repository is located at `https://github.com/ROCm/roc-opt
 
    .. grid-item-card:: Tutorials
 
-      * :doc:`Video tutorials <tutorials/video-tutorials>`
-
+      * :ref:`Getting started <video-getting-started>`
+      * :ref:`Tracks, events, and time ranges <video-tracks-events>`
+      * :ref:`Tables, search, annotations, and settings <video-tables-search>`
+      * :ref:`ROCm Compute Profiler data <video-compute-profiler>`
 
    .. grid-item-card:: Reference
 

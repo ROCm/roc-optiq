@@ -646,6 +646,11 @@ bool Roofline::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocpr
             out = kRPVControllerRooflineCeilingTypeBandwidthLDS;
             break;
         }
+        case kRPVComputeColumnWorkloadRooflineBenchL0Bw:
+        {
+            out = kRPVControllerRooflineCeilingTypeBandwidthL0;
+            break;
+        }
         default:
         {
             valid = false;
@@ -678,6 +683,11 @@ bool Roofline::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocpr
         case kRPVComputeColumnRooflineLDSCacheData:
         {
             out = kRPVControllerRooflineKernelIntensityTypeLDS;
+            break;
+        }
+        case kRPVComputeColumnRooflineL0CacheData:
+        {
+            out = kRPVControllerRooflineKernelIntensityTypeL0;
             break;
         }
         default:

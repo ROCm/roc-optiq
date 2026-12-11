@@ -5,6 +5,8 @@
 
 #include "json.h"
 
+#include <algorithm>
+#include <charconv>
 #include <unordered_set>
 
 namespace RocProfVis
@@ -38,6 +40,33 @@ ReadInt(jt::Json& node, const char* key, int32_t fallback)
         if(value.isNumber())
         {
             return static_cast<int32_t>(value.getNumber());
+        }
+    }
+    return fallback;
+}
+
+// The layout's major version: a number, or the leading number of a string
+// such as "1.0.0".
+int32_t
+ReadMajorVersion(jt::Json& node, int32_t fallback)
+{
+    if(node.isObject() && node.contains("version"))
+    {
+        jt::Json& value = node["version"];
+        if(value.isNumber())
+        {
+            return static_cast<int32_t>(value.getNumber());
+        }
+        if(value.isString())
+        {
+            const std::string&     text  = value.getString();
+            int32_t                major = 0;
+            std::from_chars_result parsed =
+                std::from_chars(text.data(), text.data() + text.size(), major);
+            if(parsed.ec == std::errc() && parsed.ptr != text.data())
+            {
+                return major;
+            }
         }
     }
     return fallback;
@@ -143,7 +172,140 @@ ParseArrow(jt::Json& node)
     arrow.metric.metric_name = ReadString(node, "metric_name");
     arrow.title              = ReadString(node, "title");
     arrow.category  = ReadString(node, "category");
+    arrow.group     = ReadString(node, "group");
     return arrow;
+}
+
+MemChartBlock*
+FindInBlocks(std::vector<MemChartBlock>& blocks, const std::string& id)
+{
+    for(MemChartBlock& block : blocks)
+    {
+        if(block.id == id)
+        {
+            return &block;
+        }
+        MemChartBlock* found = FindInBlocks(block.children, id);
+        if(found)
+        {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+// Column of the top-level block that is, or contains, block `id`.
+bool
+TopLevelColumn(const std::vector<MemChartBlock>& blocks, const std::string& id,
+               int32_t& column)
+{
+    for(const MemChartBlock& block : blocks)
+    {
+        if(block.id == id ||
+           FindInBlocks(const_cast<std::vector<MemChartBlock>&>(block.children), id))
+        {
+            column = block.column;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Version 1 scope: { "labels": [...], "split": "<block id>" or ["<id>", ...] }.
+// Each split block starts the next label's columns; the first label starts at
+// the leftmost column and the last runs to the rightmost.
+void
+ParseSplitScopes(jt::Json& scope, const std::vector<MemChartBlock>& blocks,
+                 std::vector<MemChartScope>& out)
+{
+    if(!scope.isObject() || !scope.contains("labels") || !scope["labels"].isArray())
+    {
+        return;
+    }
+
+    std::vector<std::string> split_ids;
+    if(scope.contains("split"))
+    {
+        jt::Json& split = scope["split"];
+        if(split.isString())
+        {
+            split_ids.push_back(split.getString());
+        }
+        else if(split.isArray())
+        {
+            for(jt::Json& id : split.getArray())
+            {
+                split_ids.push_back(id.isString() ? id.getString() : std::string());
+            }
+        }
+    }
+
+    std::vector<int32_t> split_columns;
+    for(const std::string& id : split_ids)
+    {
+        int32_t column = 0;
+        if(!TopLevelColumn(blocks, id, column))
+        {
+            return;
+        }
+        split_columns.push_back(column);
+    }
+    std::sort(split_columns.begin(), split_columns.end());
+    split_columns.erase(std::unique(split_columns.begin(), split_columns.end()),
+                        split_columns.end());
+
+    int32_t min_column = blocks.front().column;
+    int32_t max_column = blocks.front().column;
+    for(const MemChartBlock& block : blocks)
+    {
+        min_column = std::min(min_column, block.column);
+        max_column = std::max(max_column, block.column);
+    }
+
+    std::vector<jt::Json>& labels = scope["labels"].getArray();
+    int32_t                first  = min_column;
+    for(size_t i = 0; i < labels.size() && i <= split_columns.size(); ++i)
+    {
+        int32_t last = i < split_columns.size() ? split_columns[i] - 1 : max_column;
+        if(labels[i].isString() && first <= last)
+        {
+            out.push_back({labels[i].getString(), first, last});
+        }
+        if(i < split_columns.size())
+        {
+            first = split_columns[i];
+        }
+    }
+}
+
+// Later scopes: [ { "label": "...", "columns": [first, last] }, ... ], with an
+// inclusive column range.
+void
+ParseColumnScopes(jt::Json& scope, std::vector<MemChartScope>& out)
+{
+    if(!scope.isArray())
+    {
+        return;
+    }
+    for(jt::Json& entry : scope.getArray())
+    {
+        if(!entry.isObject() || !entry.contains("columns") || !entry["columns"].isArray())
+        {
+            continue;
+        }
+        std::vector<jt::Json>& range = entry["columns"].getArray();
+        if(range.empty() || !range.front().isNumber() || !range.back().isNumber())
+        {
+            continue;
+        }
+        int32_t first = static_cast<int32_t>(range.front().getNumber());
+        int32_t last  = static_cast<int32_t>(range.back().getNumber());
+        if(first > last)
+        {
+            std::swap(first, last);
+        }
+        out.push_back({ReadString(entry, "label"), first, last});
+    }
 }
 
 // Gather every block id in the tree (nested blocks are arrow endpoints too),
@@ -217,7 +379,7 @@ MemChartLayout::ParseFromString(const std::string& json_text, MemChartLayout& ou
     }
 
     MemChartLayout layout;
-    layout.version = ReadInt(root, "version", 1);
+    layout.version = ReadMajorVersion(root, 1);
 
     if(root.contains("blocks"))
     {
@@ -272,30 +434,21 @@ MemChartLayout::ParseFromString(const std::string& json_text, MemChartLayout& ou
         return false;
     }
 
+    if(root.contains("scope"))
+    {
+        if(layout.version < kMemChartColumnScopeVersion)
+        {
+            ParseSplitScopes(root["scope"], layout.blocks, layout.scopes);
+        }
+        else
+        {
+            ParseColumnScopes(root["scope"], layout.scopes);
+        }
+    }
+
     out = std::move(layout);
     return true;
 }
-
-namespace
-{
-MemChartBlock*
-FindInBlocks(std::vector<MemChartBlock>& blocks, const std::string& id)
-{
-    for(MemChartBlock& block : blocks)
-    {
-        if(block.id == id)
-        {
-            return &block;
-        }
-        MemChartBlock* found = FindInBlocks(block.children, id);
-        if(found)
-        {
-            return found;
-        }
-    }
-    return nullptr;
-}
-}  // namespace
 
 MemChartBlock*
 MemChartLayout::FindBlock(const std::string& id)

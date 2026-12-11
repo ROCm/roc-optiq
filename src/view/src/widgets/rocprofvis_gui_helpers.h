@@ -309,6 +309,17 @@ EndCellContextMenu();
 void
 AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column);
 
+// iOS-style animated on/off switch. Returns true on the frame it is toggled.
+// Draws the label (and keeps it clickable) to the right of the switch.
+bool ToggleSwitch(const char* label, bool* value);
+
+// Advance width of a ToggleSwitch, for laying out controls beside it.
+float ToggleSwitchWidth();
+
+// Render the technical preview indicator
+void
+RenderTechPreview();
+
 #ifdef ROCPROFVIS_ENABLE_INTERNAL_BANNER
 void
 DrawInternalBuildBanner(const char* text = "Internal Build");

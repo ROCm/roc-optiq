@@ -13,7 +13,6 @@
 #include "rocprofvis_controller_enums.h"
 #include "rocprofvis_controller_ssh_known_hosts.h"
 #include "rocprofvis_controller_ssh_bridge.h"
-#include "rocprofvis_core_string_utils.h"
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 #include <iostream>
@@ -225,8 +224,8 @@ namespace Controller
     }
 
 
-    bool SshClient::TryPublicKey(SshConnection * connection, const std::string& user,
-        const std::string& priv_path_in, const std::string& passphrase, Future* future)
+    bool SshClient::TryPublicKey(SshConnection* connection, const std::string& user,
+        const std::string& priv_path_in, const std::string& passphrase)
     {
         std::string priv_path = ExpandTilde(priv_path_in);
         if(!std::filesystem::exists(priv_path))
@@ -251,16 +250,6 @@ namespace Controller
         int rc = libssh2_userauth_publickey_fromfile(
             connection->GetSession(), user.c_str(), have_pub ? pub.c_str() : nullptr, priv_path.c_str(),
             passphrase.empty() ? nullptr : passphrase.c_str());
-        if (rc == LIBSSH2_ERROR_AUTHENTICATION_FAILED)
-        {
-            std::string u = Core::String::to_lower_copy(user);
-            if (u != user && Reconnect(connection, future))
-            {
-                rc = libssh2_userauth_publickey_fromfile(
-                    connection->GetSession(), u.c_str(), have_pub ? pub.c_str() : nullptr, priv_path.c_str(),
-                    passphrase.empty() ? nullptr : passphrase.c_str());
-            }
-        }
         if(rc == 0)
         {
             spdlog::info("[ssh] publickey auth OK ({})", priv_path);
@@ -287,7 +276,7 @@ namespace Controller
     }
 
 
-    bool SshClient::TryAgent(SshConnection * connection, const std::string& user, Future* future)
+    bool SshClient::TryAgent(SshConnection* connection, const std::string& user)
     {
         LIBSSH2_AGENT* agent = libssh2_agent_init(connection->GetSession());
         if(!agent)
@@ -327,14 +316,6 @@ namespace Controller
                 identity->comment ? identity->comment : "(no comment)");
 
             rc = libssh2_agent_userauth(agent, user.c_str(), identity);
-            if (rc == LIBSSH2_ERROR_AUTHENTICATION_FAILED)
-            {
-                std::string u = Core::String::to_lower_copy(user);
-                if (u!=user && Reconnect(connection, future))
-                {
-                    rc = libssh2_agent_userauth(agent, u.c_str(), identity);
-                }
-            }
 
             if(rc == 0)
             {
@@ -608,12 +589,6 @@ namespace Controller
         return SshClient::Result::Success;
     }
 
-    bool SshClient::Reconnect(SshConnection * connection, Future* future)
-    {
-        connection->Disconnect();
-        return Connect(connection, future) == SshClient::Result::Success;
-    }
-
     //---------------------------------------------SSH CLIENT AUTHENTICATE-------------------------------------------//
 
     SshClient::Result SshClient::Authenticate(
@@ -693,13 +668,9 @@ namespace Controller
         }
 
         // ---- auth ----
-        char* methods = libssh2_userauth_list(connection->GetSession(), user.c_str(),
+        const char* methods = libssh2_userauth_list(connection->GetSession(), user.c_str(),
             static_cast<unsigned int>(user.size()));
         spdlog::debug("[ssh] server auth methods: {}", methods ? methods : "(none)");
-
-        bool tried_password = false;
-        bool tried_kbdint   = false;
-        int  auth_rc        = LIBSSH2_ERROR_AUTHENTICATION_FAILED;
 
         // 1) publickey
         if(MethodListed(methods, "publickey"))
@@ -708,14 +679,14 @@ namespace Controller
             if(!identity_file.empty())
             {
 
-                if (TryPublicKey(connection, user, identity_file, passphrase, future))
+                if (TryPublicKey(connection, user, identity_file, passphrase))
                 {
                     return Result::Success;
                 }
             }
             // 1b) ssh-agent - handles encrypted keys without us needing a passphrase.
             spdlog::debug("[ssh] trying ssh-agent");
-            if (TryAgent(connection, user, future))
+            if (TryAgent(connection, user))
             {
                 return Result::Success;
             }
@@ -732,7 +703,7 @@ namespace Controller
                 {
                     return SshClient::Result::Cancelled;
                 }
-                if(TryPublicKey(connection, user, p, passphrase, future))
+                if(TryPublicKey(connection, user, p, passphrase))
                 {
                     return Result::Success;
                 }
@@ -786,19 +757,8 @@ namespace Controller
             if(!effective_password.empty())
             {
                 spdlog::debug("[ssh] trying password auth");
-                tried_password = true;
-                auth_rc = libssh2_userauth_password(connection->GetSession(), user.c_str(),
+                const int auth_rc = libssh2_userauth_password(connection->GetSession(), user.c_str(),
                     effective_password.c_str());
-                if (auth_rc == LIBSSH2_ERROR_AUTHENTICATION_FAILED)
-                {
-
-                    std::string u = Core::String::to_lower_copy(user);
-                    if (u != user && Reconnect(connection, future))
-                    {
-                        auth_rc = libssh2_userauth_password(connection->GetSession(), u.c_str(),
-                            effective_password.c_str());
-                    }
-                }
                 if(auth_rc == 0)
                 {
                     spdlog::info("[ssh] password auth OK");
@@ -824,27 +784,22 @@ namespace Controller
         }
 
         // 3) keyboard-interactive
-        auto kbd_ctx = std::make_shared<KbdintCtx>(KbdintCtx{connection->GetSshBridge(), false});
         if(MethodListed(methods, "keyboard-interactive"))
         {
             spdlog::debug("[ssh] trying keyboard-interactive auth (will route prompts to UI)");
-            tried_kbdint = true;
-            // libssh2's session abstract slot: stash kbd_ctx so the C callback can find it.
+            KbdintCtx kbd_ctx{connection->GetSshBridge(), false};
             void** abstract = libssh2_session_abstract(connection->GetSession());
-            if(abstract) *abstract = kbd_ctx.get();
-            auth_rc = libssh2_userauth_keyboard_interactive(connection->GetSession(), user.c_str(),
-                &KbdIntCallback);
-            if (auth_rc == LIBSSH2_ERROR_AUTHENTICATION_FAILED)
+            if(abstract)
             {
-                std::string u = Core::String::to_lower_copy(user);
-                if (u != user && Reconnect(connection, future))
-                {
-                    auth_rc = libssh2_userauth_keyboard_interactive(connection->GetSession(), u.c_str(),
-                        &KbdIntCallback);
-                }
+                *abstract = &kbd_ctx;
             }
-            if(abstract) *abstract = nullptr;
-            if(kbd_ctx->was_cancelled)
+            const int auth_rc = libssh2_userauth_keyboard_interactive(connection->GetSession(), user.c_str(),
+                &KbdIntCallback);
+            if(abstract)
+            {
+                *abstract = nullptr;
+            }
+            if(kbd_ctx.was_cancelled)
             {
                 err = "kbdint cancelled by user";
                 spdlog::debug("[ssh] {}", err);
@@ -1576,7 +1531,8 @@ namespace Controller
         return false;
     }
 
-    void SshConnection::Disconnect() {
+    void SshConnection::Disconnect()
+    {
         m_net_bridge.Cancel();
         if (m_session)
         {

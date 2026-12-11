@@ -2486,16 +2486,33 @@ TimelineView::MakeGraphView()
 
     CalculateTrackCounts();
 
-    // Snapshot the natural load order for the "Default" sort, then restore whatever
-    // sort selection the project last used.
-    m_default_order.clear();
-    m_default_order.reserve(m_tracks->size());
+    // Snapshot the "Default" sort: the order ranking the data model gives each
+    // track, with ties in load order. Then restore whatever sort selection the
+    // project last used.
+    std::vector<const TrackItem*> ranked;
+    ranked.reserve(m_tracks->size());
     for(TrackItem* track : *m_tracks)
     {
         if(track)
         {
-            m_default_order.push_back(track->GetID());
+            ranked.push_back(track);
         }
+    }
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const TrackItem* a, const TrackItem* b) {
+                         const TrackInfo* a_info = a->GetTrackInfo();
+                         const TrackInfo* b_info = b->GetTrackInfo();
+                         if(!a_info || !b_info)
+                         {
+                             return a_info != nullptr && b_info == nullptr;
+                         }
+                         return a_info->order_rank < b_info->order_rank;
+                     });
+    m_default_order.clear();
+    m_default_order.reserve(ranked.size());
+    for(const TrackItem* track : ranked)
+    {
+        m_default_order.push_back(track->GetID());
     }
     LoadSortSettings();
 }
@@ -2660,8 +2677,11 @@ TimelineView::LoadSortSettings()
             break;
         case TrackSortMode::kDefault:
         default:
-            // Tracks are already in natural load order.
             break;
+    }
+    if(m_sort_mode == TrackSortMode::kDefault && !m_default_order.empty())
+    {
+        ApplyTrackOrder(m_default_order);
     }
 }
 

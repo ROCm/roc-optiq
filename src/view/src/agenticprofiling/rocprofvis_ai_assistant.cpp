@@ -16,9 +16,9 @@
 
 #include "imgui.h"
 #include "spdlog/spdlog.h"
-// ~AssistantPanel() destroys every conversation's TextSelects, which needs the
-// complete type.
-#include "textselect.hpp"
+// ~AssistantPanel() destroys every conversation's MarkdownViews, which needs
+// the complete type.
+#include "widgets/rocprofvis_markdown.h"
 
 #include "rocprofvis_ai_actions.h"
 #include "rocprofvis_ai_prompts.h"
@@ -99,6 +99,11 @@ constexpr int      ASSISTANT_FETCH_TIMEOUT_SECONDS = 350;
 // ordinary query never shows a timer, short enough that a slow one is visibly
 // working rather than stuck.
 constexpr int64_t  ASSISTANT_SLOW_FETCH_NOTICE_SECONDS = 5;
+// Frames to keep pinning the transcript after something new lands. The scroll
+// request is applied the frame after it is made, and a message's real height
+// arrives a frame after it is first drawn, so fewer than this leaves the view
+// where it was.
+constexpr uint32_t ASSISTANT_SCROLL_SETTLE_FRAMES = 4;
 // How long a question waits for the summary preload. Past it the question goes
 // out and get_summary parks on the same request, alongside the first round.
 constexpr uint32_t ASSISTANT_WARMUP_TIMEOUT_SECONDS = 10;
@@ -202,10 +207,10 @@ AssistantPanel::Busy() const
     return m_phase != Phase::kIdle || m_pending.valid();
 }
 
-AssistantModelCatalog&
-AssistantPanel::ModelCatalog()
+void
+AssistantPanel::RefreshModelCatalog()
 {
-    return m_model_catalog;
+    m_models_requested = false;
 }
 
 AssistantPanel::Conversation&
@@ -295,7 +300,46 @@ AssistantPanel::AppendLine(Speaker speaker, const std::string& text)
     line.speaker = speaker;
     line.text    = text;
     conversation.lines.push_back(line);
-    conversation.scroll_to_bottom = true;
+    if(speaker == Speaker::kAssistant)
+    {
+        ShowAnswerStart(conversation, conversation.lines.size() - 1);
+    }
+    else
+    {
+        FollowTranscript(conversation);
+    }
+}
+
+void
+AssistantPanel::FollowTranscript(Conversation& conversation)
+{
+    if(!m_turn_activity_scroll_paused)
+    {
+        conversation.scroll_to_bottom     = true;
+        conversation.scroll_to_answer     = false;
+        conversation.scroll_settle_frames = ASSISTANT_SCROLL_SETTLE_FRAMES;
+    }
+}
+
+void
+AssistantPanel::CancelTranscriptScroll(Conversation& conversation)
+{
+    conversation.scroll_to_bottom     = false;
+    conversation.scroll_to_answer     = false;
+    conversation.scroll_settle_frames = 0;
+    if(Busy() && m_view_project_id == m_turn_project_id)
+    {
+        m_turn_activity_scroll_paused = true;
+    }
+}
+
+void
+AssistantPanel::ShowAnswerStart(Conversation& conversation, size_t line_index)
+{
+    conversation.scroll_to_bottom     = false;
+    conversation.scroll_to_answer     = true;
+    conversation.scroll_settle_frames = ASSISTANT_SCROLL_SETTLE_FRAMES;
+    conversation.scroll_target_line   = line_index;
 }
 
 // Adds an activity strip for one track, or a whole trace when track_id is
@@ -319,14 +363,33 @@ AssistantPanel::AppendChart(const std::string& project_id, uint64_t track_id)
     line.track_id   = track_id;
     line.project_id = project_id;
     conversation.lines.push_back(line);
-    conversation.scroll_to_bottom = true;
+    FollowTranscript(conversation);
 }
 
 void
 AssistantPanel::SetStatus(const std::string& text)
 {
-    m_status                            = text;
-    TurnConversation().scroll_to_bottom = true;
+    // The slow-fetch timer rewrites this every frame. Restarting the pin each
+    // time would drag the reader back down the moment they scrolled up, so a
+    // repeat changes nothing, and a new line only extends a pin that is already
+    // on. The answer itself still pins, through AppendLine.
+    if(text == m_status)
+    {
+        return;
+    }
+    m_status                   = text;
+    Conversation& conversation = TurnConversation();
+    if(m_turn_project_id != m_view_project_id)
+    {
+        // Another trace's transcript is on screen, so there is no reader here
+        // to drag, and the scroll area the two share will be wherever that one
+        // left it. Come back on the status line instead.
+        FollowTranscript(conversation);
+    }
+    else if(conversation.scroll_to_bottom)
+    {
+        conversation.scroll_settle_frames = ASSISTANT_SCROLL_SETTLE_FRAMES;
+    }
 }
 
 AssistantToolContext
@@ -542,6 +605,8 @@ AssistantPanel::ResetTurn()
     m_stop_tool_queue = false;
     m_fetch_retries   = 0;
     m_fetch_wait      = FetchWait();
+    m_turn_activity_scroll_paused = false;
+    m_turn_next_steps.clear();
     m_status.clear();
     m_queued_question.clear();
 }
@@ -762,6 +827,27 @@ AssistantPanel::SendCurrentInput(bool explain_view)
                    "Edit > Preferences > Assistant.");
         NotificationManager::GetInstance().Show(
             "Assistant URL is not set", NotificationLevel::Warning);
+        return;
+    }
+    if(AssistantUrlOrigin(provider->endpoint_url).empty())
+    {
+        AppendLine(Speaker::kStatus,
+                   "Enter a valid HTTP or HTTPS URL in Edit > Preferences > Assistant.");
+        NotificationManager::GetInstance().Show(
+            "Assistant URL is invalid", NotificationLevel::Warning);
+        return;
+    }
+
+    // A path that already names an Azure deployment does not need a model name.
+    const bool models_listed = !m_model_catalog.Models().empty() &&
+                               m_model_catalog.Url() == provider->endpoint_url;
+    const std::string model_reason = AssistantBlankModelReason(
+        provider->endpoint_url, provider->model, models_listed);
+    if(!model_reason.empty())
+    {
+        AppendLine(Speaker::kStatus, model_reason);
+        NotificationManager::GetInstance().Show("Assistant model is not set",
+                                                NotificationLevel::Warning);
         return;
     }
 
@@ -1121,6 +1207,9 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
     // calls into an error, and no tool call survives to this point.
     const std::string& reply = result.reply;
 
+    // Taken before ResetTurn drops them, and set below with the answer, so the
+    // buttons and the answer they follow appear in the same frame.
+    std::vector<std::string> next_steps = std::move(m_turn_next_steps);
     ResetTurn();
     AppendLine(Speaker::kAssistant, reply);
     // Say so, or a write-up that stops short reads as the whole thing.
@@ -1134,7 +1223,10 @@ AssistantPanel::HandleHttpResult(const AssistantChatResult& result)
     AssistantMessage assistant_message;
     assistant_message.role    = "assistant";
     assistant_message.content = reply;
-    TurnConversation().messages.push_back(assistant_message);
+
+    Conversation& conversation = TurnConversation();
+    conversation.messages.push_back(assistant_message);
+    conversation.next_steps = std::move(next_steps);
 }
 
 // Queues one round of tool calls, or gives up on gathering once the budget for
@@ -1170,11 +1262,25 @@ AssistantPanel::BeginToolQueue(const std::vector<AssistantToolCall>& calls,
 void
 AssistantPanel::BeginFinalAnswer()
 {
-    AssistantMessage nudge;
-    nudge.role    = "user";
-    nudge.content =
+    std::string content =
         "Do not call any more tools. Write your answer now, reading the numbers you "
         "already gathered and saying what they mean for this workload.";
+    // The buttons were chosen before this answer is written, so remind the model
+    // what they offer, or the answer can drift from the threads it left open.
+    if(!m_turn_next_steps.empty())
+    {
+        content += " These follow-ups will be shown as buttons under your answer, "
+                   "as the threads you chose to leave for later, so do not list "
+                   "them again in the prose:";
+        for(const std::string& step : m_turn_next_steps)
+        {
+            content += "\n- " + step;
+        }
+    }
+
+    AssistantMessage nudge;
+    nudge.role    = "user";
+    nudge.content = content;
     TurnConversation().messages.push_back(nudge);
     m_force_final = true;
     SetStatus("Working out what it means...");
@@ -1198,7 +1304,7 @@ AssistantPanel::RunNextTool()
     m_status = AssistantToolStatusLabel(call.name);
     if(m_fetch_retries == 0)
     {
-        TurnConversation().scroll_to_bottom = true;
+        FollowTranscript(TurnConversation());
         spdlog::info("Assistant tool {} ({})", call.name, call.id);
     }
 
@@ -1218,8 +1324,8 @@ AssistantPanel::RunNextTool()
     }
     if(started.set_next_steps)
     {
-        TurnConversation().next_steps = started.next_steps;
-        m_batch_offered_steps         = true;
+        m_turn_next_steps     = started.next_steps;
+        m_batch_offered_steps = true;
     }
     else if(!started.settled)
     {
@@ -1618,6 +1724,17 @@ AssistantPanel::PollToolFetch()
 void
 AssistantPanel::Update()
 {
+    // A closed dock is not drawn, so finish the edit and allow discovery to
+    // retry here instead of waiting for RenderDocked().
+    if(!m_visible)
+    {
+        RefreshModelCatalog();
+        if(m_model_editor_open)
+        {
+            CommitModelDraft();
+            m_model_editor_open = false;
+        }
+    }
     ReapAbandonedRequests();
     // The app draws only on demand, so keep frames coming until the list lands.
     if(m_model_catalog.Poll())

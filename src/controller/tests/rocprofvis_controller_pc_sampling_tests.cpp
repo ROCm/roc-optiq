@@ -61,6 +61,7 @@ struct PcSamplingFailureFixture
         Execute(R"sql(
             UPDATE compute_metadata SET schema_version = '2.2.0';
             ALTER TABLE compute_kernel_roofline_data ADD COLUMN lds_cache_data REAL;
+            ALTER TABLE compute_kernel_roofline_data ADD COLUMN l0_cache_data REAL;
             CREATE TABLE compute_kernel_symbol(kernel_symbol_uuid INTEGER,
                                                 kernel_uuid INTEGER, code_object_uuid INTEGER);
             CREATE TABLE compute_instruction_line(instruction_uuid INTEGER,
@@ -153,15 +154,20 @@ struct PcSamplingFailureFixture
         )sql");
     }
 
-    rocprofvis_result_t Fetch()
+    using LayerFetch = rocprofvis_result_t (*)(rocprofvis_controller_t*,
+                                               rocprofvis_controller_arguments_t*,
+                                               rocprofvis_controller_future_t*,
+                                               rocprofvis_handle_t*);
+
+    rocprofvis_result_t Fetch(
+        LayerFetch fetch = rocprofvis_controller_pc_sampling_fetch_stalls_async)
     {
         std::unique_ptr<rocprofvis_controller_future_t,
                         decltype(&rocprofvis_controller_future_free)>
             future(rocprofvis_controller_future_alloc(),
                    &rocprofvis_controller_future_free);
         REQUIRE(future);
-        REQUIRE(rocprofvis_controller_pc_sampling_fetch_stalls_async(
-                    controller.get(), args.get(), future.get(), sampling) ==
+        REQUIRE(fetch(controller.get(), args.get(), future.get(), sampling) ==
                 kRocProfVisResultSuccess);
         REQUIRE(rocprofvis_controller_future_wait(future.get(), 30.0f) ==
                 kRocProfVisResultSuccess);
@@ -203,6 +209,9 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount) == 100);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateIssueCount) == 30);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateStallCount) == 70);
+    // Schemas before 2.5.0 have no source-line owner. Every state is an instruction's.
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateInstructionUuid) == 10);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateSourceLineUuid) == 0);
     const std::pair<rocprofvis_property_t, bool> metrics[] = {
         { kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, occupancy_present },
         { kRPVControllerPCSamplingPcSampleStateActiveThreadPercent,
@@ -268,6 +277,105 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount) == 9538);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateIssueCount) == 2012);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateStallCount) == 7526);
+}
+
+TEST_CASE_METHOD(PcSamplingFailureFixture,
+                 "PC sampling transfers the states owned by a source line",
+                 "[pc-sampling][source-line-states]")
+{
+    // Schema 2.5.0 stores whole-workload states per source line next to the
+    // instruction states. The kernel reaches file 11; file 13 belongs to the same
+    // workload through another kernel; file 12 belongs to another workload.
+    Initialize("", R"sql(
+        UPDATE compute_metadata SET schema_version = '2.5.0';
+        ALTER TABLE compute_pc_sample_state ADD COLUMN source_line_uuid INTEGER;
+        CREATE TABLE compute_source_file(source_file_uuid INTEGER,
+            workload_id INTEGER, file_path TEXT, md5_checksum TEXT);
+        CREATE TABLE compute_source_line(source_line_uuid INTEGER,
+            source_file_uuid INTEGER, line_number INTEGER, content TEXT);
+        CREATE TABLE compute_instruction_source_line(instruction_source_line_uuid INTEGER,
+            instruction_uuid INTEGER, source_line_uuid INTEGER, frame_index INTEGER);
+        INSERT INTO compute_source_file
+            SELECT 13, workload_id, 'other_kernel.cpp', '' FROM compute_kernel
+            UNION SELECT 11, workload_id, 'kernel.cpp', '' FROM compute_kernel;
+        INSERT INTO compute_source_file VALUES(12, 999999, 'other_workload.cpp', '');
+        INSERT INTO compute_source_line VALUES
+            (101, 11, 7, 'a += b;'), (102, 11, 8, 'c += d;'), (103, 11, NULL, NULL),
+            (201, 12, 3, 'other();'), (301, 13, 5, 'shared();');
+        INSERT INTO compute_instruction_source_line VALUES(1, 10, 102, 0);
+        INSERT INTO compute_pc_sample_state VALUES
+            (2, NULL, 500, 200, 300, 50, 75, NULL, 101),
+            (3, NULL, 40, 40, 0, NULL, NULL, NULL, 201),
+            (4, NULL, 60, 10, 50, NULL, NULL, NULL, 301);
+        INSERT INTO compute_pc_sample_stall_reason VALUES
+            (2, 2, 1, 300), (3, 3, 1, 9), (4, 4, 1, 50);
+    )sql");
+    REQUIRE(Fetch() == kRocProfVisResultSuccess);
+
+    struct ExpectedState
+    {
+        uint64_t state_uuid;
+        uint64_t instruction_uuid;
+        uint64_t source_line_uuid;
+        uint64_t total_count;
+    };
+    constexpr ExpectedState EXPECTED[] = { { 1, 10, 0, 100 },
+                                           { 2, 0, 101, 500 },
+                                           { 4, 0, 301, 60 } };
+    REQUIRE(Get(kRPVControllerPCSamplingNumPcSampleStates) == std::size(EXPECTED));
+    for(size_t i = 0; i < std::size(EXPECTED); i++)
+    {
+        INFO("State row: " << i);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateUuid, i) ==
+              EXPECTED[i].state_uuid);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateInstructionUuid, i) ==
+              EXPECTED[i].instruction_uuid);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateSourceLineUuid, i) ==
+              EXPECTED[i].source_line_uuid);
+        CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount, i) ==
+              EXPECTED[i].total_count);
+    }
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateIssueCount, 1) == 200);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStateStallCount, 1) == 300);
+    CHECK(GetDouble(kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, 1) ==
+          Catch::Approx(75.0));
+
+    // Stall reasons follow their state, whichever owner it has.
+    REQUIRE(Get(kRPVControllerPCSamplingNumPcSampleStallReasons) == 3);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStallReasonStateUuid, 1) == 2);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStallReasonCount, 1) == 300);
+    CHECK(Get(kRPVControllerPCSamplingPcSampleStallReasonStateUuid, 2) == 4);
+
+    uint64_t value = 0;
+    CHECK(rocprofvis_controller_get_uint64(
+              sampling, kRPVControllerPCSamplingPcSampleStateSourceLineUuid,
+              std::size(EXPECTED), &value) == kRocProfVisResultInvalidArgument);
+
+    // The source layer lists the kernel's file first, then the other files of its
+    // workload, and by default loads the lines of the kernel's file.
+    REQUIRE(rocprofvis_controller_set_uint64(args.get(),
+                                             kRPVControllerPcSamplingArgsSourceFileUuid,
+                                             0, 0) == kRocProfVisResultSuccess);
+    REQUIRE(Fetch(rocprofvis_controller_pc_sampling_fetch_source_async) ==
+            kRocProfVisResultSuccess);
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceFiles) == 2);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 0) == 11);
+    CHECK(Get(kRPVControllerPCSamplingSourceFileUuid, 1) == 13);
+    // The line without a number is transferred too, first and as line 0.
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 3);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineSourceFileUuid, 0) == 11);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineUuid, 0) == 103);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineNumber, 0) == 0);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineNumber, 1) == 7);
+
+    // A file of another kernel can be requested by its UUID.
+    REQUIRE(rocprofvis_controller_set_uint64(args.get(),
+                                             kRPVControllerPcSamplingArgsSourceFileUuid,
+                                             0, 13) == kRocProfVisResultSuccess);
+    REQUIRE(Fetch(rocprofvis_controller_pc_sampling_fetch_source_async) ==
+            kRocProfVisResultSuccess);
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 1);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineUuid, 0) == 301);
 }
 
 TEST_CASE_METHOD(PcSamplingFailureFixture,
@@ -464,6 +572,58 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingNumSourceFiles) == 0);
     CHECK(Get(kRPVControllerPCSamplingNumInstructionSourceLines) == 0);
     CHECK(Get(kRPVControllerPCSamplingPcSampleStateTotalCount) == 100);
+}
+
+TEST_CASE_METHOD(
+    PcSamplingFailureFixture,
+    "Instruction source lines keep every inline frame and zero unknown lines",
+    "[pc-sampling][source]")
+{
+    Initialize();
+    Execute(R"sql(
+        CREATE TABLE compute_source_file(source_file_uuid INTEGER,
+            workload_id INTEGER, file_path TEXT, md5_checksum TEXT);
+        CREATE TABLE compute_source_line(source_line_uuid INTEGER,
+            source_file_uuid INTEGER, line_number INTEGER, content TEXT);
+        CREATE TABLE compute_instruction_source_line(instruction_source_line_uuid INTEGER,
+            instruction_uuid INTEGER, source_line_uuid INTEGER, frame_index INTEGER);
+        INSERT INTO compute_source_file VALUES
+            (11, 1, 'inlined.h', ''), (12, 1, 'kernel.cpp', '');
+        INSERT INTO compute_source_line VALUES
+            (101, 11, 7, 'return a + b;'), (201, 12, NULL, NULL),
+            (202, 12, 0, NULL), (203, 12, 9, 'call();');
+        INSERT INTO compute_instruction_source_line VALUES
+            (1, 10, 101, 0), (2, 10, 201, 1), (3, 10, 202, 2), (4, 10, 203, 3);
+    )sql");
+    REQUIRE(rocprofvis_controller_set_uint64(args.get(),
+                                             kRPVControllerPcSamplingArgsSourceFileUuid,
+                                             0, 0) == kRocProfVisResultSuccess);
+    REQUIRE(Fetch(rocprofvis_controller_pc_sampling_fetch_source_async) ==
+            kRocProfVisResultSuccess);
+
+    struct ExpectedFrame
+    {
+        uint64_t frame_index;
+        uint64_t source_line_uuid;
+        uint64_t source_file_uuid;
+    };
+    // NULL and zero line numbers stay in the chain with their file and no line.
+    constexpr ExpectedFrame EXPECTED[] = {
+        { 0, 101, 11 }, { 1, 0, 12 }, { 2, 0, 12 }, { 3, 203, 12 }
+    };
+    REQUIRE(Get(kRPVControllerPCSamplingNumInstructionSourceLines) ==
+            std::size(EXPECTED));
+    for(size_t i = 0; i < std::size(EXPECTED); i++)
+    {
+        INFO("Frame row: " << i);
+        CHECK(Get(kRPVControllerPCSamplingInstructionSourceLineInstructionUuid, i) == 10);
+        CHECK(Get(kRPVControllerPCSamplingInstructionSourceLineFrameIndex, i) ==
+              EXPECTED[i].frame_index);
+        CHECK(Get(kRPVControllerPCSamplingInstructionSourceLineSourceLineUuid, i) ==
+              EXPECTED[i].source_line_uuid);
+        CHECK(Get(kRPVControllerPCSamplingInstructionSourceLineSourceFileUuid, i) ==
+              EXPECTED[i].source_file_uuid);
+    }
 }
 
 TEST_CASE_METHOD(PcSamplingFailureFixture,

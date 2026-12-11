@@ -27,6 +27,8 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -66,6 +68,7 @@ constexpr int  ASSISTANT_HTTP_TIMEOUT_SECONDS      = 300;
 constexpr int  ASSISTANT_HTTP_OK                   = 200;
 constexpr int  ASSISTANT_FIRST_REDIRECT_STATUS     = 300;
 constexpr int  ASSISTANT_FIRST_ERROR_STATUS        = 400;
+constexpr int  ASSISTANT_HTTP_BAD_REQUEST          = 400;
 constexpr int  ASSISTANT_HTTP_NOT_FOUND            = 404;
 constexpr int  ASSISTANT_HTTP_TOO_MANY_REQUESTS    = 429;
 constexpr int  ASSISTANT_HTTP_BAD_GATEWAY          = 502;
@@ -102,6 +105,14 @@ constexpr int ASSISTANT_RETRY_POLL_MILLISECONDS = 100;
 // A write that failed later than this most likely timed out, and trying again
 // would only double the wait.
 constexpr int ASSISTANT_RETRY_FAST_FAILURE_SECONDS = 10;
+
+// Some reasoning models fill in a reasoning effort when the request names none,
+// and their chat route then refuses function tools. Naming the effort none is
+// the way round that their error offers. Only the start of the error body is
+// searched: the wording sits there, and a page of anything else is not it.
+constexpr char   ASSISTANT_REASONING_EFFORT_FIELD[]   = "reasoning_effort";
+constexpr char   ASSISTANT_REASONING_EFFORT_NONE[]    = "none";
+constexpr size_t ASSISTANT_REASONING_ERROR_SCAN_BYTES = 4096;
 
 // Stock OpenAI: the key is a bearer token and the model is named in the body.
 constexpr char ASSISTANT_OPENAI_AUTH_HEADER[] = "Authorization";
@@ -144,8 +155,17 @@ constexpr char ASSISTANT_KEY_BLANKS[] = " \t\n\v\f\r";
 constexpr char ASSISTANT_BAD_URL_ERROR[] =
     "The assistant URL is not a valid http(s) address.";
 constexpr char ASSISTANT_MISSING_DEPLOYMENT_ERROR[] =
-    "This Azure URL names the deployment in the path. Put the deployment id in "
-    "the Model field.";
+    "This Azure URL takes the deployment id in its path. Click No model in the Ask "
+    "Optiq header and enter the deployment id.";
+constexpr char ASSISTANT_MISSING_MODEL_ERROR[] =
+    "Set the model: click No model in the Ask Optiq header and enter its name.";
+constexpr char ASSISTANT_MISSING_MODEL_LISTED_ERROR[] =
+    "Set the model: click No model in the Ask Optiq header and pick one from the "
+    "list.";
+// The two path segments AppendAzureDeployment treats as "this URL already
+// names its deployment", so the model name is not read.
+constexpr char ASSISTANT_DEPLOYMENTS_SEGMENT[] = "/deployments/";
+constexpr char ASSISTANT_ENGINES_SEGMENT[]     = "/engines/";
 constexpr char ASSISTANT_INSECURE_URL_ERROR[] =
     "The assistant URL is plain http, which would put the API key on the wire "
     "in clear text. Use an https URL for this endpoint.";
@@ -193,7 +213,7 @@ FlavourFromUrl(const std::string& url)
         path.pop_back();
     }
     const bool azure = path.find("/azure") != std::string::npos ||
-                       path.find("/engines/") != std::string::npos ||
+                       path.find(ASSISTANT_ENGINES_SEGMENT) != std::string::npos ||
                        path.find("/openai/deployments") != std::string::npos ||
                        path == "/openai" || path == "/openai/chat/completions";
     return azure ? EndpointFlavour::kAzure : EndpointFlavour::kOpenAi;
@@ -246,8 +266,8 @@ bool
 AppendAzureDeployment(std::string& base_url, const std::string& model)
 {
     // A base that already names the deployment only needs the route appended.
-    if(base_url.find("/engines/") != std::string::npos ||
-       base_url.find("/deployments/") != std::string::npos)
+    if(base_url.find(ASSISTANT_ENGINES_SEGMENT) != std::string::npos ||
+       base_url.find(ASSISTANT_DEPLOYMENTS_SEGMENT) != std::string::npos)
     {
         return true;
     }
@@ -301,6 +321,69 @@ TakeQuery(std::string& base_url)
     return query;
 }
 
+// The base ChatCompletionsUrl hands to AppendAzureDeployment: trimmed, query
+// and trailing slashes removed, and a deploymentless /chat/completions taken
+// off an Azure URL. Shared so "does this URL need a model?" cannot drift from
+// what is posted.
+struct prepared_assistant_url_t
+{
+    EndpointFlavour flavour = EndpointFlavour::kOpenAi;
+    std::string     base;
+};
+
+prepared_assistant_url_t
+PrepareAssistantUrl(const std::string& url)
+{
+    prepared_assistant_url_t prepared;
+    prepared.base    = Core::String::trim_copy(url);
+    prepared.flavour = FlavourFromUrl(prepared.base);
+    TakeQuery(prepared.base);
+    if(prepared.flavour == EndpointFlavour::kAzure)
+    {
+        StripDeploymentlessCompletions(prepared.base);
+    }
+    return prepared;
+}
+
+// The path segment after the first deployments or engines marker. Empty when
+// neither is present or the segment itself is empty. A fragment riding on the
+// segment is not part of the id.
+std::string
+DeploymentIdInPath(const std::string& base)
+{
+    const size_t deployments = base.find(ASSISTANT_DEPLOYMENTS_SEGMENT);
+    const size_t engines     = base.find(ASSISTANT_ENGINES_SEGMENT);
+    const char*  marker      = nullptr;
+    size_t       at          = std::string::npos;
+    if(deployments != std::string::npos &&
+       (engines == std::string::npos || deployments < engines))
+    {
+        marker = ASSISTANT_DEPLOYMENTS_SEGMENT;
+        at     = deployments;
+    }
+    else if(engines != std::string::npos)
+    {
+        marker = ASSISTANT_ENGINES_SEGMENT;
+        at     = engines;
+    }
+    if(marker == nullptr)
+    {
+        return std::string();
+    }
+
+    const size_t start = at + std::strlen(marker);
+    size_t       end   = base.find_first_of("/?#", start);
+    if(end == std::string::npos)
+    {
+        end = base.size();
+    }
+    if(end == start)
+    {
+        return std::string();
+    }
+    return base.substr(start, end - start);
+}
+
 bool
 OriginIsLoopback(const std::string& origin);
 
@@ -322,7 +405,7 @@ AddSelfHostedApiPath(std::string& base_url)
 
 // Turns the configured base into the chat-completions URL. Any query string
 // comes off first so the path suffix is not buried inside it. Empty return
-// means an Azure base needs a deployment and the Model field was blank.
+// means an Azure base needs a deployment and the model name was blank.
 std::string
 ChatCompletionsUrl(std::string base_url, const std::string& model,
                    EndpointFlavour flavour)
@@ -910,11 +993,12 @@ MessageToJson(const AssistantMessage& message, const std::string& api_token)
 }
 
 // Builds the whole request body: model, budget, conversation, and tool schema.
-// temperature and reasoning_effort are deliberately absent - reasoning models
-// reject a non-default temperature, and every model's own default effort is
-// what we want.
+// temperature is deliberately absent - reasoning models reject a non-default
+// one. reasoning_effort is too, so every model keeps its own default effort,
+// unless without_reasoning: the route refused tools beside that default.
 jt::Json
-BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour)
+BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour,
+                 bool without_reasoning)
 {
     jt::Json body;
     // Azure names the deployment in the path, and a model beside it is ignored
@@ -944,6 +1028,10 @@ BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour)
     {
         body["tools"]       = BuildAssistantToolsJson(request.compute_tools);
         body["tool_choice"] = "auto";
+    }
+    if(without_reasoning)
+    {
+        body[ASSISTANT_REASONING_EFFORT_FIELD] = ASSISTANT_REASONING_EFFORT_NONE;
     }
     return body;
 }
@@ -1001,6 +1089,51 @@ RetryWaitSeconds(const httplib::Result&                       response,
     }
     return (seconds == 0) ? ASSISTANT_RETRY_WAIT_SECONDS
                           : std::min(seconds, ASSISTANT_RETRY_WAIT_MAX_SECONDS);
+}
+
+// Whether a 400 says the route refuses function tools beside a reasoning
+// effort. Told by what it names rather than by model, so any model that answers
+// this way is handled the same.
+bool
+RefusesToolsBesideReasoning(const std::string& body)
+{
+    const std::string head =
+        Core::String::to_lower_copy(body.substr(0, ASSISTANT_REASONING_ERROR_SCAN_BYTES));
+    return head.find(ASSISTANT_REASONING_EFFORT_FIELD) != std::string::npos &&
+           head.find("tool") != std::string::npos &&
+           head.find("supported") != std::string::npos;
+}
+
+// The chat routes, by URL and model, that refused tools beside their default
+// reasoning effort this session. Their tool rounds start with the effort set to
+// none rather than being refused every round. Requests run on worker threads.
+struct tools_without_reasoning_t
+{
+    std::mutex            mutex;
+    std::set<std::string> routes;
+};
+
+tools_without_reasoning_t&
+ToolsWithoutReasoning()
+{
+    static tools_without_reasoning_t known;
+    return known;
+}
+
+bool
+RouteNeedsToolsWithoutReasoning(const std::string& route)
+{
+    tools_without_reasoning_t&  known = ToolsWithoutReasoning();
+    std::lock_guard<std::mutex> lock(known.mutex);
+    return known.routes.count(route) > 0;
+}
+
+void
+RememberToolsWithoutReasoning(const std::string& route)
+{
+    tools_without_reasoning_t&  known = ToolsWithoutReasoning();
+    std::lock_guard<std::mutex> lock(known.mutex);
+    known.routes.insert(route);
 }
 
 // A write into a connection the peer has reset raises SIGPIPE, whose default
@@ -1154,7 +1287,10 @@ ResolveEndpoint(const AssistantChatRequest& request, ResolvedEndpoint& endpoint_
     {
         return ASSISTANT_INSECURE_URL_ERROR;
     }
-    return std::string();
+    // After the URL is known to be usable, so a bad address is reported before
+    // a blank model. Azure bases that still need a deployment id have already
+    // returned above: ChatCompletionsUrl comes back empty for those.
+    return AssistantBlankModelReason(base_url, request.model, false);
 }
 
 // The auth header this endpoint shape expects, or none when no key is set.
@@ -1252,7 +1388,7 @@ ModelCatalogUrl(std::string base_url, EndpointFlavour flavour)
     return base_url + ASSISTANT_MODELS_SUFFIX + query;
 }
 
-// A name the Model field can show and a request can carry: bounded, and free
+// A name the model editor can show and a request can carry: bounded, and free
 // of control characters, which would break the request line or the JSON body.
 bool
 IsModelName(const std::string& name)
@@ -1551,6 +1687,63 @@ AssistantUrlIsCleartext(const std::string& url)
     return origin.compare(0, 7, "http://") == 0 && !OriginIsLoopback(origin);
 }
 
+bool
+AssistantUrlNeedsModel(const std::string& url)
+{
+    const prepared_assistant_url_t prepared = PrepareAssistantUrl(url);
+    if(prepared.flavour != EndpointFlavour::kAzure)
+    {
+        return true;
+    }
+    // AppendAzureDeployment reports false only when this base still has to
+    // take a deployment id from the model name.
+    std::string base = prepared.base;
+    return !AppendAzureDeployment(base, std::string());
+}
+
+std::string
+AssistantNamedDeployment(const std::string& url)
+{
+    const prepared_assistant_url_t prepared = PrepareAssistantUrl(url);
+    if(prepared.flavour != EndpointFlavour::kAzure)
+    {
+        return std::string();
+    }
+    std::string base = prepared.base;
+    if(!AppendAzureDeployment(base, std::string()))
+    {
+        return std::string();
+    }
+    return DeploymentIdInPath(prepared.base);
+}
+
+std::string
+AssistantModelCaption(const std::string& url, const std::string& model)
+{
+    const std::string trimmed = Core::String::trim_copy(model);
+    if(!trimmed.empty())
+    {
+        return trimmed;
+    }
+    return AssistantNamedDeployment(url);
+}
+
+std::string
+AssistantBlankModelReason(const std::string& url, const std::string& model,
+                          bool models_listed)
+{
+    if(!Core::String::trim_copy(model).empty() || !AssistantUrlNeedsModel(url))
+    {
+        return std::string();
+    }
+    if(PrepareAssistantUrl(url).flavour == EndpointFlavour::kAzure)
+    {
+        return ASSISTANT_MISSING_DEPLOYMENT_ERROR;
+    }
+    return models_listed ? ASSISTANT_MISSING_MODEL_LISTED_ERROR
+                         : ASSISTANT_MISSING_MODEL_ERROR;
+}
+
 void
 AssistantWipeSecret(std::string& text)
 {
@@ -1651,9 +1844,15 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     client.set_socket_options(SuppressSigpipe);
 #endif
 
-    httplib::Headers  headers = AuthHeaders(request.api_token, endpoint.flavour);
-    const std::string body =
-        BuildRequestBody(request, endpoint.flavour).toString();
+    httplib::Headers headers = AuthHeaders(request.api_token, endpoint.flavour);
+    // The model goes with the URL: another model behind the same route may take
+    // tools beside its reasoning.
+    const std::string route =
+        endpoint.url + '\n' + Core::String::trim_copy(request.model);
+    bool without_reasoning =
+        request.enable_tools && RouteNeedsToolsWithoutReasoning(route);
+    std::string body =
+        BuildRequestBody(request, endpoint.flavour, without_reasoning).toString();
     const std::string loggable = LoggableUrl(endpoint.url);
     spdlog::info("Assistant POST {}", loggable);
 
@@ -1690,6 +1889,26 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
         {
             response = client.Post(endpoint.path, headers, body,
                                    ASSISTANT_JSON_CONTENT_TYPE, unless_cancelled);
+        }
+    }
+    // Asked once more with the effort set to none, as such a refusal suggests,
+    // and remembered only once that works, so a route that rejects none as well
+    // starts without the field again next time. A route that never refuses
+    // never sees the field.
+    if(response && response->status == ASSISTANT_HTTP_BAD_REQUEST &&
+       request.enable_tools && !without_reasoning && !Cancelled() &&
+       RefusesToolsBesideReasoning(response->body))
+    {
+        spdlog::info("Assistant endpoint refuses tools beside its default reasoning "
+                     "effort; asking again with reasoning_effort none");
+        without_reasoning = true;
+        body = BuildRequestBody(request, endpoint.flavour, without_reasoning)
+                   .toString();
+        response = client.Post(endpoint.path, headers, body, ASSISTANT_JSON_CONTENT_TYPE,
+                               unless_cancelled);
+        if(response && response->status == ASSISTANT_HTTP_OK)
+        {
+            RememberToolsWithoutReasoning(route);
         }
     }
     Release();

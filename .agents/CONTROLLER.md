@@ -1021,14 +1021,29 @@ Each kernel also owns a `PcSampling` handle. The
 symbols, and ISA lines needed for the initial ISA View. The source fetch loads
 source-file metadata, instruction/source mappings, and the requested source
 file's lines. Each instruction/source mapping includes the owning source-file
-UUID so ISA View can switch files for cross-pane navigation. Source file ID 0
-selects the first available source file. The stall fetch independently loads
+UUID so ISA View can switch files for cross-pane navigation. The source-file
+list holds the kernel's own files first and then the other files of its workload,
+in the order the model returns them; any listed file can be requested by UUID.
+Source file ID 0 selects the first available source file, which is one of the
+kernel's own when it has any. A file's lines include its rows without a line
+number, transferred as line 0. The stall fetch independently loads
 PC sample states and stall-reason counts. It also loads instruction-sample
 metadata by default for compatibility, unless the caller sets
 `kRPVControllerPcSamplingArgsIncludeInstructionSamples` to zero. ISA View uses
 that opt-out because it does not consume the metadata. Per-table flags on
 `PcSampling` prevent repeated queries while `m_source_line_cache` stores source
 lines separately by file UUID.
+
+A sample state has exactly one owner. `kRPVControllerPCSamplingPcSampleStateInstructionUuid`
+is set for a state of one ISA line of the kernel. Schema 2.5.0 adds states owned
+by a source line and aggregated over the whole workload, for every file of the
+workload; those carry
+`kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0. Both
+kinds arrive in the same state list from the same stall fetch, with their stall
+reasons and lookups. The controller only transfers the owner IDs. It does not
+split, filter, or aggregate by owner; the view decides which rows to show. The
+source-line property reads 0 for every state on older schemas. It is appended to
+the property bank after the completion properties to preserve existing IDs.
 
 Sample states retain issued/stalled counts and wave-occupancy / active-thread
 percentages as optional values. The existing percentage `GetDouble` properties
@@ -1162,7 +1177,8 @@ Property bank: `rocprofvis_controller_pc_sampling_data_properties_t`
 `__kRPVControllerPCSamplingPropertiesLast`). Its three groups have fixed high
 nibbles: source `0x10000000`, ISA `0x20000000`, and stalls `0x30000000`.
 Instruction/source correlation properties include both source-line and owning
-source-file UUIDs. Each ISA instruction line stores its instruction-type UUID
+source-file UUIDs, one row per inline frame. A frame whose line number is
+unknown has source-line UUID 0 and keeps its file UUID. Each ISA instruction line stores its instruction-type UUID
 as `std::optional<uint64_t>`. A NULL database value returns
 `kRocProfVisResultNotLoaded`; a stored zero returns success with zero. The ISA
 load builds a UUID-to-text map from present ids only, inserting each UUID once
@@ -1512,6 +1528,12 @@ Catch2 tests live in `src/controller/tests/`:
 - `rocprofvis_controller_compute_tests.cpp` - runs against
   `sample/rocprof_compute_23ed6f36.db`. Tests the compute load,
   workload + kernel + roofline + metric-fetch + pivot-table flows.
+- `rocprofvis_controller_remote_tests.cpp` - built only with
+  `ROCPROFVIS_ENABLE_REMOTE=ON`, as `roc-optiq-controller-remote-tests`.
+  Needs no SSH server: a host name and a prompt answer longer than any
+  fixed buffer arrive whole, a host key is named by its port
+  (`KnownHostName`), and trusting a host appends one line and leaves the
+  rest of `known_hosts` byte for byte (`AppendKnownHostLine`).
 - `rocprofvis_controller_script_tests.cpp` - built only with
   `ROCPROFVIS_ENABLE_SCRIPTING=ON`. Phase 0: execute a source string
   and read `optiq.result.text`. Phase 1: load
@@ -1636,6 +1658,7 @@ free" sequence.
 
 - `rocprofvis_controller_system_tests.cpp`
 - `rocprofvis_controller_compute_tests.cpp`
+- `rocprofvis_controller_remote_tests.cpp` (remote flag)
 
 ---
 

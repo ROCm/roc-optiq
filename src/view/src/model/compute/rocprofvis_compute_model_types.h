@@ -62,6 +62,8 @@ struct Point
     }
 };
 
+// A state has one owner: an instruction of the kernel, or a source line whose
+// counts cover the whole workload. The ID of the other owner stays 0.
 struct PcSampleState
 {
     uint64_t pc_sample_state_uuid = 0;
@@ -72,6 +74,8 @@ struct PcSampleState
     // Captured percentages; unset is distinct from a measured zero.
     std::optional<double> wave_occupancy_percent;
     std::optional<double> active_thread_percent;
+    // Last, so positional initialization of the fields above keeps its meaning.
+    uint64_t source_line_uuid = 0;
 };
 
 struct PcSampleStallReason
@@ -87,9 +91,12 @@ struct PcSampleStallReasonLookup
     std::string text;
 };
 
+// One frame of an instruction's inline chain: frame_index 0 is where the code
+// was written and the highest index is the line in the kernel.
 struct InstructionSourceLine
 {
     uint64_t instruction_uuid = 0;
+    // Zero when the frame's line number is unknown; the file is still set.
     uint64_t source_line_uuid = 0;
     uint64_t source_file_uuid = 0;
     uint64_t frame_index      = 0;
@@ -149,7 +156,12 @@ struct PcSamplingData
     std::unordered_map<uint64_t, std::string> instruction_type_lookup_map;
     std::vector<SourceFile>                 source_files;
     std::vector<InstructionSourceLine>      instruction_source_lines;
+    // States owned by an instruction of this kernel.
     std::vector<PcSampleState>              pc_sample_states;
+    // States the trace stores per source line for the whole workload. Empty
+    // when the trace has none (schema before 2.5.0).
+    std::vector<PcSampleState>              source_line_sample_states;
+    // Reasons of both kinds of state, matched by state UUID.
     std::vector<PcSampleStallReason>        pc_sample_stall_reasons;
     std::vector<PcSampleStallReasonLookup>  pc_sample_stall_reason_lookups;
     // Completion is independent of row count: an empty successful query is loaded.

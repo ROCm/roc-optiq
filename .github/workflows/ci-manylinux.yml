@@ -50,6 +50,11 @@ on:
           - nightly
           - rc
           - stable-staging
+          - legacy-nightly
+      s3_root_directory:
+        description: 'Override S3 root directory (used with legacy-nightly bucket env)'
+        type: string
+        default: ''
       artifact_suffix:
         description: 'Suffix to append to uploaded artifact names'
         type: string
@@ -96,6 +101,10 @@ on:
         description: 'S3 bucket environment to upload artifacts to (none disables S3 uploads)'
         type: string
         default: 'none'
+      s3_root_directory:
+        description: 'Override S3 root directory (used with legacy-nightly bucket env)'
+        type: string
+        default: ''
       artifact_suffix:
         description: 'Suffix to append to uploaded artifact names'
         type: string
@@ -289,6 +298,7 @@ jobs:
         if: env.UPLOAD_TO_S3 == 'true'
         env:
           S3_BUCKET_ENV: ${{ inputs.s3_bucket_env }}
+          S3_ROOT_INPUT: ${{ inputs.s3_root_directory }}
         run: |
           case "${S3_BUCKET_ENV}" in
             dev)
@@ -307,6 +317,19 @@ jobs:
             stable-staging)
               echo "S3_BUCKET=${{ secrets.AWS_STABLE_STAGING_EXTRAS_S3_BUCKET }}" >> "$GITHUB_ENV"
               echo "S3_ROLE_ARN=${{ secrets.AWS_STABLE_STAGING_EXTRAS_ROLE_ARN }}" >> "$GITHUB_ENV"
+              ;;
+            legacy-nightly)
+              echo "S3_BUCKET=${{ secrets.AWS_S3_BUCKET }}" >> "$GITHUB_ENV"
+              echo "S3_ROLE_ARN=${{ secrets.AWS_ROLE_ARN }}" >> "$GITHUB_ENV"
+              S3_BASE="${S3_ROOT_INPUT}"
+              if [[ -z "${S3_BASE}" ]]; then
+                S3_BASE="nightly"
+              fi
+              if [[ ! "${S3_BASE}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+                echo "Invalid s3_root_directory: ${S3_BASE}"
+                exit 1
+              fi
+              echo "S3_ROOT_DIRECTORY=${S3_BASE}/$(date +%Y_%m_%d)/manylinux" >> "$GITHUB_ENV"
               ;;
             *)
               echo "Unknown s3_bucket_env: ${S3_BUCKET_ENV}"

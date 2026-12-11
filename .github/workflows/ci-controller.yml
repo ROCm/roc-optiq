@@ -235,7 +235,8 @@ jobs:
       enable_ui_tests: true
       upload_to_github: ${{ github.event_name == 'schedule' || github.event.inputs.upload_to_github == 'true' }}
       upload_to_s3: ${{ github.event_name == 'schedule' || github.event.inputs.upload_to_s3 == 'true' }}
-      s3_bucket_env: 'none'
+      s3_bucket_env: 'legacy-nightly'
+      s3_root_directory: 'nightly-experimental'
       artifact_suffix: '-experimental'
       # EXPERIMENTAL FLAGS
       enable_internal_banner: true

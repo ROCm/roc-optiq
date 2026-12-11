@@ -773,11 +773,8 @@ Event::FromJson(const char* key, jt::Json& json)
     std::string value;
     if(json[key].isString())
     {
-        value = json[key].toString();
-        if(value.length() > 1 && value.front() == '\"' && value.back() == '\"')
-        {
-            value = value.substr(1, value.length() - 2);
-        }
+        // The decoded string: toString() would re-escape characters such as '<'.
+        value = json[key].getString();
     }
     return value;
 }

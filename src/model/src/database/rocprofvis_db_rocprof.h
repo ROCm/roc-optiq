@@ -225,6 +225,12 @@ private:
                         { "corr_id", kRocProfVisEventEssentialDataInternal },
                         { "stream_id", kRocProfVisEventEssentialDataInternal },
                         { "queue_id", kRocProfVisEventEssentialDataInternal },
+                        { "guid", kRocProfVisEventEssentialDataInternal },
+                        { "event_id", kRocProfVisEventEssentialDataInternal },
+                        { "extdata", kRocProfVisEventEssentialDataInternal },
+                        // Decoded into the call stack instead.
+                        { "call_stack", kRocProfVisEventEssentialDataInternal },
+                        { "line_info", kRocProfVisEventEssentialDataInternal },
                     },
                 },
                 {
@@ -232,6 +238,23 @@ private:
                     {
                         { "agent_type", kRocProfVisEventEssentialDataAgentType },
                         { "agent_type_index", kRocProfVisEventEssentialDataAgentIndex },
+                        { "queue", kRocProfVisEventEssentialDataQueue },
+                        { "stream", kRocProfVisEventEssentialDataStream },
+                        { "region", kRocProfVisEventEssentialDataInternal },
+                        { "agent_abs_index", kRocProfVisEventEssentialDataInternal },
+                        { "agent_log_index", kRocProfVisEventEssentialDataInternal },
+                        { "code_object_id", kRocProfVisEventEssentialDataInternal },
+                        { "kernel_id", kRocProfVisEventEssentialDataInternal },
+                        { "grid_x", kRocProfVisEventWorkloadData },
+                        { "grid_y", kRocProfVisEventWorkloadData },
+                        { "grid_z", kRocProfVisEventWorkloadData },
+                        { "workgroup_x", kRocProfVisEventWorkloadData },
+                        { "workgroup_y", kRocProfVisEventWorkloadData },
+                        { "workgroup_z", kRocProfVisEventWorkloadData },
+                        { "lds_size", kRocProfVisEventWorkloadData },
+                        { "scratch_size", kRocProfVisEventWorkloadData },
+                        { "static_lds_size", kRocProfVisEventWorkloadData },
+                        { "static_scratch_size", kRocProfVisEventWorkloadData },
                     },
                 },
                 {
@@ -240,13 +263,32 @@ private:
                         { "agent_type", kRocProfVisEventEssentialDataAgentType },
                         { "agent_type_index", kRocProfVisEventEssentialDataAgentIndex },
                         { "type", kRocProfVisEventEssentialDataName },
+                        { "agent_abs_index", kRocProfVisEventEssentialDataInternal },
+                        { "agent_log_index", kRocProfVisEventEssentialDataInternal },
+                        { "level", kRocProfVisEventWorkloadData },
+                        { "address", kRocProfVisEventWorkloadData },
+                        { "size", kRocProfVisEventWorkloadData },
                     },
                 },
                 {
+                    // A copy has a source and a destination agent; both describe the
+                    // transfer, and neither is the event's agent.
                     kRocProfVisDmOperationMemoryCopy,
                     {
-                        { "dst_agent_type", kRocProfVisEventEssentialDataAgentType },
-                        { "dst_agent_type_index", kRocProfVisEventEssentialDataAgentIndex },
+                        { "region_name", kRocProfVisEventEssentialDataInternal },
+                        { "src_agent_abs_index", kRocProfVisEventEssentialDataInternal },
+                        { "src_agent_log_index", kRocProfVisEventEssentialDataInternal },
+                        { "dst_agent_abs_index", kRocProfVisEventEssentialDataInternal },
+                        { "dst_agent_log_index", kRocProfVisEventEssentialDataInternal },
+                        { "size", kRocProfVisEventWorkloadData },
+                        { "src_device", kRocProfVisEventWorkloadData },
+                        { "src_agent_type", kRocProfVisEventWorkloadData },
+                        { "src_agent_type_index", kRocProfVisEventWorkloadData },
+                        { "src_address", kRocProfVisEventWorkloadData },
+                        { "dst_device", kRocProfVisEventWorkloadData },
+                        { "dst_agent_type", kRocProfVisEventWorkloadData },
+                        { "dst_agent_type_index", kRocProfVisEventWorkloadData },
+                        { "dst_address", kRocProfVisEventWorkloadData },
                     } 
                 }
             };

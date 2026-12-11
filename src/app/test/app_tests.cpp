@@ -3485,6 +3485,55 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(message.find("invalid or corrupted") != std::string::npos);
     };
 
+    // AIPROFVIS-696: a Save As dialog confirmed after its project closed used the
+    // freed project.
+    t = IM_REGISTER_TEST(e, "app", "common_save_as_after_project_closed");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        namespace fs = std::filesystem;
+
+        AppWindow* app = AppWindow::GetInstance();
+        IM_CHECK(app != nullptr);
+        if (app == nullptr) return;
+        TabContainer* tc = AppWindowTestPeer{*app}.TabContainerPtr();
+        IM_CHECK(tc != nullptr);
+        if (tc == nullptr) return;
+        TabStateGuard tab_guard(ctx, tc);
+
+        const fs::path sample("sample/rocprof_compute_23ed6f36.db");
+        if (!fs::exists(sample))
+        {
+            ctx->LogWarning("SKIP: sample/rocprof_compute_23ed6f36.db not found");
+            return;
+        }
+        const std::string id = fs::weakly_canonical(sample).string();
+        if (app->GetProject(id) != nullptr)
+        {
+            ctx->LogWarning("SKIP: the compute sample is already open");
+            return;
+        }
+
+        app->OpenFile(id);
+        ctx->Yield(3);
+        IM_CHECK(app->GetCurrentProject() != nullptr);
+        if (app->GetCurrentProject() == nullptr) return;
+        IM_CHECK(app->GetCurrentProject()->GetID() == id);
+
+        AppWindowTestPeer{*app}.SaveAs();
+        tc->RemoveTab(id);
+        ctx->Yield(3);
+        IM_CHECK(app->GetProject(id) == nullptr);
+
+        const fs::path rpv = fs::temp_directory_path() / "rocprofvis_save_as_closed.rpv";
+        std::error_code ec;
+        fs::remove(rpv, ec);
+        AppWindowTestPeer{*app}.ConfirmFileDialog(rpv.string());
+        ctx->Yield(2);
+
+        IM_CHECK(!fs::exists(rpv));
+        fs::remove(rpv, ec);
+    };
+
     // AIPROFVIS-651: an event or sample spanning a chunk boundary comes back in both
     // chunks, and only one copy may be kept. The sample trace fits in one 30 s chunk,
     // so each track is refetched in many small chunks to put boundaries inside it.

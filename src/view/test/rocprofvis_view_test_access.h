@@ -6,6 +6,7 @@
 // private state without test accessors living in the production class body.
 #pragma once
 
+#include "ImGuiFileDialog.h"
 #include "imgui.h"
 
 #include "rocprofvis_appwindow.h"
@@ -174,6 +175,22 @@ struct AppWindowTestPeer
 {
     AppWindow& v;
     TabContainer* TabContainerPtr() const { return v.m_tab_container.get(); }
+    // File > Save As with the in-app dialog, so a test never opens a system one.
+    void SaveAs()
+    {
+        const bool native = v.m_use_native_file_dialog.exchange(false);
+        v.HandleSaveAsFile();
+        v.m_use_native_file_dialog.store(native);
+    }
+    // Delivers `path` as if the user confirmed the open dialog, then closes it.
+    void ConfirmFileDialog(const std::string& path)
+    {
+        if(v.m_file_dialog_callback)
+        {
+            v.m_file_dialog_callback(path);
+        }
+        ImGuiFileDialog::Instance()->Close();
+    }
 };
 
 struct ComputeViewTestPeer

@@ -298,6 +298,8 @@ public:
 
     ComputeDataModel& ComputeModel();
 
+    // While this client's previous fetch is in flight, it is cancelled and this
+    // one is queued to run when it clears; only the latest queued one runs.
     bool FetchMetrics(const MetricsRequestParams& metrics_params);
     // Whether the last metrics fetch this client issued landed. A failed fetch
     // adds nothing to the client's store, which otherwise reads the same as a
@@ -552,6 +554,10 @@ private:
     // Stores a pending replacement submission for a PC sampling layer whose
     // in-flight request is being cancelled. Keyed by the per-layer request ID.
     std::unordered_map<uint64_t, PcSamplingRequestParams> m_pc_sampling_replacements;
+
+    // The latest metrics request a client made while its previous one was in
+    // flight, keyed by the client's request ID. Submitted when that one clears.
+    std::unordered_map<uint64_t, MetricsRequestParams> m_metrics_replacements;
 
     // Outcome of each client's most recent metrics fetch, by client id.
     std::unordered_map<uint64_t, bool> m_metrics_fetch_succeeded;

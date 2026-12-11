@@ -64,6 +64,10 @@ public:
     void SelectTrackEvent(uint64_t track_id, uint64_t event_id);
     void UnselectTrackEvent(uint64_t track_id, uint64_t event_id);
     bool GetSelectedEvents(std::vector<uint64_t>& event_ids) const;
+    // Tracks that own the selected events, without duplicates.
+    bool GetSelectedEventTracks(std::vector<uint64_t>& track_ids) const;
+    // The most recently selected event that is still selected.
+    bool GetLastSelectedEvent(uint64_t& track_id_out, uint64_t& event_id_out) const;
     bool EventSelected(uint64_t event_id) const;
     void UnselectAllEvents();
     bool HasSelectedEvents() const;
@@ -105,11 +109,13 @@ private:
     double                       m_selected_range_start;
     double                       m_selected_range_end;
 
-    std::unordered_set<uint64_t>              m_selected_event_ids;
+    // Selected event id -> owning track id.
+    std::unordered_map<uint64_t, uint64_t>      m_selected_events;
     std::unordered_map<uint64_t, HighlightInfo> m_highlighted_events;
 
     static constexpr double HIGHLIGHT_TIMEOUT_S = 10.0;
     uint64_t                m_last_highlighted_event_id;
+    uint64_t                m_last_selected_event_id;
     uint64_t                m_range_anchor_id;
 };
 

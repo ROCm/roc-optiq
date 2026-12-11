@@ -47,7 +47,7 @@ Use the **Edit** > **Preferences** menu to open the **Settings** dialog. The fol
      :width: 600
      :alt: ROCm Optiq Settings panel showing the time unit selector for the Timeline View
 
-- The hotkey settings allow keyboard shortcuts to be redefined:
+- The hotkey settings allow keyboard shortcuts to be redefined. The page also lists the timeline's mouse controls, and opens directly when you press **?** or **F1**. The **Drag to Pan** and **Multi-Select** modifiers change the mouse controls that use them:
 
   .. image:: ../images/hotkeys.png
      :width: 600
@@ -56,7 +56,7 @@ Use the **Edit** > **Preferences** menu to open the **Settings** dialog. The fol
 Show/hide panels
 ================
 
-Use the **View** menu to show and hide application panels.
+Use the **View** menu to show and hide application panels. In a ROCm Systems Profiler trace, press **Q** to show or hide the **Advanced Details** panel.
 
 .. image:: ../images/view.png
   :width: 300

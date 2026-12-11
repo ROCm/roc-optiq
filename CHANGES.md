@@ -34,6 +34,25 @@ These features are in progress and available for preview only (build from source
 - **Python analysis**: Improved script-offer safety and approval handling. Build flag: `ROCPROFVIS_ENABLE_SCRIPTING`.
 - **Profiler Hub**: Added a multi-node and rocpd v2 trace backend. Build flag: `ROCPROFVIS_ENABLE_PROFILER_HUB`.
 
+### Changed
+
+#### Features and improvements
+
+##### Timeline and navigation
+
+- Timeline mouse and keyboard controls now follow the Perfetto UI model:
+  - Drag across the track lanes to select a time range together with the tracks the drag covers. **Ctrl**+drag adds the covered tracks to the current selection. Drag the time ruler to select a time range without changing the tracks. Time range selection no longer needs **Ctrl**.
+  - **Shift**+drag pans. A plain drag no longer pans. The modifier is rebindable as **Drag to Pan**.
+  - The mouse wheel scrolls the tracks over the graph as well as over the description column. **Ctrl**+wheel zooms at the cursor, and **Shift**+wheel pans left and right.
+  - Click an event to select only that event; **Ctrl**+click still adds or removes it. Double-click an event to select it and zoom to it. Clicking empty space on the tracks clears the selection. Selecting an event on the timeline brings the **Event Details** tab forward.
+  - **F** focuses the selection: the selected events, or else the time range, fill most of the view. **Z** still works.
+  - **R** turns the selected events into a time range and selects their tracks. **M** does the same and no longer clears an existing range; press **Esc** instead.
+  - **Ctrl**+**A** widens the time range to the whole trace and keeps the selected tracks. Press it again, or press it with no time range, to select every displayed track as well.
+  - **.** and **,** move to the next and previous event on the selected event's track, among the events loaded for the current view.
+  - **Esc** clears the selected events, tracks, and time range together.
+  - **Q** shows or hides the Advanced Details panel.
+  - **?** (or **F1**) opens **Preferences** at the keyboard and mouse controls, which now also lists the mouse gestures. **Help** > **Keyboard and Mouse Controls** opens the same page.
+
 ### Resolved issues
 
 - Updated third-party libraries for security fixes: mbedTLS 3.6.7, SQLite 3.54.1, and libssh2 and zlib to upstream commits past their latest releases (1.11.1 and 1.3.2), which do not yet include the fixes.

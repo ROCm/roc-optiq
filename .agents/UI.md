@@ -720,6 +720,8 @@ Use these instead of inlining their logic anywhere new.
   `LoadingIndicatorCentering` enum =
   `kCenterNone | kCenterHorizontal | kCenterVertical | kCenterBoth`.
 - `ApplyAlpha(color, alpha)` - mix alpha into an `ImU32`.
+- `ToggleSwitch(label, &value)` / `ToggleSwitchWidth()` - animated on/off
+  switch with a trailing label, shared by the profiler launcher and ISA View.
 - `ThemeColor(settings, Colors color, alpha)` - fetch a themed color
   with alpha applied. Use this rather than reading
   `settings.GetColor(...)` then composing alpha by hand.
@@ -1759,6 +1761,14 @@ The ISA implementation is organized as follows:
   `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
   normalized reason counts, and lookup names. It holds no pointers into controller
   result vectors. ISA and source projections consume the same const prepared data.
+  A sample state has one owner. `DataProvider::LoadPcSamplingStates` reads the
+  controller's single state list and keeps the owners apart: instruction states go to
+  `PcSamplingData::pc_sample_states`, the whole-workload source-line states of schema
+  2.5.0 go to `source_line_sample_states`. Stall reasons of both stay in one list and
+  are matched by state UUID. `PrepareSampling` aggregates each owner with the same
+  helpers (`AggregateSampleCounts` and `AggregateStallReasonCountsByOwner`, selected by
+  a `SampleStateOwner` member pointer) into the `*_by_instruction` and
+  `*_by_source_line` maps and sets `has_source_line_states`.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
   `SampleCounts::invalid_counts` preserves invalid contributors and saturated
@@ -1790,6 +1800,26 @@ both measurement and drawing. `SamplingStateRenderer::CodePane` identifies the
 headers' ISA/source context explicitly. Single-argument widget
 constructors are explicit; value-producing APIs and click/status results use `[[nodiscard]]`.
 Source selection is shared through `LineSelection`, with no unused forwarding getters.
+The source-file dropdown lists every source file of the workload. The current
+kernel's own files come first; a `SeparatorText` line "Files from other kernels"
+follows, then the remaining files (`RenderSourceFileItems`). A file is the
+kernel's own when one of its instruction/source frames reaches it
+(`IsaDataBuilder::BuildKernelSourceFiles`, kept in
+`SourcePane::kernel_file_uuids`); the separator is omitted when there are no
+other files. The pane opens on a kernel file when the kernel has any. A file of
+another kernel shows samples only in the whole-workload scope.
+When the source layer has loaded and no instruction of the kernel maps to a
+source file (`ComputeIsaView::SourceMappingMissing()`), the pane opens no file.
+`SourceCodeWidget::RenderMappingWarning()` replaces the "No file loaded" empty
+state with a persistent warning (`MAPPING_MISSING_TITLE` / `MAPPING_MISSING_ADVICE`)
+that recommends compiling the kernel with debug symbols. It is not a toast: it
+would repeat on every kernel switch. The dropdown still offers the files from
+other kernels, and picking one replaces the warning. While the pane is hidden,
+`RenderSourceVisibilityButton()` draws a warning-tinted icon with the same text
+as a tooltip before the "Show Source Code" button. The source layer is fetched
+only while the pane is visible, so the icon appears only for a kernel whose
+source layer was loaded before the pane was hidden. Instructions that lack a
+mapping in a kernel that has some are not flagged.
 Source-file dropdown items use the complete source UUID in their ImGui ID scope,
 so equal basenames remain independently selectable without truncating 64-bit IDs.
 Hovering an entry or the closed selector shows the full source path.
@@ -1804,8 +1834,28 @@ After trace metadata loads, `ComputeView` disables the ISA View tab and
 shows a tooltip without constructing its widget when no kernel in the database
 has ISA lines. The availability flag is initialized once with the other
 data-dependent tab states.
-`RenderControlPanel()` hosts the source-file dropdown, an always-visible
-Experimental notice, and the source-code visibility control, in that order.
+`RenderControlPanel()` hosts the source-file dropdown, the source scope toggle,
+an always-visible Experimental notice, and the source-code visibility control,
+in that order.
+The source scope toggle is developer-only: `RenderSourceScopeToggle()`,
+`SetSourceScope`, `m_source_scope`, the toggle strings and
+`SourceCodeWidget::SetSamplingScope` are compiled only with
+`ROCPROFVIS_DEVELOPER_MODE`. Without the flag the source pane always requests
+`kWorkload` and relies on the `ResolveSourceScope` fallback below; the kernel
+aggregation in `IsaDataBuilder` stays in every build because that fallback
+needs it.
+`RenderSourceScopeToggle()` draws the "Aggregated mode" `ToggleSwitch`
+next to the dropdown while the source pane is visible. It selects
+`IsaDataBuilder::SourceSamplingScope` for the source pane only: off (default,
+`kWorkload`) shows the states the trace stores per source line for the whole
+workload; on (`kKernel`) shows the current kernel's instruction states grouped
+by highest frame. The switch between the two happens only in the View: both
+arrive with the stalls layer, so `SetSourceScope` re-runs
+`SourceCodeWidget::UpdateSampling` and issues no fetch. `m_source_scope` survives
+kernel changes and is not saved with the project. When the trace stores no
+source-line states the toggle is disabled, shown on, and explains why in its
+tooltip; `IsaDataBuilder::ResolveSourceScope` is the single place that applies
+this fallback. The ISA pane is never affected by the scope.
 `RenderDevelopmentNotice(button_width)` owns the notice text, icon, tooltip,
 and layout. It groups the `ICON_INFORMATION` glyph (`PanelIcon`, dim text
 color) with the label and places that group immediately after the source-file
@@ -2023,9 +2073,21 @@ and Source code, hidden by default, and independently enabled through the header
 context menu. Source text remains selectable and copyable with any visible metrics.
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
-numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
-source line in the selected file, using the highest `frame_index` mapping per
-instruction, consistently with ISA correlation. `BuildSourceLocations` groups all
+numbers). Samples that the profile maps to the file without a line number have no
+row, so `SourceCodeWidget::RenderUnattributedWarning()` reports them in a one-line
+warning strip above the table: count and share of the file's samples, with the
+scope and the issued/stalled split in the tooltip. The strip is hidden when the
+count is zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
+for the resolved scope: in the workload scope the stored states owned by the
+file's line-0 rows, in the kernel scope the kernel's instructions whose highest
+frame points into the file with line UUID 0. `UpdateSourceSampling` fills the lines from the resolved
+`SourceSamplingScope`. In the kernel scope it sums all sampled instructions with the
+same primary source line in the selected file, using the highest `frame_index` mapping
+per instruction, consistently with ISA correlation. In the workload scope it copies the
+stored state of each line and sums nothing; a line without a stored state shows no
+samples even when the kernel has instructions on it. The source header tooltips name
+the scope in effect (`SamplingStateRenderer::CodePane::kSource` or `kSourceWorkload`).
+`BuildSourceLocations` groups all
 recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
 stable-sorted by ascending `frame_index`, in a `SourceFramesByInstruction` map.
 Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs

@@ -30,6 +30,7 @@
 #include "compute/rocprofvis_compute_comparison.h"
 #include "compute/rocprofvis_compute_table_view.h"
 #include "compute/rocprofvis_compute_selection.h"
+#include "compute/isa/rocprofvis_compute_isa_view.h"
 #include "model/compute/rocprofvis_compute_model_types.h"
 #include "widgets/rocprofvis_infinite_scroll_table.h"
 #include "widgets/rocprofvis_tab_container.h"
@@ -252,6 +253,52 @@ struct ComputeComparisonTableTestPeer
         }
         return false;
     }
+};
+
+struct SourceCodeWidgetTestPeer
+{
+    const SourceCodeWidget& v;
+    const std::vector<IsaDataBuilder::SourceRow>& Lines() const { return v.m_lines; }
+    uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
+    IsaDataBuilder::SourceSamplingScope ShownScope() const { return v.m_shown_scope; }
+    bool MappingWarningShown() const { return v.m_mapping_missing && v.m_lines.empty(); }
+    // The count the "could not be attributed to a source line" strip shows.
+    uint64_t UnattributedSamples() const { return v.m_unattributed_samples.total_count; }
+};
+
+struct ComputeIsaViewTestPeer
+{
+    ComputeIsaView& v;
+    // A layer is settled once its fetch ended, whether it loaded or failed.
+    bool LayersSettled() const
+    {
+        return v.m_stalls.status != CodeLoadState::kLoading &&
+               v.m_source.fetch.status != CodeLoadState::kLoading &&
+               v.m_isa.fetch.status != CodeLoadState::kLoading;
+    }
+    bool SamplingLoaded() const { return v.m_stalls.status == CodeLoadState::kLoaded; }
+    bool SourceLoaded() const { return v.m_source.fetch.status == CodeLoadState::kLoaded; }
+    const SourceCodeWidget& SourceWidget() const { return *v.m_source.widget; }
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+    IsaDataBuilder::SourceSamplingScope RequestedScope() const { return v.m_source_scope; }
+#endif
+    bool IsKernelSourceFile(uint64_t uuid) const { return v.IsKernelSourceFile(uuid); }
+    // The first listed file no instruction of the current kernel reaches, or 0.
+    uint64_t FirstOtherKernelFile() const
+    {
+        for(const auto& [path, uuid] : v.m_source.file_uuid_by_path)
+        {
+            if(!v.IsKernelSourceFile(uuid))
+            {
+                return uuid;
+            }
+        }
+        return 0;
+    }
+    size_t SourceFileCount() const { return v.m_source.file_uuid_by_path.size(); }
+    bool   HasKernelSourceFiles() const { return !v.m_source.kernel_file_uuids.empty(); }
+    // What choosing the file in the dropdown does.
+    void SelectSourceFile(uint64_t uuid) { v.SelectSourceFile(uuid); }
 };
 
 struct ComputeTableViewTestPeer

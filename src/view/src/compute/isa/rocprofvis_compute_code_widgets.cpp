@@ -10,6 +10,7 @@
 
 #include "imgui_internal.h"
 
+#include "icons/rocprovfis_icon_defines.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 
 namespace RocProfVis
@@ -308,6 +309,10 @@ BaseCodeWidget::RenderClippedRows(size_t row_count, std::optional<uint32_t> scro
     }
 }
 
+constexpr const char* UNATTRIBUTED_WORKLOAD_LABEL =
+    "%s samples had an unknown inline frame";
+constexpr const char* UNATTRIBUTED_KERNEL_LABEL = "%s samples not attributed";
+
 SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
 : BaseCodeWidget(selection)
 {}
@@ -331,8 +336,80 @@ void
 SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
-    m_hottest_samples =
-        IsaDataBuilder::UpdateSourceSampling(m_lines, data, m_source_file_uuid, sampling);
+    m_shown_scope     = IsaDataBuilder::ResolveSourceScope(sampling, m_sampling_scope);
+    m_hottest_samples = IsaDataBuilder::UpdateSourceSampling(
+        m_lines, data, m_source_file_uuid, sampling, m_shown_scope);
+    m_unattributed_samples = IsaDataBuilder::SumUnattributedSourceSamples(
+        data, m_source_file_uuid, sampling, m_shown_scope);
+}
+
+void
+SourceCodeWidget::RenderUnattributedNotice()
+{
+    const uint64_t unattributed = m_unattributed_samples.total_count;
+    if(unattributed == 0)
+    {
+        return;
+    }
+    const std::string count          = IsaDataBuilder::FormatSampleCount(unattributed);
+    const bool        whole_workload = m_shown_scope == SourceSamplingScope::kWorkload;
+    const ImGuiStyle& style          = ImGui::GetStyle();
+    const ImU32       warn_color     = m_settings.GetColor(Colors::kTextWarning);
+
+    ImGui::BeginGroup();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warn_color),
+                       whole_workload ? UNATTRIBUTED_WORKLOAD_LABEL : UNATTRIBUTED_KERNEL_LABEL,
+                       count.c_str());
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        BeginTooltipStyled();
+        if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
+           !m_unattributed_samples.invalid_counts)
+        {
+            ImGui::Text("Issued: %s, stalled: %s",
+                        IsaDataBuilder::FormatSampleCount(
+                            *m_unattributed_samples.issue_count)
+                            .c_str(),
+                        IsaDataBuilder::FormatSampleCount(
+                            *m_unattributed_samples.stall_count)
+                            .c_str());
+        }
+        EndTooltipStyled();
+    }
+}
+
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+void
+SourceCodeWidget::SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope)
+{
+    m_sampling_scope = scope;
+}
+#endif
+
+void
+SourceCodeWidget::SetSourceMappingMissing(bool missing)
+{
+    m_mapping_missing = missing;
+}
+
+void
+SourceCodeWidget::RenderMappingWarning()
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
+    ImGui::TextUnformatted(MAPPING_MISSING_TITLE);
+    ImGui::PopStyleColor();
+    ImGui::TextUnformatted(MAPPING_MISSING_ADVICE);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
 }
 
 void
@@ -340,7 +417,14 @@ SourceCodeWidget::Render()
 {
     if(m_lines.empty())
     {
-        RenderEmptyState("source code", "No file loaded");
+        if(m_mapping_missing)
+        {
+            RenderMappingWarning();
+        }
+        else
+        {
+            RenderEmptyState("source code", "No file loaded");
+        }
         return;
     }
 
@@ -414,8 +498,11 @@ SourceCodeWidget::RenderHeaders()
         CenterNextTextItem("#");
         ImGui::TableHeader("#");
     }
-    m_sampling_renderer.RenderHeaders(ColumnIndex(SourceColumn::kSamplingState),
-                                      SamplingStateRenderer::CodePane::kSource);
+    m_sampling_renderer.RenderHeaders(
+        ColumnIndex(SourceColumn::kSamplingState),
+        m_shown_scope == SourceSamplingScope::kWorkload
+            ? SamplingStateRenderer::CodePane::kSourceWorkload
+            : SamplingStateRenderer::CodePane::kSource);
     SamplingStateRenderer::RenderHeaderWithTooltip(ColumnIndex(SourceColumn::kSourceText),
                                                    "Source code",
                                                    SOURCE_CODE_HEADER_TOOLTIP);

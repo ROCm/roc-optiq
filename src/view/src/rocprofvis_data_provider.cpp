@@ -13,6 +13,7 @@
 #include "spdlog/spdlog.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace RocProfVis
 {
@@ -5675,6 +5676,56 @@ DataProvider::LoadPcSamplingInstructionSourceLines(KernelInfo&          kernel,
     }
 }
 
+// Unset when the controller has no value for the row: NULL in the trace is
+// distinct from a measured zero.
+static std::optional<uint64_t>
+read_optional_uint64(rocprofvis_handle_t* handle, rocprofvis_property_t property,
+                     uint64_t index)
+{
+    uint64_t value = 0;
+    return rocprofvis_controller_get_uint64(handle, property, index, &value) ==
+                   kRocProfVisResultSuccess
+               ? std::optional<uint64_t>(value)
+               : std::nullopt;
+}
+
+static std::optional<double>
+read_optional_double(rocprofvis_handle_t* handle, rocprofvis_property_t property,
+                     uint64_t index)
+{
+    double value = 0.0;
+    return rocprofvis_controller_get_double(handle, property, index, &value) ==
+                   kRocProfVisResultSuccess
+               ? std::optional<double>(value)
+               : std::nullopt;
+}
+
+static PcSampleState
+read_pc_sample_state(rocprofvis_handle_t* pc_handle, uint64_t index)
+{
+    PcSampleState state;
+    rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingPcSampleStateUuid,
+                                     index, &state.pc_sample_state_uuid);
+    rocprofvis_controller_get_uint64(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateInstructionUuid, index,
+        &state.instruction_uuid);
+    rocprofvis_controller_get_uint64(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateSourceLineUuid, index,
+        &state.source_line_uuid);
+    rocprofvis_controller_get_uint64(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateTotalCount, index,
+        &state.total_count);
+    state.issue_count = read_optional_uint64(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateIssueCount, index);
+    state.stall_count = read_optional_uint64(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateStallCount, index);
+    state.wave_occupancy_percent = read_optional_double(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, index);
+    state.active_thread_percent = read_optional_double(
+        pc_handle, kRPVControllerPCSamplingPcSampleStateActiveThreadPercent, index);
+    return state;
+}
+
 inline void
 DataProvider::LoadPcSamplingStates(KernelInfo& kernel, rocprofvis_handle_t* pc_handle)
 {
@@ -5683,49 +5734,19 @@ DataProvider::LoadPcSamplingStates(KernelInfo& kernel, rocprofvis_handle_t* pc_h
         pc_handle, kRPVControllerPCSamplingNumPcSampleStates, 0,
         &num_sampling_states);
 
-    kernel.pc_sampling_data.pc_sample_states.resize(num_sampling_states);
+    // The controller hands over both kinds of state in one list. Keep them
+    // apart here so the per-instruction consumers never see a source-line row.
+    PcSamplingData& data = kernel.pc_sampling_data;
+    data.pc_sample_states.clear();
+    data.source_line_sample_states.clear();
+    data.pc_sample_states.reserve(num_sampling_states);
     for(uint64_t i = 0; i < num_sampling_states; i++)
     {
-        PcSampleState& state = kernel.pc_sampling_data.pc_sample_states[i];
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStateUuid, i,
-            &state.pc_sample_state_uuid);
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStateInstructionUuid, i,
-            &state.instruction_uuid);
-        rocprofvis_controller_get_uint64(
-            pc_handle, kRPVControllerPCSamplingPcSampleStateTotalCount, i,
-            &state.total_count);
-        state.issue_count.reset();
-        state.stall_count.reset();
-        state.wave_occupancy_percent.reset();
-        state.active_thread_percent.reset();
-        uint64_t count = 0;
-        if(rocprofvis_controller_get_uint64(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateIssueCount, i,
-               &count) == kRocProfVisResultSuccess)
-        {
-            state.issue_count = count;
-        }
-        if(rocprofvis_controller_get_uint64(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateStallCount, i,
-               &count) == kRocProfVisResultSuccess)
-        {
-            state.stall_count = count;
-        }
-        double percent = 0.0;
-        if(rocprofvis_controller_get_double(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateWaveOccupancyPercent, i,
-               &percent) == kRocProfVisResultSuccess)
-        {
-            state.wave_occupancy_percent = percent;
-        }
-        if(rocprofvis_controller_get_double(
-               pc_handle, kRPVControllerPCSamplingPcSampleStateActiveThreadPercent, i,
-               &percent) == kRocProfVisResultSuccess)
-        {
-            state.active_thread_percent = percent;
-        }
+        PcSampleState state = read_pc_sample_state(pc_handle, i);
+        std::vector<PcSampleState>& owner_states = state.source_line_uuid != 0
+                                                       ? data.source_line_sample_states
+                                                       : data.pc_sample_states;
+        owner_states.push_back(std::move(state));
     }
 }
 
@@ -6376,6 +6397,7 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                     else
                     {
                         data.pc_sample_states.clear();
+                        data.source_line_sample_states.clear();
                     }
                     if(data.stall_details_loaded)
                     {

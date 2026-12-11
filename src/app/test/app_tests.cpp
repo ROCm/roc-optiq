@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_utils.h"
@@ -1176,6 +1177,250 @@ void RegisterAppTests(ImGuiTestEngine* e)
         if (peer.IsPinned(pinned)) peer.Unpin(pinned);
 
         IM_CHECK(still_pinned);
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "compute_isa_source_scope_toggle");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        using Scope = IsaDataBuilder::SourceSamplingScope;
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        TabContainer* tc = ComputeViewTestPeer{*cv}.TabContainerPtr();
+        IM_CHECK(tc != nullptr);
+        if (tc == nullptr) return;
+
+        ComputeIsaView* isa = nullptr;
+        for (const TabItem* tab : tc->GetTabs())
+        {
+            if (tab->m_id == ComputeIsaView::TAB_ID && tab->m_enabled)
+            {
+                isa = dynamic_cast<ComputeIsaView*>(tab->m_widget.get());
+            }
+        }
+        if (isa == nullptr)
+        {
+            ctx->LogWarning("SKIP: ISA View is inactive because the database has no ISA lines");
+            return;
+        }
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+        const uint32_t workload    = sel->GetSelectedWorkload();
+        const uint32_t auto_kernel = sel->GetSelectedKernel();
+
+        tc->SetActiveTab(ComputeIsaView::TAB_ID);
+        ctx->Yield(3);
+        ComputeIsaViewTestPeer   peer{*isa};
+        SourceCodeWidgetTestPeer source{peer.SourceWidget()};
+
+        // Whether the source pane shows `scope` for the kernel's loaded data.
+        // Each expectation is built apart from the widget's own rows.
+        auto shows_scope = [&](const PcSamplingData& data, Scope scope) {
+            std::vector<IsaDataBuilder::SourceRow> kernel_lines =
+                IsaDataBuilder::BuildSourceLines(data, source.SourceFileUuid());
+            IsaDataBuilder::UpdateSourceSampling(
+                kernel_lines, data, source.SourceFileUuid(),
+                IsaDataBuilder::PrepareSampling(data), Scope::kKernel);
+            std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+                stored_total_by_line[state.source_line_uuid] = state.total_count;
+
+            const std::vector<IsaDataBuilder::SourceRow>& lines = source.Lines();
+            if (source.ShownScope() != scope || lines.size() != kernel_lines.size())
+                return false;
+            for (size_t i = 0; i < lines.size(); i++)
+            {
+                uint64_t expected = kernel_lines[i].sample_counts.total_count;
+                if (scope == Scope::kWorkload)
+                {
+                    const auto stored_total = stored_total_by_line.find(lines[i].id);
+                    expected = stored_total != stored_total_by_line.end()
+                                   ? stored_total->second
+                                   : 0;
+                }
+                if (lines[i].sample_counts.total_count != expected) return false;
+            }
+            return true;
+        };
+        // Stored samples of the shown file that sit on a row without a line
+        // number: what the unattributed-samples strip reports for the workload.
+        auto stored_unattributed = [&](const PcSamplingData& data) {
+            std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+                stored_total_by_line[state.source_line_uuid] = state.total_count;
+            uint64_t total = 0;
+            for (const SourceFile& file : data.source_files)
+            {
+                if (file.source_file_uuid != source.SourceFileUuid()) continue;
+                for (const SourceLine& line : file.source_lines)
+                {
+                    const auto stored_total =
+                        stored_total_by_line.find(line.source_line_uuid);
+                    if (line.line_number == 0 &&
+                        stored_total != stored_total_by_line.end())
+                        total += stored_total->second;
+                }
+            }
+            return total;
+        };
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        // The toggle is a developer-mode control.
+        auto click_toggle = [&]() {
+            ImGuiWindow* control_panel = nullptr;
+            for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+            {
+                if (w->WasActive && strstr(w->Name, "ControlPanel"))
+                    control_panel = w;
+            }
+            IM_CHECK_RETV(control_panel != nullptr, false);
+            SetRefWindow(ctx, control_panel);
+            ctx->ItemClick("Aggregated mode/##switch");
+            ctx->Yield(3);
+            ctx->SetRef("//Main Window");
+            return true;
+        };
+#endif
+
+        int files_listed         = 0;
+        int kernels_without_files = 0;
+        int other_kernel_files   = 0;
+        int other_file_samples   = 0;
+        int kernels_with_source  = 0;
+        int kernels_with_stored  = 0;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        int lines_differing      = 0;
+        bool toggle_clicked      = false;
+#endif
+        for (const KernelInfo* listed :
+             cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload))
+        {
+            if (!listed->has_isa_lines) continue;
+            const uint32_t kernel_id = listed->id;
+            sel->SelectKernel(kernel_id);
+            ctx->Yield(3);
+            for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                ctx->Yield(2);
+            IM_CHECK(peer.SamplingLoaded());
+            if (!peer.SamplingLoaded()) break;
+            ctx->Yield(3);
+
+            const KernelInfo* kernel =
+                cv->GetDataProvider()->ComputeModel().GetKernelInfo(workload, kernel_id);
+            IM_CHECK(kernel != nullptr);
+            if (kernel == nullptr) break;
+            const PcSamplingData& data = kernel->pc_sampling_data;
+            // No instruction state may carry a source-line owner, and the reverse.
+            for (const PcSampleState& state : data.pc_sample_states)
+                IM_CHECK_EQ(state.source_line_uuid, 0u);
+            for (const PcSampleState& state : data.source_line_sample_states)
+                IM_CHECK_EQ(state.instruction_uuid, 0u);
+            if (peer.SourceLoaded() && !peer.HasKernelSourceFiles())
+            {
+                // No ISA-to-source mapping: the pane warns instead of opening a
+                // file of another kernel, until the user picks one.
+                kernels_without_files++;
+                IM_CHECK(source.Lines().empty());
+                IM_CHECK(source.MappingWarningShown());
+                const uint64_t browsed_file = peer.FirstOtherKernelFile();
+                if (browsed_file != 0)
+                {
+                    peer.SelectSourceFile(browsed_file);
+                    ctx->Yield(3);
+                    for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                        ctx->Yield(2);
+                    ctx->Yield(3);
+                    IM_CHECK(peer.SourceLoaded());
+                    IM_CHECK_EQ(source.SourceFileUuid(), browsed_file);
+                    IM_CHECK(!source.MappingWarningShown());
+                }
+                continue;
+            }
+            if (!peer.SourceLoaded() || source.Lines().empty()) continue;
+            kernels_with_source++;
+            IM_CHECK(!source.MappingWarningShown());
+
+            // The default follows the kernel: workload scope when the trace has
+            // stored source-line states, the kernel aggregation otherwise.
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+            IM_CHECK(peer.RequestedScope() == Scope::kWorkload);
+#endif
+            // The pane opens on one of the kernel's own files, never on a file
+            // that only other kernels reach.
+            IM_CHECK(peer.IsKernelSourceFile(source.SourceFileUuid()));
+            files_listed = static_cast<int>(peer.SourceFileCount());
+            const bool stored = !data.source_line_sample_states.empty();
+            IM_CHECK(shows_scope(data, stored ? Scope::kWorkload : Scope::kKernel));
+            if (!stored) continue;
+            kernels_with_stored++;
+
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+            const uint64_t workload_unattributed = source.UnattributedSamples();
+            if (!click_toggle()) break;
+            toggle_clicked = true;
+            ctx->LogInfo("kernel %u file %llu: samples without a line: workload %llu, "
+                         "kernel %llu",
+                         kernel_id,
+                         static_cast<unsigned long long>(source.SourceFileUuid()),
+                         static_cast<unsigned long long>(workload_unattributed),
+                         static_cast<unsigned long long>(source.UnattributedSamples()));
+            IM_CHECK(peer.RequestedScope() == Scope::kKernel);
+            IM_CHECK(shows_scope(data, Scope::kKernel));
+            const std::vector<IsaDataBuilder::SourceRow> kernel_scope_lines =
+                source.Lines();
+
+            // Back to the default, so later kernels and tests start from it.
+            if (!click_toggle()) break;
+            IM_CHECK(peer.RequestedScope() == Scope::kWorkload);
+            IM_CHECK(shows_scope(data, Scope::kWorkload));
+            for (size_t i = 0; i < kernel_scope_lines.size(); i++)
+            {
+                if (kernel_scope_lines[i].sample_counts.total_count !=
+                    source.Lines()[i].sample_counts.total_count)
+                    lines_differing++;
+            }
+#endif
+
+            // A file of another kernel: no samples from this kernel, and the
+            // stored whole-workload states of its lines are shown.
+            const uint64_t other_file = peer.FirstOtherKernelFile();
+            if (other_file == 0) continue;
+            other_kernel_files++;
+            peer.SelectSourceFile(other_file);
+            ctx->Yield(3);
+            for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                ctx->Yield(2);
+            IM_CHECK(peer.SourceLoaded());
+            if (!peer.SourceLoaded()) break;
+            ctx->Yield(3);
+            IM_CHECK_EQ(source.SourceFileUuid(), other_file);
+            IM_CHECK(shows_scope(data, Scope::kWorkload));
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+            for (const IsaDataBuilder::SourceRow& line : source.Lines())
+            {
+                if (line.sample_counts.total_count > 0) other_file_samples++;
+            }
+        }
+        sel->SelectKernel(auto_kernel);
+        ctx->Yield(3);
+
+        ctx->LogInfo("kernels with source: %d, with stored source-line states: %d",
+                     kernels_with_source, kernels_with_stored);
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        ctx->LogInfo("source lines differing between scopes: %d", lines_differing);
+#endif
+        ctx->LogInfo("files listed: %d, kernels listing files of other kernels: %d, "
+                     "sampled lines seen in those files: %d, kernels warning about a "
+                     "missing source mapping: %d",
+                     files_listed, other_kernel_files, other_file_samples,
+                     kernels_without_files);
+        if (kernels_with_source == 0)
+            ctx->LogWarning("SKIP: no kernel has source lines to show");
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        else if (!toggle_clicked)
+            ctx->LogWarning("SKIP: no stored source-line states, toggle is disabled");
+#endif
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_timeline_pan_hotkey");

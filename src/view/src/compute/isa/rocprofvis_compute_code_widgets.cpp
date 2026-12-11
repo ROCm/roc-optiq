@@ -366,20 +366,16 @@ SourceCodeWidget::RenderUnattributedNotice()
                        whole_workload ? UNATTRIBUTED_WORKLOAD_LABEL : UNATTRIBUTED_KERNEL_LABEL,
                        count.c_str());
     ImGui::EndGroup();
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
+       !m_unattributed_samples.invalid_counts &&
+       ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
         BeginTooltipStyled();
-        if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
-           !m_unattributed_samples.invalid_counts)
-        {
-            ImGui::Text("Issued: %s, stalled: %s",
-                        IsaDataBuilder::FormatSampleCount(
-                            *m_unattributed_samples.issue_count)
-                            .c_str(),
-                        IsaDataBuilder::FormatSampleCount(
-                            *m_unattributed_samples.stall_count)
-                            .c_str());
-        }
+        ImGui::Text("Issued: %s, stalled: %s",
+                    IsaDataBuilder::FormatSampleCount(*m_unattributed_samples.issue_count)
+                        .c_str(),
+                    IsaDataBuilder::FormatSampleCount(*m_unattributed_samples.stall_count)
+                        .c_str());
         EndTooltipStyled();
     }
 }

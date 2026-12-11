@@ -179,7 +179,7 @@ stall_reason_presentations_in_enum_order()
 static_assert(stall_reason_presentations_in_enum_order());
 
 constexpr HeaderTooltipText SAMPLING_STATE_HEADER_TOOLTIP{
-    nullptr,
+    "Samples for each ISA instruction in the selected kernel.",
     "DB: compute_pc_sample_state; group by instruction_uuid.\n"
     "T = SUM(total_count), I = SUM(issue_count), S = SUM(stall_count).\n"
     "H = MAX(T) across displayed instructions excluding invalid counts.\n"
@@ -201,7 +201,7 @@ constexpr HeaderTooltipText SAMPLING_STATE_HEADER_TOOLTIP{
 };
 
 constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
-    nullptr,
+    "Samples from the selected kernel mapped to each source line.",
     "DB: compute_pc_sample_state + compute_pc_sample_stall_reason and reason lookup.\n"
     "Map instruction_uuid through compute_instruction_source_line (highest "
     "frame_index).\n"
@@ -224,8 +224,8 @@ constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
 };
 
 constexpr HeaderTooltipText SOURCE_WORKLOAD_SAMPLING_STATE_HEADER_TOOLTIP{
-    nullptr,
-    "Scope: whole workload. Turn on \"Aggregated mode\" to change it.\n"
+    "Samples across the whole workload for each source line.",
+    "Turn on \"Aggregated mode\" to see samples from the selected kernel.\n"
     "DB: compute_pc_sample_state rows owned by a source line (source_line_uuid),\n"
     "with compute_pc_sample_stall_reason and the reason lookup.\n"
     "The profiler stores one state per line, covering every kernel and every inline\n"

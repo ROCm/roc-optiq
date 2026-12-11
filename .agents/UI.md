@@ -2055,8 +2055,10 @@ reason totals include all samples. The reason identity resolver recognizes
 Equivalent lookup entries are normalized in lookup-ID order. Reason counts are
 aggregated across sample states and sorted by descending count, then reason name.
 
-The Sampling State header's user-facing tooltip contains only a compact color
-legend with small swatches, tight spacing, and no prose, table headings, or grid.
+The Sampling State header tooltip identifies the scope in every build. It
+describes samples from the selected kernel in the ISA pane and identifies the
+source pane's resolved scope as the selected kernel or the whole workload.
+The compact color legend uses small swatches and tight spacing.
 Issued uses the success green, every supported reason uses its live theme color,
 and gray is labeled `Unknown / unclassified / N/A`. Canonical identities and names
 live once in `IsaDataBuilder::STALL_REASONS`; the resolver and header legend both
@@ -2094,10 +2096,10 @@ context menu. Source text remains selectable and copyable with any visible metri
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
 numbers). Samples that the profile maps to the file without a line number have no
-row, so `SourceCodeWidget::RenderUnattributedWarning()` reports them in a one-line
-warning strip above the table: count and share of the file's samples, with the
-scope and the issued/stalled split in the tooltip. The strip is hidden when the
-count is zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
+row, so `SourceCodeWidget::RenderUnattributedNotice()` shows their total above
+the table for the current scope. The tooltip shows the issued/stalled breakdown
+when both counts are present and valid. The notice is hidden when the total is
+zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
 for the resolved scope: in the workload scope the stored states owned by the
 file's line-0 rows, in the kernel scope the kernel's instructions whose highest
 frame points into the file with line UUID 0. `UpdateSourceSampling` fills the lines from the resolved

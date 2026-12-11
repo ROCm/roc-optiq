@@ -1060,7 +1060,7 @@ if(ROCPROFVIS_ENABLE_VENDOR_PYTHON)
 endif()
 
 # Packaging install name — override with -DROCM_PACKAGE_NAME=amdrocm10-roc-optiq from CI
-set(ROCM_PACKAGE_NAME "${PROJECT_NAME}" CACHE STRING "Install package name used by DEB/RPM (e.g. amdrocm10-roc-optiq)")
+set(ROCM_PACKAGE_NAME "${PROJECT_NAME}" CACHE STRING "Install package name used by DEB/RPM/DMG (e.g. amdrocm10-roc-optiq)")
 
 # Linux desktop entry and hicolor icons, so desktop shells list the app in
 # search and show its icon. Shells only scan XDG_DATA_DIRS (/usr/share by
@@ -1199,6 +1199,37 @@ endif()
 
 # Include packaging
 include(CPack)
+
+# Use the built bundle as-is so its staged dylibs and any signature survive packaging.
+if(APPLE)
+  find_program(DMGBUILD_EXECUTABLE dmgbuild DOC "dmgbuild CLI for the macOS installer")
+  if(DMGBUILD_EXECUTABLE)
+    set(_dmg_resources "${CMAKE_CURRENT_SOURCE_DIR}/resources/mac/dmg")
+    set(_dmg_work "${CMAKE_CURRENT_BINARY_DIR}/dmg")
+    set(_dmg_background "${_dmg_work}/background.png")
+    set(_dmg_filename "${ROCM_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}.dmg")
+    set(_dmg_out "${CMAKE_CURRENT_BINARY_DIR}/${_dmg_filename}")
+    add_custom_target(PACKAGE_DMG
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_dmg_work}"
+      COMMAND /usr/bin/swift "${_dmg_resources}/render-background.swift"
+        "${_dmg_resources}/layout.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/amd_rocm_optiq_logo_png_dark.h"
+        "${_dmg_background}"
+      COMMAND "${DMGBUILD_EXECUTABLE}" -s "${_dmg_resources}/settings.py"
+        -D "app=$<TARGET_BUNDLE_DIR:${TARGET_NAME}>"
+        -D "layout=${_dmg_resources}/layout.json"
+        -D "background=${_dmg_background}"
+        "ROCm Optiq" "${_dmg_work}/${_dmg_filename}"
+      COMMAND "${CMAKE_COMMAND}" -E rename "${_dmg_work}/${_dmg_filename}" "${_dmg_out}"
+      DEPENDS ${TARGET_NAME}
+      BYPRODUCTS "${_dmg_out}"
+      COMMENT "Building ROCm Optiq disk image: ${_dmg_out}"
+      VERBATIM
+    )
+  else()
+    message(STATUS "dmgbuild not found — PACKAGE_DMG target unavailable. See BUILDING.md.")
+  endif()
+endif()
 
 # ── WiX v4 MSI installer (Windows only) ──────────────────────────────────────
 # Builds roc-optiq-<version>-win64.msi from wix/roc-optiq.wxs via the WiX v4

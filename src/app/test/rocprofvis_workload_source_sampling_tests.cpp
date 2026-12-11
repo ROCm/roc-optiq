@@ -20,7 +20,7 @@
 
 using namespace RocProfVis::View;
 
-TEST_CASE("Switching kernels reuses workload source sampling", "[workload-source-sampling]")
+TEST_CASE("Workload source sampling caches file text and reports load failures", "[workload-source-sampling]")
 {
     RocProfVis::Controller::Test::TemporaryDatabase database;
     database.Copy(std::filesystem::path("sample") / "rocprof_compute_23ed6f36.db",
@@ -56,8 +56,8 @@ TEST_CASE("Switching kernels reuses workload source sampling", "[workload-source
         INSERT INTO compute_instruction_line
             SELECT kernel_uuid, kernel_symbol_uuid, 1, 16, 's_nop 0' FROM compute_kernel_symbol;
         INSERT INTO compute_instruction_type_lookup VALUES(1, 'INTERNAL');
-        INSERT INTO compute_source_file VALUES(11, 1, 'shared.cpp', '');
-        INSERT INTO compute_source_line VALUES(101, 11, 1, 'shared();');
+        INSERT INTO compute_source_file VALUES(11, 1, 'shared.cpp', ''), (12, 1, 'other.cpp', '');
+        INSERT INTO compute_source_line VALUES(101, 11, 1, 'shared();'), (102, 12, 1, 'other();');
         INSERT INTO compute_instruction_source_line
             SELECT instruction_uuid, instruction_uuid, 101, 0 FROM compute_instruction_line;
         INSERT INTO compute_pc_sample_state
@@ -119,32 +119,80 @@ TEST_CASE("Switching kernels reuses workload source sampling", "[workload-source
     CHECK(source.Lines().front().sample_counts.total_count == 500);
     CHECK(source.Lines().front().content == "shared();");
 
-    // A query for workload state or file text would now see different data.
-    database.Execute(R"sql(
-        UPDATE compute_pc_sample_state SET total_count = 700 WHERE source_line_uuid = 101;
-        UPDATE compute_source_line SET content = 'changed();' WHERE source_line_uuid = 101;
-    )sql");
-    REQUIRE(kernels[1]->pc_sampling_data.stalls_state == PcSamplingLayerState::kNotRead);
-    selection.SelectKernel(kernels[1]->id);
-    EventManager::GetInstance()->DispatchEvents();
-    REQUIRE(drain_requests([&] {
-        REQUIRE_FALSE(provider.IsRequestPending(workload_request));
-        provider.Update();
-        view.Update();
-        REQUIRE_FALSE(provider.IsRequestPending(workload_request));
-    }));
+    SECTION("Switching kernels reuses workload source sampling")
+    {
+        // A query for workload state or file text would now see different data.
+        database.Execute(R"sql(
+            UPDATE compute_pc_sample_state SET total_count = 700 WHERE source_line_uuid = 101;
+            UPDATE compute_source_line SET content = 'changed();' WHERE source_line_uuid = 101;
+        )sql");
+        REQUIRE(kernels[1]->pc_sampling_data.stalls_state == PcSamplingLayerState::kNotRead);
+        selection.SelectKernel(kernels[1]->id);
+        EventManager::GetInstance()->DispatchEvents();
+        REQUIRE(drain_requests([&] {
+            REQUIRE_FALSE(provider.IsRequestPending(workload_request));
+            provider.Update();
+            view.Update();
+            REQUIRE_FALSE(provider.IsRequestPending(workload_request));
+        }));
 
-    REQUIRE(peer.SamplingLoaded());
-    REQUIRE(peer.SourceLoaded());
-    const PcSamplingData& second_kernel = kernels[1]->pc_sampling_data;
-    REQUIRE(second_kernel.pc_sample_states.size() == 1);
-    CHECK(second_kernel.pc_sample_states.front().instruction_uuid == kernels[1]->id);
-    CHECK(second_kernel.pc_sample_states.front().source_line_uuid == 0);
-    REQUIRE(workload->source_sampling_data.source_line_sample_states.size() == 1);
-    CHECK(workload->source_sampling_data.source_line_sample_states.front().total_count == 500);
-    REQUIRE(source.Lines().size() == 1);
-    CHECK(source.Lines().front().sample_counts.total_count == 500);
-    CHECK(source.Lines().front().content == "shared();");
+        REQUIRE(peer.SamplingLoaded());
+        REQUIRE(peer.SourceLoaded());
+        const PcSamplingData& second_kernel = kernels[1]->pc_sampling_data;
+        REQUIRE(second_kernel.pc_sample_states.size() == 1);
+        CHECK(second_kernel.pc_sample_states.front().instruction_uuid == kernels[1]->id);
+        CHECK(second_kernel.pc_sample_states.front().source_line_uuid == 0);
+        REQUIRE(workload->source_sampling_data.source_line_sample_states.size() == 1);
+        CHECK(workload->source_sampling_data.source_line_sample_states.front().total_count == 500);
+        REQUIRE(source.Lines().size() == 1);
+        CHECK(source.Lines().front().sample_counts.total_count == 500);
+        CHECK(source.Lines().front().content == "shared();");
+    }
+
+    SECTION("Mismatched source lines report a retryable file failure")
+    {
+        constexpr uint64_t other_file_uuid = 12;
+        const SourceFile* other_file = workload->source_sampling_data.FindSourceFile(other_file_uuid);
+        REQUIRE(other_file);
+        REQUIRE_FALSE(other_file->source_lines_loaded);
+
+        const uint32_t kernel_id = selection.GetSelectedKernel();
+        KernelInfo* kernel = provider.ComputeModel().GetKernelInfoMutable(workload_id, kernel_id);
+        REQUIRE(kernel);
+        PcSamplingData& data = kernel->pc_sampling_data;
+        REQUIRE(data.source_state == PcSamplingLayerState::kRead);
+        REQUIRE_FALSE(data.source_files.empty());
+
+        // Simulate a stale default in the view model. The controller still returns file 11.
+        data.source_files.front() = *other_file;
+        uint64_t completed_file = 0;
+        rocprofvis_result_t result = kRocProfVisResultUnknownError;
+        provider.SetFetchPcSamplingCallback(
+            [&](const std::string&, PcSamplingLayer, uint32_t, uint64_t file_uuid,
+                uint32_t, uint64_t, rocprofvis_result_t completion_result) {
+                completed_file = file_uuid;
+                result = completion_result;
+            });
+
+        REQUIRE(provider.FetchPcSampling(
+            PcSamplingRequestParams(PcSamplingLayer::kSource, workload_id, kernel_id, 0, 0, 0)));
+        REQUIRE(drain_requests([&] { provider.Update(); }));
+        CHECK(completed_file == other_file_uuid);
+        CHECK(result == kRocProfVisResultNotLoaded);
+        CHECK(data.source_state == PcSamplingLayerState::kRead);
+        CHECK(data.source_files_failed == std::vector<uint64_t>{other_file_uuid});
+        CHECK_FALSE(other_file->source_lines_loaded);
+
+        REQUIRE(provider.FetchPcSampling(PcSamplingRequestParams(
+            PcSamplingLayer::kSource, workload_id, kernel_id, other_file_uuid, 0, 0)));
+        REQUIRE(drain_requests([&] { provider.Update(); }));
+        CHECK(completed_file == other_file_uuid);
+        CHECK(result == kRocProfVisResultSuccess);
+        CHECK(data.source_files_failed.empty());
+        CHECK(other_file->source_lines_loaded);
+        REQUIRE(other_file->source_lines.size() == 1);
+        CHECK(other_file->source_lines.front().content == "other();");
+    }
 }
 
 int

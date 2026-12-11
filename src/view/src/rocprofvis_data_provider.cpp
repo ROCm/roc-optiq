@@ -5238,8 +5238,13 @@ DataProvider::FetchPcSampling(const PcSamplingRequestParams& params)
                 m_trace_controller, args, future, pc_handle);
             break;
         case PcSamplingLayer::kSource:
-            result = rocprofvis_controller_pc_sampling_fetch_source_async(
-                m_trace_controller, args, future, pc_handle);
+            result = rocprofvis_controller_set_uint64(
+                args, kRPVControllerPcSamplingArgsWorkloadId, 0, params.m_workload_id);
+            if(result == kRocProfVisResultSuccess)
+            {
+                result = rocprofvis_controller_pc_sampling_fetch_source_async(
+                    m_trace_controller, args, future, pc_handle);
+            }
             break;
         case PcSamplingLayer::kStalls:
             rocprofvis_controller_set_uint64(
@@ -5958,9 +5963,16 @@ DataProvider::LoadPcSamplingSourceLines(SourceFile& file, rocprofvis_handle_t* p
         uint64_t loaded_file_uuid = 0;
         if(rocprofvis_controller_get_uint64(
                pc_handle, kRPVControllerPCSamplingSourceLineSourceFileUuid, 0,
-               &loaded_file_uuid) != kRocProfVisResultSuccess ||
-           loaded_file_uuid != file.source_file_uuid)
+               &loaded_file_uuid) != kRocProfVisResultSuccess)
         {
+            spdlog::warn("Could not read the source-line file UUID for requested file {}",
+                         file.source_file_uuid);
+            return;
+        }
+        if(loaded_file_uuid != file.source_file_uuid)
+        {
+            spdlog::warn("Source lines for file {} were returned for requested file {}",
+                         loaded_file_uuid, file.source_file_uuid);
             return;
         }
     }
@@ -6460,6 +6472,7 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
 
     const bool           success   = (req.response_code == kRocProfVisResultSuccess);
     rocprofvis_handle_t* pc_handle = req.request_obj_handle;
+    rocprofvis_result_t  callback_result = static_cast<rocprofvis_result_t>(req.response_code);
     uint64_t             completed_source_file_uuid = params->m_source_file_uuid;
     KernelInfo*          kernel =
         m_compute_model.GetKernelInfoMutable(params->m_workload_id, params->m_kernel_id);
@@ -6557,9 +6570,17 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
                             data.source_files_failed.erase(failed);
                         }
                     }
-                    else if(failed == data.source_files_failed.end())
+                    else
                     {
-                        data.source_files_failed.push_back(completed_source_file_uuid);
+                        if(success)
+                        {
+                            // Kernel mappings can be read even if the file text did not reach the cache.
+                            callback_result = kRocProfVisResultNotLoaded;
+                        }
+                        if(failed == data.source_files_failed.end())
+                        {
+                            data.source_files_failed.push_back(completed_source_file_uuid);
+                        }
                     }
                 }
                 break;
@@ -6576,7 +6597,7 @@ DataProvider::ProcessPcSamplingRequest(RequestInfo& req)
         m_pc_sampling_fetch_callback(m_model.GetTraceFilePath(), params->m_layer,
                                       params->m_kernel_id, completed_source_file_uuid,
                                       params->m_generation, params->m_request_token,
-                                      static_cast<rocprofvis_result_t>(req.response_code));
+                                      callback_result);
     }
 }
 

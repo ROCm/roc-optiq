@@ -208,6 +208,64 @@ ParseComputeQueryResult(rocprofvis_dm_trace_t dm, rocprofvis_dm_table_id_t table
     return result;
 }
 
+TEST_CASE("Compute query builders validate kernel IDs", "[compute-query]")
+{
+    using RocProfVis::DataModel::ComputeQueryFactory;
+    ComputeQueryFactory factory(nullptr);
+    REQUIRE(factory.SetVersion("2.5.0"));
+
+    using KernelQueryBuilder = decltype(&ComputeQueryFactory::GetComputeKernelSourceFiles);
+    constexpr KernelQueryBuilder kernel_query_builders[] = {
+        &ComputeQueryFactory::GetComputeKernelRooflineIntensities,
+        &ComputeQueryFactory::GetComputeKernelMetricCategoriesList,
+        &ComputeQueryFactory::GetComputeKernelSourceFiles,
+        &ComputeQueryFactory::GetComputeKernelSymbols,
+        &ComputeQueryFactory::GetComputeKernelCodeObjects,
+        &ComputeQueryFactory::GetComputeKernelInstructionLines,
+        &ComputeQueryFactory::GetComputeKernelInstructionSourceLines,
+        &ComputeQueryFactory::GetComputeKernelPcSampleStates,
+        &ComputeQueryFactory::GetComputeKernelPcSampleStallReasons,
+        &ComputeQueryFactory::GetComputeKernelPcSampleStallReasonLookups,
+        &ComputeQueryFactory::GetComputeKernelInstructionTypeLookups,
+        &ComputeQueryFactory::GetComputeKernelInstructionSamples,
+        &ComputeQueryFactory::GetComputeKernelInstructionSampleLookups,
+    };
+    constexpr const char* invalid_ids[] = {
+        nullptr, "", "12x", "-1", " 42", "18446744073709551616"
+    };
+    for(const char* invalid_id : invalid_ids)
+    {
+        CAPTURE(invalid_id);
+        rocprofvis_db_compute_param_t params[] = {
+            { kRPVComputeParamKernelId, invalid_id },
+            { kRPVComputeParamMetricId, "Arithmetic" },
+        };
+        std::string query;
+        for(KernelQueryBuilder build_query : kernel_query_builders)
+        {
+            CHECK((factory.*build_query)(1, params, query) ==
+                  kRocProfVisDmResultInvalidParameter);
+        }
+        CHECK(factory.GetComputeMetricCategoryTablesList(2, params, query) ==
+              kRocProfVisDmResultInvalidParameter);
+        CHECK(factory.GetComputeMetricValues(2, params, query) ==
+              kRocProfVisDmResultInvalidParameter);
+        CHECK(query.empty());
+    }
+
+    rocprofvis_db_compute_param_t kernel = { kRPVComputeParamKernelId, "42" };
+    rocprofvis_db_compute_param_t padded_kernel = { kRPVComputeParamKernelId, "00042" };
+    for(KernelQueryBuilder build_query : kernel_query_builders)
+    {
+        std::string query;
+        std::string padded_query;
+        REQUIRE((factory.*build_query)(1, &kernel, query) == kRocProfVisDmResultSuccess);
+        REQUIRE((factory.*build_query)(1, &padded_kernel, padded_query) ==
+                kRocProfVisDmResultSuccess);
+        CHECK(padded_query == query);
+    }
+}
+
 struct RocProfVisDMFixture
 {
     struct WorkloadInfo

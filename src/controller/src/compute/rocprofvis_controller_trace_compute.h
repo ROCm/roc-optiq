@@ -158,6 +158,7 @@ private:
     rocprofvis_dm_result_t FetchPcSamplingSourceData(rocprofvis_dm_database_t db,
                                                      Future* future, uint64_t kernel_id,
                                                      uint64_t    source_file_uuid,
+                                                     Workload*   workload,
                                                      PcSampling& output);
     rocprofvis_dm_result_t FetchPcSamplingStallData(rocprofvis_dm_database_t db,
                                                     Future* future, uint64_t owner_id,

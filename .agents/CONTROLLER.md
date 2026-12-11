@@ -975,10 +975,13 @@ PC sampling uses `AsyncFetchPcSamplingIsaData`,
 `AsyncFetchPcSamplingSource`, and `AsyncFetchPcSamplingStalls` for the three
 kernel layers, plus `AsyncFetchWorkloadSourceSampling` for workload files and
 stored source-line sampling. Each schedules a controller `Job`. Kernel jobs
-lock the relevant layer on their `PcSampling` handle. The kernel source job
-also takes the workload source-layer lock when it reads or fills the line
-cache. The workload job takes the source-layer lock for file discovery, then
-takes the stalls-layer lock for the states and stall details.
+lock the relevant layer on their `PcSampling` handle. Kernel source requests
+can supply `kRPVControllerPcSamplingArgsWorkloadId` to resolve and validate the
+kernel and its output handle within that workload. Requests without the ID
+find the workload by scanning for the kernel. The kernel source job also
+takes the workload source-layer lock when it reads or fills the line cache.
+The workload job takes the source-layer lock for file discovery, then the
+stalls-layer lock for the states and stall details.
 
 The fetch helpers create model DB futures through `ExecuteQuery`, add them as
 dependent controller futures, wait for their result on the worker, copy the

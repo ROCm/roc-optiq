@@ -243,6 +243,10 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(rocprofvis_controller_pc_sampling_fetch_workload_source_async(
               controller.get(), args.get(), future.get(), source_sampling) ==
           kRocProfVisResultInvalidArgument);
+    REQUIRE(rocprofvis_controller_set_uint64(args.get(), kRPVControllerPcSamplingArgsSourceFileUuid,
+                                             0, 0) == kRocProfVisResultSuccess);
+    CHECK(Fetch(rocprofvis_controller_pc_sampling_fetch_source_async) ==
+          kRocProfVisResultInvalidArgument);
 }
 
 TEST_CASE_METHOD(PcSamplingFailureFixture,
@@ -459,6 +463,7 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     )sql");
     REQUIRE(rocprofvis_controller_get_object(second_kernel, kRPVControllerKernelPcSampling, 0,
                                              &sampling) == kRocProfVisResultSuccess);
+    CHECK(Fetch(fetch_kernel_source) == kRocProfVisResultInvalidArgument);
     REQUIRE(rocprofvis_controller_set_uint64(args.get(), kRPVControllerPcSamplingArgsKernelId, 0,
                                              second_kernel_id) == kRocProfVisResultSuccess);
     REQUIRE(rocprofvis_controller_set_uint64(args.get(), kRPVControllerPcSamplingArgsSourceFileUuid,
@@ -731,11 +736,21 @@ TEST_CASE_METHOD(
         INSERT INTO compute_instruction_source_line VALUES
             (1, 10, 101, 0), (2, 10, 201, 1), (3, 10, 202, 2), (4, 10, 203, 3);
     )sql");
+    // Source reads from callers that omit the workload ID still resolve the kernel's workload.
+    uint64_t kernel_id = 0;
+    REQUIRE(rocprofvis_controller_get_uint64(args.get(), kRPVControllerPcSamplingArgsKernelId,
+                                             0, &kernel_id) == kRocProfVisResultSuccess);
+    args.reset(rocprofvis_controller_arguments_alloc());
+    REQUIRE(args);
+    REQUIRE(rocprofvis_controller_set_uint64(args.get(), kRPVControllerPcSamplingArgsKernelId,
+                                             0, kernel_id) == kRocProfVisResultSuccess);
     REQUIRE(rocprofvis_controller_set_uint64(args.get(),
                                              kRPVControllerPcSamplingArgsSourceFileUuid,
                                              0, 0) == kRocProfVisResultSuccess);
     REQUIRE(Fetch(rocprofvis_controller_pc_sampling_fetch_source_async) ==
             kRocProfVisResultSuccess);
+    REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 1);
+    CHECK(Get(kRPVControllerPCSamplingSourceLineSourceFileUuid) == 11);
 
     struct ExpectedFrame
     {

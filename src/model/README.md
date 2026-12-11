@@ -450,7 +450,9 @@ The query use cases cover three groups:
 Call `rocprofvis_db_build_compute_query()` with the matching
 `rocprofvis_db_compute_use_case_enum_t`, then execute the returned SQL with
 `rocprofvis_db_execute_compute_query_async()`. Kernel queries take
-`kRPVComputeParamKernelId`. Workload queries take `kRPVComputeParamWorkloadId`.
+`kRPVComputeParamKernelId`. The query builder rejects a missing or malformed
+kernel ID. Pass a decimal unsigned integer with no whitespace.
+Workload queries take `kRPVComputeParamWorkloadId`.
 The source-line query takes `kRPVComputeParamSourceFileUuid`.
 
 `CallbackGetComputeGeneric` maps SQL aliases through `ColumnNameToEnum` and

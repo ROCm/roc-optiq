@@ -1911,9 +1911,10 @@ query the controller or model directly from this view.
 workload and reuses pending or successful reads. Kernel selection cancels only
 kernel layer requests, so the workload fetch can finish. Its completion
 projects the source files, source-line sample states, stall reasons, and lookup
-text into `WorkloadInfo::source_sampling_data`. Kernel source requests store line
-text on these workload file entries by UUID. They keep ISA/source correlations
-and kernel file metadata on `PcSamplingData`. `OnWorkloadSourceSamplingReady`
+text into `WorkloadInfo::source_sampling_data`. Kernel source requests pass the
+selected workload ID to the controller and store line text on workload file
+entries by UUID. They keep ISA/source correlations and kernel file metadata on
+`PcSamplingData`. `OnWorkloadSourceSamplingReady`
 refreshes the file list and sampling snapshot for the selected workload.
 Use the source pane's `Refetch sampling data` action to retry a failed workload
 sampling read.
@@ -2180,8 +2181,9 @@ controller handle.
 `source_files_failed` list. It records successful reads using
 `SourceFile::source_lines_loaded` on the workload's file entry, including
 files that contain zero lines. A successful read also clears that file's
-failure entry on the requesting kernel. Cancellation preserves the current
-layer and file state.
+failure entry on the requesting kernel. If a successful controller read leaves
+the requested file uncached, the source pane shows its Retry state.
+Cancellation preserves the current layer and file state.
 
 Ask Optiq's `kernel_pc_samples` waits for an in-flight workload sampling
 request or requests the workload data if needed. Each call can start one

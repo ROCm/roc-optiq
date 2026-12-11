@@ -3,9 +3,12 @@
 
 #include "rocprofvis_db_rocprof.h"
 #include "rocprofvis_shared_types.h"
+#include <filesystem>
+#include <map>
 #include <sstream>
 #include <string.h>
-#include <filesystem>
+#include <thread>
+#include <utility>
 
 namespace RocProfVis
 {
@@ -570,30 +573,12 @@ RocprofDatabase::CallbackNodeEnumeration(void* data, int argc, sqlite3_stmt* stm
 
 rocprofvis_dm_result_t
 RocprofDatabase::CreateIndexes()
-{ 
-    std::vector<std::string> vec;
-    uint32_t file_node_id = INVALID_INDEX;
-    rocprofvis_dm_result_t result = kRocProfVisDmResultNotLoaded;
-    std::vector<std::thread> threads;
-    auto task = [&](uint32_t db_node_id) {
-        result = ExecuteTransaction( vec, db_node_id);
-        };
+{
+    // A file's tables can only be indexed through that file's connection.
+    std::map<uint32_t, std::vector<std::string>> queries_by_file;
     for (auto& guid_info : DbInstances())
     {
-        if (file_node_id == -1)
-        {
-            file_node_id = guid_info.first.FileIndex();
-        }
-        else
-        if (file_node_id != guid_info.first.FileIndex() && vec.size() > 0)
-        {
-            threads.emplace_back(task, file_node_id);            
-            vec.clear();
-            if (result != kRocProfVisDmResultSuccess)
-            {
-                break;
-            }
-        }
+        std::vector<std::string>& vec = queries_by_file[guid_info.first.FileIndex()];
         if(m_query_factory.IsVersionGreaterOrEqual("4"))
         {
             vec.push_back(std::string("CREATE INDEX IF NOT EXISTS rocpd_region_track_idx_") + guid_info.second +
@@ -635,15 +620,40 @@ RocprofDatabase::CreateIndexes()
         vec.push_back(std::string("CREATE INDEX IF NOT EXISTS rocpd_region_stack_idx_") + guid_info.second +
                     " ON rocpd_event_" + guid_info.second + "(stack_id);");
     }
-    if (vec.size() > 0 && file_node_id!=-1)
-    {
-        threads.emplace_back(task, file_node_id);            
-    }
-    for (auto& t : threads)
-        t.join();
-    return kRocProfVisDmResultSuccess;
-}
 
+    // Each worker owns its statements and its result slot, so nothing is shared.
+    std::vector<rocprofvis_dm_result_t> results(queries_by_file.size(),
+                                                kRocProfVisDmResultNotLoaded);
+    std::vector<std::thread>            threads;
+    threads.reserve(queries_by_file.size());
+    size_t index = 0;
+    for(std::pair<const uint32_t, std::vector<std::string>>& file_queries :
+        queries_by_file)
+    {
+        threads.emplace_back(
+            [this, &results, index](uint32_t                 file_node_id,
+                                    std::vector<std::string> queries) {
+                results[index] = ExecuteTransaction(std::move(queries), file_node_id);
+            },
+            file_queries.first, std::move(file_queries.second));
+        ++index;
+    }
+    for(std::thread& thread : threads)
+    {
+        thread.join();
+    }
+
+    rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
+    for(rocprofvis_dm_result_t file_result : results)
+    {
+        if(file_result != kRocProfVisDmResultSuccess)
+        {
+            result = file_result;
+            break;
+        }
+    }
+    return result;
+}
 
 std::string RocprofDatabase::GetCriteriaSubquery(rocprofvis_dm_query_criteria_ptr source_filter)
 {

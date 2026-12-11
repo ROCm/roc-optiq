@@ -1242,9 +1242,10 @@ bool ToggleSwitch(const char* label, bool* value)
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##switch", ImVec2(width, frame_h));
 
-    bool hovered = ImGui::IsItemHovered();
-    bool changed = false;
-    if (ImGui::IsItemClicked())
+    const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
+    const bool hovered  = ImGui::IsItemHovered();
+    bool changed        = false;
+    if (!disabled && ImGui::IsItemClicked())
     {
         *value  = !*value;
         changed = true;
@@ -1264,17 +1265,18 @@ bool ToggleSwitch(const char* label, bool* value)
     ImVec2      bar_min(p.x, p.y + y_off);
     ImVec2      bar_max(p.x + width, p.y + y_off + height);
 
-    ImU32 off_col = settings.GetColor(Colors::kBorderGray);
-    ImU32 on_col  = settings.GetColor(hovered ? Colors::kAccentHover : Colors::kAccent);
-    ImU32 bar_col = LerpColor(off_col, on_col, t);
+    const ImU32 off_col = settings.GetColor(Colors::kBorderGray);
+    const ImU32 on_col  = settings.GetColor(hovered ? Colors::kAccentHover : Colors::kAccent);
+    const ImU32 bar_col = ImGui::GetColorU32(disabled ? off_col : LerpColor(off_col, on_col, t));
+    const ImU32 knob_col = disabled ? ImGui::GetColorU32(ImGuiCol_TextDisabled)
+                                    : ImGui::GetColorU32(settings.GetColor(Colors::kTextOnAccent));
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(bar_min, bar_max, bar_col, radius);
 
     float  knob_x = bar_min.x + radius + t * (width - 2.0f * radius);
     ImVec2 knob_c(knob_x, bar_min.y + radius);
-    dl->AddCircleFilled(knob_c, radius - kToggleKnobInset,
-                        settings.GetColor(Colors::kTextOnAccent));
+    dl->AddCircleFilled(knob_c, radius - kToggleKnobInset, knob_col);
 
     ImGui::PopID();
 

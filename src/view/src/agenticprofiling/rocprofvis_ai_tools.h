@@ -128,6 +128,8 @@ struct AssistantFetchState
     // the scope asked for.
     std::string summary_level;
     uint64_t    summary_id = INVALID_UINT64_INDEX;
+    // An id was passed but could not be read exactly, so the reply says so.
+    bool        summary_id_unreadable = false;
     // kernel_triage: name the standard tables that came back empty.
     bool        compute_triage = false;
     // track_statistics read the window the track's own pill shows. The two
@@ -222,6 +224,11 @@ std::string BuildAssistantBriefing(const AssistantToolContext& context);
 
 // Whether the trace summary has been fetched and carries any data.
 bool AssistantSummaryLoaded(const AssistantToolContext& context);
+
+// Whether a system trace holds more than one process - usually the ranks of one
+// job - which adds the views and instructions that compare them. A trace of one
+// process reads exactly as it did without them.
+bool AssistantTraceIsMultiProcess(const AssistantToolContext& context);
 
 // Runs one named tool. Returns finished content, or the requests to wait on.
 AssistantToolStartResult StartAssistantTool(const AssistantToolContext& context,

@@ -35,6 +35,11 @@ namespace View
 // answering that with "unknown tool" costs a round for nothing.
 jt::Json BuildAssistantToolsJson(bool is_compute);
 
+// The system set for a trace of several processes: the same tools, with
+// summary ids sent back as quoted strings and the side-by-side readings of a
+// summary level. A trace of one process keeps BuildAssistantToolsJson(false).
+jt::Json BuildAssistantMultiProcessToolsJson();
+
 // The line the panel shows under the transcript while a named tool runs. Not
 // split by trace kind - no name means two different things - so one lookup
 // covers both sets.

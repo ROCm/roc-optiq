@@ -26,8 +26,12 @@ namespace View
  *
  * Rebuilt per call rather than cached, because it is assembled once per HTTP
  * round on a worker thread and the copy is dwarfed by the request it goes into.
+ *
+ * multi_process adds what changes when a system trace holds several processes,
+ * and is ignored for a compute workload. Without it a system trace gets exactly
+ * the prompt it would have had before that paragraph existed.
  */
-std::string AssistantSystemPrompt(bool is_compute);
+std::string AssistantSystemPrompt(bool is_compute, bool multi_process);
 
 }  // namespace View
 }  // namespace RocProfVis

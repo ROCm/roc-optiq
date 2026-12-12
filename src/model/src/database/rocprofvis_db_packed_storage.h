@@ -13,6 +13,7 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <mutex>
 #include <shared_mutex>
 #include "rocprofvis_common_types.h"
@@ -94,7 +95,11 @@ namespace DataModel
     {
         std::unordered_map<std::string, MergedColumnDef> column_def;
         std::vector<FilterExpression::SqlAggregation> agg_params;
-        std::vector<std::unordered_map<double, ColumnAggr>> aggregation_maps;
+        // Per thread, keyed by (db instance, group value). A value that refers into
+        // a string table is only meaningful in the file it came from - two rank
+        // files can number the same kernel differently - so each file's ids stay
+        // separate until FinalizeAggregation merges the groups by resolved name.
+        std::vector<std::map<std::pair<uint32_t, double>, ColumnAggr>> aggregation_maps;
         std::vector<std::pair<std::string, ColumnAggr>> result;
         std::vector<uint32_t> sort_order;
         StringTable m_string_data;

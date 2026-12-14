@@ -977,9 +977,10 @@ kernel layers, plus `AsyncFetchWorkloadSourceSampling` for workload files and
 stored source-line sampling. Each schedules a controller `Job`. Kernel jobs
 lock the relevant layer on their `PcSampling` handle. Kernel source requests
 can supply `kRPVControllerPcSamplingArgsWorkloadId` to resolve and validate the
-kernel and its output handle within that workload. Requests without the ID
-find the workload by scanning for the kernel. The kernel source job also
-takes the workload source-layer lock when it reads or fills the line cache.
+kernel and its output handle through that workload's kernel ID index.
+Requests without a workload ID check the index of each workload to find the
+owner. The kernel source job also takes the workload source-layer lock when
+it reads or fills the line cache.
 The workload job takes the source-layer lock for file discovery, then the
 stalls-layer lock for the states and stall details.
 
@@ -1008,7 +1009,11 @@ One profiling run / kernel session. Carries:
   id, name / description / unit string-table indices).
 - `std::vector<MetricValueName> m_metric_value_names` - the value-name
   axis for each metric.
-- `std::vector<Kernel*> m_kernels`.
+- `std::vector<Kernel*> m_kernels` preserves indexed enumeration order.
+- `m_kernel_indices` maps kernel IDs to positions for
+  `kRPVControllerWorkloadKernelById`. Loading a kernel adds its index entry.
+  Changes to an existing kernel ID or slot update the index and preserve the
+  first match in workload order.
 - `WorkloadSourceSampling m_source_sampling`.
 - `Roofline* m_roofline`.
 

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "rocprofvis_c_interface_types.h"
@@ -41,6 +42,10 @@ public:
     bool QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocprofvis_property_t& property, rocprofvis_controller_primitive_type_t& type) const;
 
 private:
+    friend class Kernel;
+
+    void RebuildKernelIndex();
+
     struct JsonData {
         // Vector to preserve order
         std::vector<std::string> keys;
@@ -71,6 +76,7 @@ private:
     std::vector<MetricDefinition> m_available_metrics;
     std::vector<MetricValueName>  m_metric_value_names;
     std::vector<Kernel*> m_kernels;
+    std::unordered_map<uint64_t, size_t> m_kernel_indices;
     WorkloadSourceSampling m_source_sampling;
     Roofline* m_roofline;
 };

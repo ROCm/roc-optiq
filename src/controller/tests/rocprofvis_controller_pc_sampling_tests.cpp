@@ -1,7 +1,9 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "compute/rocprofvis_controller_kernel.h"
 #include "compute/rocprofvis_controller_pc_sampling.h"
+#include "compute/rocprofvis_controller_workload.h"
 #include "rocprofvis_controller.h"
 #include "rocprofvis_controller_test_database.h"
 
@@ -35,6 +37,48 @@ struct PcSamplingTestPeer
 
 }  // namespace Controller
 }  // namespace RocProfVis
+
+TEST_CASE("Workload keeps indexed kernel IDs in workload order", "[pc-sampling][kernel-lookup]")
+{
+    RocProfVis::Controller::Workload workload;
+    using RocProfVis::Controller::Kernel;
+
+    REQUIRE(workload.SetUInt64(kRPVControllerWorkloadNumKernels, 0, 2) ==
+            kRocProfVisResultSuccess);
+    constexpr uint64_t first_id = 42;
+    constexpr uint64_t second_id = 81;
+    auto first = std::make_unique<Kernel>();
+    auto second = std::make_unique<Kernel>();
+    REQUIRE(first->SetUInt64(kRPVControllerKernelId, 0, first_id) == kRocProfVisResultSuccess);
+    REQUIRE(second->SetUInt64(kRPVControllerKernelId, 0, second_id) == kRocProfVisResultSuccess);
+
+    auto* first_handle = reinterpret_cast<rocprofvis_handle_t*>(first.get());
+    auto* second_handle = reinterpret_cast<rocprofvis_handle_t*>(second.get());
+    REQUIRE(workload.SetObject(kRPVControllerWorkloadKernelIndexed, 1, second_handle) ==
+            kRocProfVisResultSuccess);
+    second.release();
+    REQUIRE(workload.SetObject(kRPVControllerWorkloadKernelIndexed, 0, first_handle) ==
+            kRocProfVisResultSuccess);
+    first.release();
+
+    rocprofvis_handle_t* indexed = nullptr;
+    REQUIRE(workload.GetObject(kRPVControllerWorkloadKernelById, first_id, &indexed) ==
+            kRocProfVisResultSuccess);
+    CHECK(indexed == first_handle);
+    REQUIRE(workload.GetObject(kRPVControllerWorkloadKernelById, second_id, &indexed) ==
+            kRocProfVisResultSuccess);
+    CHECK(indexed == second_handle);
+    CHECK(workload.GetObject(kRPVControllerWorkloadKernelById, UINT64_MAX, &indexed) ==
+          kRocProfVisResultOutOfRange);
+
+    REQUIRE(rocprofvis_controller_set_uint64(second_handle, kRPVControllerKernelId, 0,
+                                             first_id) == kRocProfVisResultSuccess);
+    CHECK(workload.GetObject(kRPVControllerWorkloadKernelById, second_id, &indexed) ==
+          kRocProfVisResultOutOfRange);
+    REQUIRE(workload.GetObject(kRPVControllerWorkloadKernelById, first_id, &indexed) ==
+            kRocProfVisResultSuccess);
+    CHECK(indexed == first_handle);
+}
 
 // Add schema-2.2 sampling tables to a private copy of the compute fixture.
 // Renaming one table injects a real query failure without mocking the controller.

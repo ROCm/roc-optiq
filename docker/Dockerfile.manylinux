@@ -24,5 +24,9 @@ RUN yum install -y \
     xorg-x11-server-Xvfb && \
     yum clean all
 
+# Build/development image that runs as root by design.
+# trivy:ignore:DS-0002
+USER root
+
 WORKDIR /home
 SHELL [ "/bin/bash", "--login", "-c" ]

@@ -33,5 +33,9 @@ RUN curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2
     && ./aws/install \
     && rm -rf awscliv2.zip ./aws
 
+# Build/development image that runs as root by design.
+# trivy:ignore:DS-0002
+USER root
+
 WORKDIR /home
 SHELL [ "/bin/bash", "--login", "-c" ]

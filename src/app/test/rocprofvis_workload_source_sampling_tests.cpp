@@ -139,6 +139,20 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         CHECK(source.ShownScope() == SourceSamplingScope::kKernel);
         REQUIRE(source.Lines().size() == 1);
         CHECK(source.Lines().front().sample_counts.total_count == 100);
+        CHECK_FALSE(workload->source_sampling_data.prepared_sampling);
+        CHECK(peer.PreparedWorkloadSampling() == nullptr);
+
+        database.Execute("ALTER TABLE unavailable_sample_state RENAME TO compute_pc_sample_state;");
+        REQUIRE(provider.FetchWorkloadSourceSampling(workload_id));
+        REQUIRE(drain_requests(update_view));
+        REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kRead);
+        REQUIRE(workload->source_sampling_data.prepared_sampling);
+        CHECK(peer.PreparedWorkloadSampling() ==
+              workload->source_sampling_data.prepared_sampling.get());
+        CHECK(source.ShownScope() == SourceSamplingScope::kWorkload);
+        REQUIRE(source.Lines().size() == 1);
+        CHECK(source.Lines().front().sample_counts.total_count == 500);
+        CHECK(source.Lines().front().stall_reasons.size() == 1);
     }
 
     const auto load_healthy_selection = [&] {
@@ -154,6 +168,10 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
     SECTION("Switching kernels reuses workload source sampling")
     {
         load_healthy_selection();
+        const std::shared_ptr<const PreparedWorkloadSamplingData> prepared =
+            workload->source_sampling_data.prepared_sampling;
+        REQUIRE(prepared);
+        CHECK(peer.PreparedWorkloadSampling() == prepared.get());
 
         // A query for workload state or file text would now see different data.
         database.Execute(R"sql(
@@ -178,6 +196,8 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         CHECK(second_kernel.pc_sample_states.front().source_line_uuid == 0);
         REQUIRE(workload->source_sampling_data.source_line_sample_states.size() == 1);
         CHECK(workload->source_sampling_data.source_line_sample_states.front().total_count == 500);
+        CHECK(workload->source_sampling_data.prepared_sampling == prepared);
+        CHECK(peer.PreparedWorkloadSampling() == prepared.get());
         REQUIRE(source.Lines().size() == 1);
         CHECK(source.Lines().front().sample_counts.total_count == 500);
         CHECK(source.Lines().front().content == "shared();");

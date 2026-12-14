@@ -1758,18 +1758,15 @@ The ISA implementation is organized as follows:
   projection with no ImGui or settings dependency. It builds instruction rows,
   updates source mappings and sampling independently, and prepares count validity,
   percentages, reason identities, formatted legend counts, and reason/bar shares.
-  `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
-  normalized reason counts, and lookup names. It holds no pointers into controller
-  result vectors. ISA and source projections consume the same const prepared data.
-  `PcSamplingData` stores the kernel's instruction states, stall details, and
-  referenced files. `WorkloadInfo::source_sampling_data` owns the workload's
-  source files with their line text, stored source-line states, stall reasons,
-  lookups, and layer state. `PrepareSampling` matches stall reasons by state UUID
-  within each scope and uses that scope's lookup text. It aggregates each owner
-  with the same helpers (`AggregateSampleCounts` and
-  `AggregateStallReasonCountsByOwner`, selected by a `SampleStateOwner` member
-  pointer) into the `*_by_instruction` and `*_by_source_line` maps and sets
-  `has_source_line_states`.
+  `PrepareSampling` builds the kernel's instruction counts, normalized reason
+  counts, and lookup names. The result shares the workload's prepared source-line
+  maps. `WorkloadInfo::source_sampling_data` owns that snapshot alongside the
+  source files, line text, stored states, stall reasons, lookups, and layer state.
+  `DataProvider` prepares a new workload snapshot when source-line states or
+  stall details arrive. Both scopes match stall reasons by state UUID and use
+  their own lookup text. They use the same aggregation helpers to populate the
+  `*_by_instruction` and `*_by_source_line` maps. An empty workload snapshot
+  selects the kernel fallback.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
   `SampleCounts::invalid_counts` preserves invalid contributors and saturated
@@ -1790,10 +1787,11 @@ The ISA implementation is organized as follows:
 
 ISA completion builds instruction rows, and kernel source completion
 updates correlations and selected source text. Kernel stalls completion
-prepares a sampling snapshot and updates both panes. A later workload sampling
-completion refreshes that snapshot with the selected workload's source-line
-states. The ISA pane reports readiness from kernel stalls. The source pane
-waits for both reads to settle before showing sampling data.
+prepares the instruction maps, shares the cached workload snapshot, and updates
+both panes. A later workload sampling completion updates the source pane with
+the new workload snapshot. The ISA pane reports readiness from kernel stalls.
+The source pane waits for both reads to settle, then uses the displayed scope's
+load state.
 `ComputeIsaView::m_sampling_data` owns the snapshot and is cleared on selection
 reset. Later source/ISA layer arrivals and cached source-file changes reuse it,
 without rebuilding sample counts or normalizing OTHER_WAIT again. Source mappings

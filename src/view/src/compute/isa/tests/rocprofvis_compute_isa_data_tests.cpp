@@ -1284,8 +1284,9 @@ TEST_CASE("Workload scope shows the stored source-line states without summing",
     const PcSamplingData data = make_source_sampling_data();
     const WorkloadSourceSamplingData workload_data =
         make_workload_source_sampling_data(data.source_files);
-    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
-    REQUIRE(prepared.has_source_line_states);
+    const auto prepared = IsaDataBuilder::PrepareSampling(
+        data, IsaDataBuilder::PrepareWorkloadSampling(workload_data));
+    REQUIRE(prepared.workload_sampling);
     CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
           Scope::kWorkload);
     // A source-line state never becomes an instruction with ID 0.
@@ -1326,7 +1327,8 @@ TEST_CASE("Switching the source scope replaces line sampling and leaves ISA rows
     const PcSamplingData data = make_source_sampling_data();
     const WorkloadSourceSamplingData workload_data =
         make_workload_source_sampling_data(data.source_files);
-    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
+    const auto prepared = IsaDataBuilder::PrepareSampling(
+        data, IsaDataBuilder::PrepareWorkloadSampling(workload_data));
     auto                 rows     = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
     auto                 isa      = IsaDataBuilder::BuildInstructions(data, 1);
     const uint64_t       hottest_instruction =
@@ -1374,7 +1376,8 @@ TEST_CASE("Kernel source files are the ones its instructions reach",
     CHECK(IsaDataBuilder::BuildSourceLines(data.source_files, 13).empty());
 
     using Scope = IsaDataBuilder::SourceSamplingScope;
-    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
+    const auto prepared = IsaDataBuilder::PrepareSampling(
+        data, IsaDataBuilder::PrepareWorkloadSampling(workload_data));
     auto rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 13);
     REQUIRE(rows.size() == 1);
     CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 13, prepared,
@@ -1403,7 +1406,8 @@ TEST_CASE("Samples without a line number are summed per file and scope",
     }
     workload_data.source_line_sample_states = { { 31, 0, 700, 200, 500, {}, {}, 104 },
                                                 { 32, 0, 900, 900, 0, {}, {}, 101 } };
-    const auto prepared = IsaDataBuilder::PrepareSampling(data, workload_data);
+    const auto prepared = IsaDataBuilder::PrepareSampling(
+        data, IsaDataBuilder::PrepareWorkloadSampling(workload_data));
 
     const IsaDataBuilder::SampleCounts workload = IsaDataBuilder::SumUnattributedSourceSamples(
         data, workload_data.source_files, 11, prepared, Scope::kWorkload);
@@ -1438,7 +1442,7 @@ TEST_CASE("A trace without stored source-line states falls back to the kernel sc
     using Scope                 = IsaDataBuilder::SourceSamplingScope;
     const PcSamplingData data     = make_source_sampling_data();
     const auto           prepared = IsaDataBuilder::PrepareSampling(data);
-    CHECK_FALSE(prepared.has_source_line_states);
+    CHECK_FALSE(prepared.workload_sampling);
     CHECK(IsaDataBuilder::ResolveSourceScope(prepared, Scope::kWorkload) ==
           Scope::kKernel);
     auto rows = IsaDataBuilder::BuildSourceLines(data.source_files, 11);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_data_provider.h"
+#include "compute/isa/rocprofvis_compute_isa_data.h"
 #include "rocprofvis_common_defs.h"
 #include "rocprofvis_controller.h"
 #include "rocprofvis_controller_analysis.h"
@@ -6632,6 +6633,7 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
     WorkloadSourceSamplingData& data = workload->source_sampling_data;
     const bool supported = req.response_code != kRocProfVisResultNotSupported;
     const bool success   = req.response_code == kRocProfVisResultSuccess;
+    bool sampling_changed = false;
     if(supported && sampling_handle)
     {
         if(!data.source_files_loaded && LoadPcSamplingSourceFiles(data.source_files, sampling_handle))
@@ -6644,6 +6646,7 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
         {
             LoadPcSamplingStates(data.source_line_sample_states, sampling_handle);
             data.sample_states_loaded = true;
+            sampling_changed = true;
         }
         if(data.sample_states_loaded && !data.stall_details_loaded && pc_sampling_group_loaded(
                sampling_handle, kRPVControllerPCSamplingStallDetailsLoaded))
@@ -6651,7 +6654,13 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
             LoadPcSamplingStallReasons(data.pc_sample_stall_reasons, sampling_handle);
             LoadPcSamplingStallReasonLookups(data.pc_sample_stall_reason_lookups, sampling_handle);
             data.stall_details_loaded = true;
+            sampling_changed = true;
         }
+    }
+
+    if(sampling_changed)
+    {
+        data.prepared_sampling = IsaDataBuilder::PrepareWorkloadSampling(data);
     }
 
     if(!supported)

@@ -19,6 +19,7 @@ namespace View
 {
 
 class ComputeTableRequestParams;
+struct PreparedWorkloadSamplingData;
 
 struct AvailableMetrics
 {
@@ -160,6 +161,7 @@ struct WorkloadSourceSamplingData
     bool                                   source_files_loaded  = false;
     bool                                   sample_states_loaded = false;
     bool                                   stall_details_loaded = false;
+    std::shared_ptr<const PreparedWorkloadSamplingData> prepared_sampling;
 
     const SourceFile* FindSourceFile(uint64_t source_file_uuid) const
     {

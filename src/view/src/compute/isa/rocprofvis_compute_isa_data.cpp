@@ -614,8 +614,8 @@ IsaDataBuilder::UpdateSourceLocations(std::vector<IsaRow>&  rows,
 }
 
 IsaDataBuilder::PreparedSamplingData
-IsaDataBuilder::PrepareSampling(const PcSamplingData& data,
-                                const WorkloadSourceSamplingData& workload_data)
+IsaDataBuilder::PrepareSampling(
+    const PcSamplingData& data, std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling)
 {
     PreparedSamplingData sampling;
     SampleAggregation instructions =
@@ -628,19 +628,30 @@ IsaDataBuilder::PrepareSampling(const PcSamplingData& data,
         FindOtherWaitLookupUuids(sampling.reason_text));
     sampling.counts_by_instruction  = std::move(instructions.counts_by_owner);
     sampling.metrics_by_instruction = std::move(instructions.metrics_by_owner);
+    sampling.workload_sampling      = std::move(workload_sampling);
+    return sampling;
+}
 
+std::shared_ptr<const PreparedWorkloadSamplingData>
+IsaDataBuilder::PrepareWorkloadSampling(const WorkloadSourceSamplingData& workload_data)
+{
+    if(workload_data.source_line_sample_states.empty())
+    {
+        return {};
+    }
+
+    auto sampling = std::make_shared<PreparedWorkloadSamplingData>();
     SampleAggregation source_lines = AggregateSampleCounts(
         workload_data.source_line_sample_states, &PcSampleState::source_line_uuid);
-    sampling.source_line_reason_text =
+    sampling->reason_text =
         BuildStallReasonText(workload_data.pc_sample_stall_reason_lookups);
-    sampling.reasons_by_source_line = AggregateStallReasonCountsByOwner(
+    sampling->reasons_by_source_line = AggregateStallReasonCountsByOwner(
         GroupStallReasonCountsBySampleState(workload_data.pc_sample_stall_reasons,
                                             workload_data.source_line_sample_states.size()),
         source_lines, &PcSampleState::source_line_uuid,
-        FindOtherWaitLookupUuids(sampling.source_line_reason_text));
-    sampling.counts_by_source_line  = std::move(source_lines.counts_by_owner);
-    sampling.metrics_by_source_line = std::move(source_lines.metrics_by_owner);
-    sampling.has_source_line_states = !workload_data.source_line_sample_states.empty();
+        FindOtherWaitLookupUuids(sampling->reason_text));
+    sampling->counts_by_source_line  = std::move(source_lines.counts_by_owner);
+    sampling->metrics_by_source_line = std::move(source_lines.metrics_by_owner);
     return sampling;
 }
 
@@ -754,7 +765,7 @@ IsaDataBuilder::SourceSamplingScope
 IsaDataBuilder::ResolveSourceScope(const PreparedSamplingData& sampling,
                                    SourceSamplingScope         requested)
 {
-    return sampling.has_source_line_states ? requested : SourceSamplingScope::kKernel;
+    return sampling.workload_sampling ? requested : SourceSamplingScope::kKernel;
 }
 
 IsaDataBuilder::SourceSamplingByLine
@@ -800,8 +811,8 @@ IsaDataBuilder::AggregateKernelSourceSampling(const std::vector<SourceRow>& rows
 }
 
 IsaDataBuilder::SourceSamplingByLine
-IsaDataBuilder::CollectWorkloadSourceSampling(const std::vector<SourceRow>& rows,
-                                              const PreparedSamplingData&   prepared)
+IsaDataBuilder::CollectWorkloadSourceSampling(
+    const std::vector<SourceRow>& rows, const PreparedWorkloadSamplingData& prepared)
 {
     SourceSamplingByLine sampling_by_line;
     for(const SourceRow& row : rows)
@@ -832,7 +843,7 @@ IsaDataBuilder::CollectWorkloadSourceSampling(const std::vector<SourceRow>& rows
 IsaDataBuilder::SampleCounts
 IsaDataBuilder::SumWorkloadUnattributedSamples(
     const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
-    const PreparedSamplingData& prepared)
+    const PreparedWorkloadSamplingData& prepared)
 {
     SampleCounts total{ 0, 0, 0 };
     for(const SourceFile& file : source_files)
@@ -879,7 +890,7 @@ IsaDataBuilder::SumUnattributedSourceSamples(
     uint64_t source_file_uuid, const PreparedSamplingData& sampling, SourceSamplingScope scope)
 {
     return ResolveSourceScope(sampling, scope) == SourceSamplingScope::kWorkload
-               ? SumWorkloadUnattributedSamples(source_files, source_file_uuid, sampling)
+               ? SumWorkloadUnattributedSamples(source_files, source_file_uuid, *sampling.workload_sampling)
                : SumKernelUnattributedSamples(data, source_file_uuid, sampling);
 }
 
@@ -916,11 +927,11 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
         const bool workload_scope =
             ResolveSourceScope(prepared, scope) == SourceSamplingScope::kWorkload;
         const SourceSamplingByLine sampling_by_line =
-            workload_scope ? CollectWorkloadSourceSampling(rows, prepared)
+            workload_scope ? CollectWorkloadSourceSampling(rows, *prepared.workload_sampling)
                            : AggregateKernelSourceSampling(rows, data, source_file_uuid, prepared);
         hottest_source_samples = ApplySourceSampling(
             rows, sampling_by_line,
-            workload_scope ? prepared.source_line_reason_text : prepared.reason_text);
+            workload_scope ? prepared.workload_sampling->reason_text : prepared.reason_text);
     }
     return hottest_source_samples;
 }

@@ -283,6 +283,10 @@ struct ComputeIsaViewTestPeer
     bool SamplingLoaded() const { return v.m_stalls.status == CodeLoadState::kLoaded; }
     bool SourceLoaded() const { return v.m_source.fetch.status == CodeLoadState::kLoaded; }
     const SourceCodeWidget& SourceWidget() const { return *v.m_source.widget; }
+    const PreparedWorkloadSamplingData* PreparedWorkloadSampling() const
+    {
+        return v.m_sampling_data.workload_sampling.get();
+    }
     SamplingStateRenderer::LoadState SourceSamplingState() const
     {
         return v.m_source.sampling_state;

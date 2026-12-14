@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -164,13 +165,7 @@ public:
         std::unordered_map<uint64_t, SampleMetrics> metrics_by_instruction;
         GroupedStallReasonCounts                    reasons_by_instruction;
         std::unordered_map<uint64_t, std::string>    reason_text;
-        // Whole-workload sampling the trace stores per source line.
-        std::unordered_map<uint64_t, SampleCounts>  counts_by_source_line;
-        std::unordered_map<uint64_t, SampleMetrics> metrics_by_source_line;
-        GroupedStallReasonCounts                    reasons_by_source_line;
-        std::unordered_map<uint64_t, std::string>   source_line_reason_text;
-        // False when the trace stores no source-line states (schema before 2.5.0).
-        bool has_source_line_states = false;
+        std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling;
     };
 
     struct SamplingRow
@@ -226,9 +221,13 @@ public:
         const SourceFrames& frames, uint64_t frame_index);
     static void UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data);
-    // Prepares owned counts and normalized reasons once for both panes.
+    // Prepares the kernel's instruction sampling and shares the workload's snapshot.
     [[nodiscard]] static PreparedSamplingData PrepareSampling(
-        const PcSamplingData& data, const WorkloadSourceSamplingData& workload_data = {});
+        const PcSamplingData& data,
+        std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling = {});
+    // Returns an empty pointer when the trace has no stored source-line states.
+    [[nodiscard]] static std::shared_ptr<const PreparedWorkloadSamplingData>
+    PrepareWorkloadSampling(const WorkloadSourceSamplingData& workload_data);
     // Updates row sampling and returns the largest usable instruction sample count.
     static uint64_t                             UpdateSampling(std::vector<IsaRow>&        rows,
                                                                const PreparedSamplingData& sampling);
@@ -331,10 +330,10 @@ private:
         const std::vector<SourceRow>& rows, const PcSamplingData& data,
         uint64_t source_file_uuid, const PreparedSamplingData& prepared);
     static SourceSamplingByLine CollectWorkloadSourceSampling(
-        const std::vector<SourceRow>& rows, const PreparedSamplingData& prepared);
+        const std::vector<SourceRow>& rows, const PreparedWorkloadSamplingData& prepared);
     static SampleCounts SumWorkloadUnattributedSamples(
         const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
-        const PreparedSamplingData& prepared);
+        const PreparedWorkloadSamplingData& prepared);
     static SampleCounts SumKernelUnattributedSamples(
         const PcSamplingData& data, uint64_t source_file_uuid,
         const PreparedSamplingData& prepared);
@@ -347,6 +346,15 @@ private:
     static std::string ResolveStallReasonText(
         const std::unordered_map<uint64_t, std::string>& reason_text,
         uint64_t                                         lookup_uuid);
+};
+
+// Source-line counts, metrics, and normalized reasons shared across kernels.
+struct PreparedWorkloadSamplingData
+{
+    std::unordered_map<uint64_t, IsaDataBuilder::SampleCounts>  counts_by_source_line;
+    std::unordered_map<uint64_t, IsaDataBuilder::SampleMetrics> metrics_by_source_line;
+    IsaDataBuilder::GroupedStallReasonCounts                   reasons_by_source_line;
+    std::unordered_map<uint64_t, std::string>                   reason_text;
 };
 
 }  // namespace View

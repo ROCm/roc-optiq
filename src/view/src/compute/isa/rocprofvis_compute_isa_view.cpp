@@ -349,13 +349,16 @@ ComputeIsaView::OnWorkloadSourceSamplingReady(uint32_t workload_id)
         return;
     }
 
+    const WorkloadSourceSamplingData& workload_data = workload->source_sampling_data;
     if(m_source.fetch.status == CodeLoadState::kLoaded)
     {
-        LoadSourceFileList(kernel->pc_sampling_data, workload->source_sampling_data);
+        LoadSourceFileList(kernel->pc_sampling_data, workload_data);
     }
     if(m_stalls.status == CodeLoadState::kLoaded || m_stalls.status == CodeLoadState::kFailed)
     {
-        RefreshSamplingWidgets(kernel->pc_sampling_data, workload->source_sampling_data);
+        m_sampling_data.workload_sampling = workload_data.prepared_sampling;
+        m_source.widget->UpdateSampling(kernel->pc_sampling_data, workload_data.source_files,
+                                        m_sampling_data);
     }
 }
 
@@ -628,7 +631,7 @@ ComputeIsaView::RefreshSamplingWidgets(const PcSamplingData& data,
                                        const WorkloadSourceSamplingData& workload_data)
 {
     m_sample_counts_loaded = data.sample_states_loaded;
-    m_sampling_data        = IsaDataBuilder::PrepareSampling(data, workload_data);
+    m_sampling_data        = IsaDataBuilder::PrepareSampling(data, workload_data.prepared_sampling);
     m_isa.widget->UpdateSampling(m_sampling_data);
     m_source.widget->UpdateSampling(data, workload_data.source_files, m_sampling_data);
 }
@@ -921,7 +924,7 @@ ComputeIsaView::RenderSourceScopeToggle()
 
     using SamplingLoadState = SamplingStateRenderer::LoadState;
     const bool sampling_pending = m_source.sampling_state == SamplingLoadState::kLoading;
-    const bool scope_available = m_sampling_data.has_source_line_states && !sampling_pending;
+    const bool scope_available = m_sampling_data.workload_sampling && !sampling_pending;
     const SourceSamplingScope shown_scope =
         sampling_pending ? m_source_scope : m_source.widget->GetShownSamplingScope();
     bool aggregated = shown_scope == SourceSamplingScope::kKernel;

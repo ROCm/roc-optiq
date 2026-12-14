@@ -66,6 +66,8 @@ FlexContainer::Render()
     }
 
     size_t num_rows = rows.size();
+    const ImGuiChildFlags nav_flags =
+        nav_flattened ? ImGuiChildFlags_NavFlattened : ImGuiChildFlags_None;
 
     // render
 
@@ -77,9 +79,8 @@ FlexContainer::Render()
         float    free     = std::max(0.0f, avail_width - min_sum - row_gaps);
 
         ImGui::PushID(static_cast<int>(row_index));
-        // Flattened, as are the items, so keyboard navigation does not outline them.
         ImGui::BeginChild("row", ImVec2(avail_width, 0),
-                          ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened,
+                          ImGuiChildFlags_AutoResizeY | nav_flags,
                           ImGuiWindowFlags_NoScrollWithMouse);
 
         for(size_t column_index = 0; column_index < row.count; column_index++)
@@ -91,7 +92,7 @@ FlexContainer::Render()
                 w += free * (item.flex_grow / row.grow);
             w = std::min(w, avail_width);
 
-            ImGuiChildFlags item_flags = ImGuiChildFlags_NavFlattened;
+            ImGuiChildFlags item_flags = nav_flags;
             float h = item.height;
             if(h <= 0.0f)
             {

@@ -35,6 +35,21 @@ constexpr const char* FILTER_OPERATORS         = "> < = >= <= !=";
 constexpr float MIN_COLUMN_WIDTH_EM     = 6.0f;
 constexpr float MAX_COLUMN_FIT_WIDTH_EM = 40.0f;
 
+namespace
+{
+
+// False unless the whole cell is an unsigned integer: grouped rows and empty cells
+// carry none.
+bool
+parse_cell_uint64(const std::string& text, uint64_t& value)
+{
+    const char* const            last   = text.data() + text.size();
+    const std::from_chars_result parsed = std::from_chars(text.data(), last, value);
+    return parsed.ec == std::errc() && parsed.ptr == last;
+}
+
+}  // namespace
+
 InfiniteScrollTable::InfiniteScrollTable(
     DataProvider& dp, TableType table_type,
     rocprofvis_controller_table_type_t request_table_type, uint64_t request_id,
@@ -1300,12 +1315,20 @@ InfiniteScrollTable::SelectedRowToTrackID(size_t track_id_column_index,
         if(track_id_column_index != INVALID_UINT64_INDEX &&
            track_id_column_index < table_data[m_selected_row].size())
         {
-            track_id = std::stoull(table_data[m_selected_row][track_id_column_index]);
+            if(!parse_cell_uint64(table_data[m_selected_row][track_id_column_index],
+                                  track_id))
+            {
+                track_id = INVALID_UINT64_INDEX;
+            }
         }
         else if(stream_id_column_index != INVALID_UINT64_INDEX &&
                 stream_id_column_index < table_data[m_selected_row].size())
         {
-            stream_id = std::stoull(table_data[m_selected_row][stream_id_column_index]);
+            if(!parse_cell_uint64(table_data[m_selected_row][stream_id_column_index],
+                                  stream_id))
+            {
+                stream_id = INVALID_UINT64_INDEX;
+            }
         }
         if(track_id != INVALID_UINT64_INDEX)
         {
@@ -1472,12 +1495,8 @@ InfiniteScrollTable::SelectedRowSelectEvent() const
         return;
     }
 
-    // Grouped rows stand for many events and carry no uuid to parse.
-    const std::string&           uuid_text = table_data[m_selected_row][uuid_column];
-    uint64_t                     uuid      = 0;
-    const std::from_chars_result parsed =
-        std::from_chars(uuid_text.data(), uuid_text.data() + uuid_text.size(), uuid);
-    if(parsed.ec != std::errc() || parsed.ptr == uuid_text.data())
+    uint64_t uuid = 0;
+    if(!parse_cell_uint64(table_data[m_selected_row][uuid_column], uuid))
     {
         return;
     }

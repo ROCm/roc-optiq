@@ -42,6 +42,9 @@ public:
     // True: transparent items with a separator between siblings (one outer card).
     // False (default): each item paints its own card.
     bool subcomponent_layout = false;
+    // True: rows and items join the parent's keyboard navigation instead of being
+    // stops of their own, so navigation does not outline them.
+    bool nav_flattened = false;
 };
 
 }  // namespace View

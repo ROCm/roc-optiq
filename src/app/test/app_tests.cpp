@@ -789,16 +789,16 @@ void RegisterAppTests(ImGuiTestEngine* e)
         const int start_idx = TabContainerTestPeer{*tc}.ActiveTabIndex();
         IM_CHECK(start_idx >= 0);
 
-        // Each tab is submitted as BeginTabItem(label) under PushID(id), nested in
-        // unknown layout child-windows. The "**/" wildcard locates the tab header
-        // by its trailing label past those intermediates and the id seed.
+        // Each tab is submitted as BeginTabItem("label###id") under PushID(id), nested
+        // in unknown layout child-windows. The "**/" wildcard locates the tab header
+        // by its trailing "###id" past those intermediates and the id seed.
         const int target_idx = (start_idx == 0) ? 1 : 0;
         const std::vector<const TabItem*> tabs = tc->GetTabs();
         IM_CHECK(target_idx < static_cast<int>(tabs.size()));
         if (target_idx >= static_cast<int>(tabs.size())) return;
-        const std::string target_label = tabs[target_idx]->m_label;
+        const std::string target_id = tabs[target_idx]->m_id;
 
-        ctx->ItemClick(("//Main Window/**/" + target_label).c_str());
+        ctx->ItemClick(("//Main Window/**/###" + target_id).c_str());
         ctx->Yield(3);
 
         IM_CHECK(TabContainerTestPeer{*tc}.ActiveTabIndex() == target_idx);
@@ -875,7 +875,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(!analysis_info.schema_version.empty());
 
         // m_workload_info populates in Render(), so the tab must be active first.
-        ctx->ItemClick(("//Main Window/**/" + wv_label).c_str());
+        ctx->ItemClick((std::string("//Main Window/**/###") +
+                        ComputeWorkloadView::TAB_ID).c_str());
         ctx->Yield(3);
 
         ComputeWorkloadViewTestPeer peer{*wv};
@@ -920,7 +921,6 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         const std::vector<const TabItem*> tabs = tc->GetTabs();
         ComparisonTable* comp = nullptr;
-        std::string            comp_label;
         for (const TabItem* tab : tabs)
         {
             if (tab->m_id == ComputeComparisonView::TAB_ID)
@@ -931,7 +931,6 @@ void RegisterAppTests(ImGuiTestEngine* e)
                 {
                     ComputeComparisonViewTestPeer peer{*view};
                     comp = peer.ComparisonTablePtr();
-                    comp_label = tab->m_label;
                     break;
                 }               
             }
@@ -950,7 +949,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(workload != ComputeSelection::INVALID_SELECTION_ID);
         IM_CHECK(baseline_kernel != ComputeSelection::INVALID_SELECTION_ID);
 
-        ctx->ItemClick(("//Main Window/**/" + comp_label).c_str());
+        ctx->ItemClick((std::string("//Main Window/**/###") +
+                        ComputeComparisonView::TAB_ID).c_str());
         ctx->Yield(3);
 
         ComputeComparisonTableTestPeer peer{*comp};

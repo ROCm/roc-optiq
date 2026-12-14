@@ -495,10 +495,10 @@ EventsView::BuildDetails(const EventInfo& info, const TraceDataModel& model,
 
     details.kind = GetOperationLabel(basic.id.bitfield.event_op);
     details.category.clear();
-    details.start =
-        nanosecond_to_formatted_str(basic.start_ts - trace_start, time_format, true);
-    details.end = nanosecond_to_formatted_str(
-        basic.start_ts + basic.duration - trace_start, time_format, true);
+    // Relative first: at large timestamps an absolute sum rounds a short duration away.
+    const double start = basic.start_ts - trace_start;
+    details.start      = nanosecond_to_formatted_str(start, time_format, true);
+    details.end = nanosecond_to_formatted_str(start + basic.duration, time_format, true);
     details.duration = nanosecond_to_formatted_str(basic.duration, time_format, true);
     details.track    = model.BuildTrackName(info.track_id);
     details.context.clear();
@@ -1006,7 +1006,8 @@ EventsView::LayoutGroups(EventItem& item)
 
     groups.gap = ImGui::GetStyle().ItemSpacing.x * GROUP_GAP_SPACINGS;
     // Wrapped rows sit as far apart as the card's other sections.
-    groups.row_gap = 0.0f;
+    groups.row_gap       = 0.0f;
+    groups.nav_flattened = true;
     groups.items.clear();
     auto add = [&](Group group, const char* id, float min_width_em, float grow) {
         FlexItem flex_item;

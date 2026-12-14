@@ -15,9 +15,9 @@ namespace View
 {
 
 constexpr const char* TAB_CONTEXT_MENU_NAME = "##tab_ctx";
-// ImGui ids a tab by its label. A fixed id under the tab's pushed m_id keeps the
-// tab selected when SetTabLabel changes what it shows.
-constexpr const char* TAB_ITEM_ID_SUFFIX = "###tab";
+// ImGui ids a tab by its label. Iding it by m_id instead keeps the tab selected
+// when SetTabLabel changes what it shows.
+constexpr const char* TAB_ITEM_ID_SEPARATOR = "###";
 
 TabContainer::TabContainer()
 : m_active_tab_index(s_invalid_index)
@@ -223,7 +223,8 @@ TabContainer::Render()
                 bool tab_visible = false;
                 ImGui::PushID(tab.m_id.c_str());
                 ImGui::BeginDisabled(!tab.m_enabled);
-                const std::string item_label = tab.m_label + TAB_ITEM_ID_SUFFIX;
+                const std::string item_label =
+                    tab.m_label + TAB_ITEM_ID_SEPARATOR + tab.m_id;
                 const bool        tab_selected =
                     ImGui::BeginTabItem(item_label.c_str(), p_open, flags);
                 ImGui::EndDisabled();

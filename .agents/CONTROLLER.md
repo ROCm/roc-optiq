@@ -1037,9 +1037,10 @@ Each mapping includes the owning source-file UUID so ISA View can switch files
 for cross-pane navigation. Any file of the kernel's workload can be requested
 by UUID. Source file ID 0 selects the first kernel file or, if the kernel has
 no files, the first workload file. The workload's source-layer mutex protects
-its file list and the cache keyed by source-file UUID. The selected file's
-cached lines are copied to the kernel handle for the caller. A line with a
-missing line number is transferred as line 0.
+its file list and the cache keyed by source-file UUID. The cache and each
+kernel that selects a file share the same immutable line rows. Direct
+source-line property writes make a private copy for the edited handle.
+A line with a missing line number is transferred as line 0.
 
 The kernel stall fetch loads instruction-owned states and stall details. It
 also loads instruction-sample metadata by default. ISA View opts out with
@@ -1140,7 +1141,7 @@ pane stays readable while source or stall data loads:
 | Layer   | Mutex                | Data vectors |
 |---------|----------------------|--------------|
 | ISA     | `m_isa_data_mutex`   | `m_code_object_store`, `m_kernel_symbols`, `m_instruction_lines` |
-| Source  | `m_source_data_mutex`| `m_source_files`, `m_source_lines`, `m_instruction_source_lines` |
+| Source  | `m_source_data_mutex`| `m_source_files`, `m_source_lines`, `m_cached_source_lines`, `m_instruction_source_lines` |
 | Stalls  | `m_stalls_data_mutex`| `m_pc_sample_states`, `m_pc_sample_stall_reasons`, `m_pc_sample_stall_reason_lookups`, `m_instruction_type_lookups`, `m_instruction_samples`, `m_instruction_sample_lookups` |
 
 Each cached query group has a separate completion boolean guarded by its

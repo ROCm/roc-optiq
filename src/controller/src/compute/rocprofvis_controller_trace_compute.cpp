@@ -972,6 +972,7 @@ ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
                                return file.source_file_uuid == source_file_uuid;
                            });
     };
+    output.m_cached_source_lines.reset();
     output.m_source_lines.clear();
     if(!workload)
     {
@@ -1006,14 +1007,16 @@ ComputeTrace::FetchSourceFileLines(rocprofvis_dm_database_t db, Future* future,
     const auto cached = shared.m_source_line_cache.find(source_file_uuid);
     if(cached != shared.m_source_line_cache.end())
     {
-        output.m_source_lines = cached->second;
+        output.m_cached_source_lines = cached->second;
         return kRocProfVisDmResultSuccess;
     }
 
     result = QuerySourceFileLines(db, future, source_file_uuid, output);
     if(result == kRocProfVisDmResultSuccess)
     {
-        shared.m_source_line_cache.try_emplace(source_file_uuid, output.m_source_lines);
+        output.m_cached_source_lines =
+            std::make_shared<const PcSampling::SourceLines>(std::move(output.m_source_lines));
+        shared.m_source_line_cache.try_emplace(source_file_uuid, output.m_cached_source_lines);
     }
     return result;
 }

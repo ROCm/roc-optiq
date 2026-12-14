@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "compute/rocprofvis_controller_pc_sampling.h"
 #include "rocprofvis_controller.h"
 #include "rocprofvis_controller_test_database.h"
 
@@ -16,6 +17,24 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+namespace RocProfVis
+{
+namespace Controller
+{
+
+struct PcSamplingTestPeer
+{
+    static const void* SourceLineStorage(rocprofvis_handle_t* handle)
+    {
+        PcSampling& sampling = *reinterpret_cast<PcSampling*>(handle);
+        std::lock_guard<std::recursive_mutex> lock(sampling.m_source_data_mutex);
+        return sampling.GetSourceLines().data();
+    }
+};
+
+}  // namespace Controller
+}  // namespace RocProfVis
 
 // Add schema-2.2 sampling tables to a private copy of the compute fixture.
 // Renaming one table injects a real query failure without mocking the controller.
@@ -473,6 +492,26 @@ TEST_CASE_METHOD(PcSamplingFailureFixture,
     CHECK(Get(kRPVControllerPCSamplingSourceFileUuid) == 13);
     REQUIRE(Get(kRPVControllerPCSamplingNumSourceLines) == 1);
     CHECK(Get(kRPVControllerPCSamplingSourceLineNumber) == 5);
+
+    const void* shared_lines =
+        RocProfVis::Controller::PcSamplingTestPeer::SourceLineStorage(first_kernel_sampling);
+    REQUIRE(shared_lines != nullptr);
+    CHECK(RocProfVis::Controller::PcSamplingTestPeer::SourceLineStorage(sampling) == shared_lines);
+
+    const auto source_text = [](rocprofvis_handle_t* handle) {
+        std::array<char, 32> text{};
+        uint32_t length = static_cast<uint32_t>(text.size());
+        REQUIRE(rocprofvis_controller_get_string(handle, kRPVControllerPCSamplingSourceLineContent,
+                                                 0, text.data(), &length) == kRocProfVisResultSuccess);
+        return std::string(text.data());
+    };
+    REQUIRE(rocprofvis_controller_set_string(first_kernel_sampling,
+                kRPVControllerPCSamplingSourceLineContent, 0, "local edit") ==
+            kRocProfVisResultSuccess);
+    CHECK(RocProfVis::Controller::PcSamplingTestPeer::SourceLineStorage(first_kernel_sampling) !=
+          shared_lines);
+    CHECK(source_text(first_kernel_sampling) == "local edit");
+    CHECK(source_text(sampling) == "shared();");
 
     Execute(R"sql(
         DROP TABLE compute_source_file;

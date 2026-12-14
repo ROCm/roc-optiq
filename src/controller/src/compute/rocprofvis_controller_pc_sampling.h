@@ -5,6 +5,7 @@
 
 #include "rocprofvis_controller_handle.h"
 #include "rocprofvis_c_interface_types.h"
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -37,6 +38,7 @@ public:
 private:
     friend class ComputeTrace;
     friend class WorkloadSourceSampling;
+    friend struct PcSamplingTestPeer;
 
     enum class DataLayer
     {
@@ -55,6 +57,12 @@ private:
         uint64_t    line_number      = 0;
         std::string content;
     };
+    using SourceLines = std::vector<SourceLine>;
+
+    // The caller holds the source-layer mutex while accessing these rows.
+    const SourceLines& GetSourceLines() const;
+    SourceLines& EditSourceLines();
+
     struct SourceFile
     {
         uint64_t    source_file_uuid = 0;
@@ -139,7 +147,8 @@ private:
     };
 
     std::vector<SourceFile>                m_source_files;
-    std::vector<SourceLine>                m_source_lines;
+    SourceLines                            m_source_lines;
+    std::shared_ptr<const SourceLines>      m_cached_source_lines;
     std::vector<CodeObjectStore>           m_code_object_store;
     std::vector<KernelSymbol>              m_kernel_symbols;
     std::vector<InstructionLine>           m_instruction_lines;
@@ -188,7 +197,7 @@ private:
     friend class ComputeTrace;
 
     // The source-layer mutex on this workload handle also guards its file cache.
-    std::unordered_map<uint64_t, std::vector<SourceLine>> m_source_line_cache;
+    std::unordered_map<uint64_t, std::shared_ptr<const SourceLines>> m_source_line_cache;
 };
 
 }

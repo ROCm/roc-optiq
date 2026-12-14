@@ -12,6 +12,15 @@ RUN apt update -y && \
     libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxkbcommon-dev \
     libxrandr-dev pkg-config wget xorg-dev libdbus-1-dev unzip libssl-dev xvfb mesa-vulkan-drivers
 
+# Ubuntu 22.04 ships CMake 3.22, but profiler-hub requires 3.25+.
+# Install a newer CMake from Kitware over the apt one on 22.04 only.
+ARG CMAKE_VERSION=3.31.6
+RUN if [ "${VERSION}" = "22.04" ]; then \
+        wget -q https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.sh -O /tmp/cmake.sh && \
+        sh /tmp/cmake.sh --skip-license --prefix=/usr/local && \
+        rm /tmp/cmake.sh; \
+    fi
+
 # Install Vulkan SDK
 RUN mkdir -p /opt/vulkan && \
     wget -q https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz -O /tmp/vulkansdk.tar.xz && \

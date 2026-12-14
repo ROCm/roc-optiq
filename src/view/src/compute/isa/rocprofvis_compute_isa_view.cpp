@@ -52,7 +52,8 @@ constexpr const char* SOURCE_SCOPE_UNAVAILABLE_TOOLTIP =
     "This database file stores no per-source-line sampling, so source lines show "
     "the current kernel's aggregated samples.";
 constexpr const char* SOURCE_SCOPE_LOAD_FAILED_TOOLTIP =
-    "Source sampling data could not be loaded.";
+    "Workload source sampling could not be loaded. Use Refetch sampling data "
+    "in the source pane.";
 #endif
 
 constexpr const char* ISA_VIEW_DISABLED_TOOLTIP =
@@ -654,13 +655,11 @@ ComputeIsaView::RefreshSourceWidget()
 }
 
 SamplingStateRenderer::LoadState
-ComputeIsaView::GetSourceSamplingLoadState(SamplingStateRenderer::LoadState kernel_state) const
+ComputeIsaView::GetWorkloadSamplingLoadState() const
 {
     using SamplingLoadState = SamplingStateRenderer::LoadState;
 
-    if(kernel_state == SamplingLoadState::kLoading ||
-       kernel_state == SamplingLoadState::kLoadingDetails ||
-       m_data_provider.IsRequestPending(
+    if(m_data_provider.IsRequestPending(
            DataProvider::WorkloadSourceSamplingRequestId(m_current_workload_id)))
     {
         return SamplingLoadState::kLoading;
@@ -668,18 +667,18 @@ ComputeIsaView::GetSourceSamplingLoadState(SamplingStateRenderer::LoadState kern
 
     const WorkloadInfo* workload =
         m_data_provider.ComputeModel().GetWorkload(m_current_workload_id);
-    if(!workload)
+    if(!workload || workload->source_sampling_data.state == PcSamplingLayerState::kUnsupported)
     {
-        return kernel_state;
+        return SamplingLoadState::kReady;
     }
+
     const WorkloadSourceSamplingData& data = workload->source_sampling_data;
-    if(data.state == PcSamplingLayerState::kRead || data.state == PcSamplingLayerState::kUnsupported)
+    if(data.state == PcSamplingLayerState::kRead)
     {
-        return kernel_state;
+        return SamplingLoadState::kReady;
     }
-    return data.sample_states_loaded && kernel_state != SamplingLoadState::kFailed
-               ? SamplingLoadState::kTotalsOnly
-               : SamplingLoadState::kFailed;
+    return data.sample_states_loaded ? SamplingLoadState::kTotalsOnly
+                                     : SamplingLoadState::kFailed;
 }
 
 void
@@ -708,9 +707,21 @@ ComputeIsaView::UpdateWidgetLoadStates()
     {
         sampling_state = SamplingLoadState::kFailed;
     }
-    m_isa.widget->SetSamplingLoadState(sampling_state);
-    m_source.sampling_state = GetSourceSamplingLoadState(sampling_state);
-    m_source.widget->SetSamplingLoadState(m_source.sampling_state);
+    const bool kernel_retry = m_stalls.status == CodeLoadState::kFailed;
+    m_isa.widget->SetSamplingLoadState(sampling_state, kernel_retry);
+
+    const SamplingLoadState workload_state = GetWorkloadSamplingLoadState();
+    const bool sampling_pending =
+        sampling_state == SamplingLoadState::kLoading ||
+        sampling_state == SamplingLoadState::kLoadingDetails ||
+        workload_state == SamplingLoadState::kLoading;
+    const bool showing_kernel =
+        m_source.widget->GetShownSamplingScope() == IsaDataBuilder::SourceSamplingScope::kKernel;
+    m_source.sampling_state = sampling_pending ? SamplingLoadState::kLoading
+                                              : (showing_kernel ? sampling_state : workload_state);
+    const bool source_retry =
+        !sampling_pending && (kernel_retry || workload_state != SamplingLoadState::kReady);
+    m_source.widget->SetSamplingLoadState(m_source.sampling_state, source_retry);
 }
 
 void
@@ -896,6 +907,7 @@ ComputeIsaView::SetSourceScope(IsaDataBuilder::SourceSamplingScope scope)
                                         workload_info->source_sampling_data.source_files,
                                         m_sampling_data);
     }
+    UpdateWidgetLoadStates();
 }
 
 void
@@ -909,13 +921,9 @@ ComputeIsaView::RenderSourceScopeToggle()
 
     using SamplingLoadState = SamplingStateRenderer::LoadState;
     const bool sampling_pending = m_source.sampling_state == SamplingLoadState::kLoading;
-    const bool sampling_failed  = m_source.sampling_state == SamplingLoadState::kFailed;
-    const bool scope_available  =
-        m_sampling_data.has_source_line_states && !sampling_pending && !sampling_failed;
+    const bool scope_available = m_sampling_data.has_source_line_states && !sampling_pending;
     const SourceSamplingScope shown_scope =
-        sampling_pending || sampling_failed
-            ? m_source_scope
-            : IsaDataBuilder::ResolveSourceScope(m_sampling_data, m_source_scope);
+        sampling_pending ? m_source_scope : m_source.widget->GetShownSamplingScope();
     bool aggregated = shown_scope == SourceSamplingScope::kKernel;
 
     ImGui::SameLine();
@@ -931,9 +939,14 @@ ComputeIsaView::RenderSourceScopeToggle()
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip |
                             ImGuiHoveredFlags_AllowWhenDisabled))
     {
-        const char* tooltip = scope_available || sampling_pending ? SOURCE_SCOPE_TOGGLE_TOOLTIP
-                                                                    : SOURCE_SCOPE_UNAVAILABLE_TOOLTIP;
-        SetTooltipStyled("%s", sampling_failed ? SOURCE_SCOPE_LOAD_FAILED_TOOLTIP : tooltip);
+        const char* tooltip = SOURCE_SCOPE_TOGGLE_TOOLTIP;
+        if(!scope_available && !sampling_pending)
+        {
+            tooltip = GetWorkloadSamplingLoadState() == SamplingLoadState::kReady
+                          ? SOURCE_SCOPE_UNAVAILABLE_TOOLTIP
+                          : SOURCE_SCOPE_LOAD_FAILED_TOOLTIP;
+        }
+        SetTooltipStyled("%s", tooltip);
     }
 }
 #endif

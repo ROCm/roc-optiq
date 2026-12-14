@@ -117,8 +117,7 @@ private:
     void RefreshSamplingWidgets(const PcSamplingData& data,
                                 const WorkloadSourceSamplingData& workload_data);
     void RefreshSourceWidget();
-    [[nodiscard]] SamplingStateRenderer::LoadState GetSourceSamplingLoadState(
-        SamplingStateRenderer::LoadState kernel_state) const;
+    [[nodiscard]] SamplingStateRenderer::LoadState GetWorkloadSamplingLoadState() const;
     void UpdateWidgetLoadStates();
     void RetryFailedLayers();
     void NotifyLoadFailure(PcSamplingLayer layer);

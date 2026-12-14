@@ -35,7 +35,7 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
             code_object_uuid INTEGER, code_object_offset INTEGER);
         CREATE TABLE compute_instruction_line(instruction_uuid INTEGER, kernel_symbol_uuid INTEGER,
             instruction_type_uuid INTEGER, code_object_offset INTEGER, instruction TEXT);
-        CREATE TABLE compute_instruction_type_lookup(instruction_type_uuid INTEGER, text TEXT);
+        CREATE TABLE compute_instruction_type_lookup(instruction_type_lookup_uuid INTEGER, text TEXT);
         CREATE TABLE compute_source_file(source_file_uuid INTEGER, workload_id INTEGER,
             file_path TEXT, md5_checksum TEXT);
         CREATE TABLE compute_source_line(source_line_uuid INTEGER, source_file_uuid INTEGER,
@@ -104,23 +104,57 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
     ComputeSelection selection(provider);
     const uint64_t workload_request = DataProvider::WorkloadSourceSamplingRequestId(workload_id);
 
-    selection.SelectWorkload(workload_id);
-    EventManager::GetInstance()->DispatchEvents();
-    REQUIRE(provider.IsRequestPending(workload_request));
-    view.Update();
-    REQUIRE(drain_requests([&] {
+    const auto update_view = [&] {
         provider.Update();
         view.Update();
-    }));
-    REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kRead);
-    REQUIRE(peer.SamplingLoaded());
-    REQUIRE(peer.SourceLoaded());
-    REQUIRE(source.Lines().size() == 1);
-    CHECK(source.Lines().front().sample_counts.total_count == 500);
-    CHECK(source.Lines().front().content == "shared();");
+    };
+    const auto load_initial_selection = [&] {
+        selection.SelectWorkload(workload_id);
+        EventManager::GetInstance()->DispatchEvents();
+        REQUIRE(provider.IsRequestPending(workload_request));
+        view.Update();
+        REQUIRE(drain_requests(update_view));
+    };
+
+    using SamplingLoadState = SamplingStateRenderer::LoadState;
+    using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
+
+    SECTION("Kernel sampling stays visible when workload sample states fail")
+    {
+        const uint32_t kernel_id = kernels.front()->id;
+        REQUIRE(provider.FetchPcSampling(
+            PcSamplingRequestParams(PcSamplingLayer::kStalls, workload_id, kernel_id, 0, 0, 0)));
+        REQUIRE(drain_requests([&] { provider.Update(); }));
+        REQUIRE(kernels.front()->pc_sampling_data.stalls_state == PcSamplingLayerState::kRead);
+
+        // Only the workload still needs to query the sample-state table.
+        database.Execute("ALTER TABLE compute_pc_sample_state RENAME TO unavailable_sample_state;");
+        load_initial_selection();
+
+        REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kFailed);
+        REQUIRE_FALSE(workload->source_sampling_data.sample_states_loaded);
+        REQUIRE(peer.SamplingLoaded());
+        REQUIRE(peer.SourceLoaded());
+        CHECK(peer.SourceSamplingState() == SamplingLoadState::kReady);
+        CHECK(source.ShownScope() == SourceSamplingScope::kKernel);
+        REQUIRE(source.Lines().size() == 1);
+        CHECK(source.Lines().front().sample_counts.total_count == 100);
+    }
+
+    const auto load_healthy_selection = [&] {
+        load_initial_selection();
+        REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kRead);
+        REQUIRE(peer.SamplingLoaded());
+        REQUIRE(peer.SourceLoaded());
+        REQUIRE(source.Lines().size() == 1);
+        CHECK(source.Lines().front().sample_counts.total_count == 500);
+        CHECK(source.Lines().front().content == "shared();");
+    };
 
     SECTION("Switching kernels reuses workload source sampling")
     {
+        load_healthy_selection();
+
         // A query for workload state or file text would now see different data.
         database.Execute(R"sql(
             UPDATE compute_pc_sample_state SET total_count = 700 WHERE source_line_uuid = 101;
@@ -149,8 +183,43 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         CHECK(source.Lines().front().content == "shared();");
     }
 
+    SECTION("Workload sampling keeps its breakdown when a kernel stall query fails")
+    {
+        load_healthy_selection();
+
+        // The workload has cached its stall reasons. The second kernel still needs them.
+        database.Execute("ALTER TABLE compute_pc_sample_stall_reason RENAME TO unavailable_stalls;");
+        selection.SelectKernel(kernels[1]->id);
+        EventManager::GetInstance()->DispatchEvents();
+        REQUIRE(drain_requests(update_view));
+
+        REQUIRE(kernels[1]->pc_sampling_data.stalls_state == PcSamplingLayerState::kFailed);
+        REQUIRE(kernels[1]->pc_sampling_data.sample_states_loaded);
+        REQUIRE_FALSE(kernels[1]->pc_sampling_data.stall_details_loaded);
+        REQUIRE(peer.SourceLoaded());
+        CHECK(peer.SourceSamplingState() == SamplingLoadState::kReady);
+        CHECK(source.ShownScope() == SourceSamplingScope::kWorkload);
+        REQUIRE(source.Lines().size() == 1);
+        CHECK(source.Lines().front().sample_counts.total_count == 500);
+        CHECK(source.Lines().front().stall_reasons.size() == 1);
+
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        peer.SetSourceScope(SourceSamplingScope::kKernel);
+        CHECK(peer.SourceSamplingState() == SamplingLoadState::kTotalsOnly);
+        CHECK(source.ShownScope() == SourceSamplingScope::kKernel);
+        REQUIRE(source.Lines().size() == 1);
+        CHECK(source.Lines().front().sample_counts.total_count == 100);
+
+        peer.SetSourceScope(SourceSamplingScope::kWorkload);
+        CHECK(peer.SourceSamplingState() == SamplingLoadState::kReady);
+        CHECK(source.ShownScope() == SourceSamplingScope::kWorkload);
+#endif
+    }
+
     SECTION("Mismatched source lines report a retryable file failure")
     {
+        load_healthy_selection();
+
         constexpr uint64_t other_file_uuid = 12;
         const SourceFile* other_file = workload->source_sampling_data.FindSourceFile(other_file_uuid);
         REQUIRE(other_file);

@@ -262,7 +262,7 @@ struct SourceCodeWidgetTestPeer
     const SourceCodeWidget& v;
     const std::vector<IsaDataBuilder::SourceRow>& Lines() const { return v.m_lines; }
     uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
-    IsaDataBuilder::SourceSamplingScope ShownScope() const { return v.m_shown_scope; }
+    IsaDataBuilder::SourceSamplingScope ShownScope() const { return v.GetShownSamplingScope(); }
     bool MappingWarningShown() const { return v.m_mapping_missing && v.m_lines.empty(); }
     // The count the "could not be attributed to a source line" strip shows.
     uint64_t UnattributedSamples() const { return v.m_unattributed_samples.total_count; }
@@ -283,8 +283,13 @@ struct ComputeIsaViewTestPeer
     bool SamplingLoaded() const { return v.m_stalls.status == CodeLoadState::kLoaded; }
     bool SourceLoaded() const { return v.m_source.fetch.status == CodeLoadState::kLoaded; }
     const SourceCodeWidget& SourceWidget() const { return *v.m_source.widget; }
+    SamplingStateRenderer::LoadState SourceSamplingState() const
+    {
+        return v.m_source.sampling_state;
+    }
 #ifdef ROCPROFVIS_DEVELOPER_MODE
     IsaDataBuilder::SourceSamplingScope RequestedScope() const { return v.m_source_scope; }
+    void SetSourceScope(IsaDataBuilder::SourceSamplingScope scope) { v.SetSourceScope(scope); }
 #endif
     bool IsKernelSourceFile(uint64_t uuid) const { return v.IsKernelSourceFile(uuid); }
     // The first listed file no instruction of the current kernel reaches, or 0.

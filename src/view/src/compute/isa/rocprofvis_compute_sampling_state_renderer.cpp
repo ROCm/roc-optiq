@@ -990,7 +990,7 @@ SamplingStateRenderer::RenderTableContextMenu()
     if(ImGui::TableBeginContextMenuPopup(table))
     {
         ImGui::TableDrawDefaultContextMenu(table, table->Flags);
-        if(m_load_state == LoadState::kFailed || m_load_state == LoadState::kTotalsOnly)
+        if(m_can_retry)
         {
             ImGui::Separator();
             retry = ImGui::MenuItem("Refetch sampling data");

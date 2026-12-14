@@ -48,7 +48,8 @@ public:
     virtual void Render() override = 0;
 
     void               SetLoadState(CodeLoadState state);
-    void               SetSamplingLoadState(SamplingStateRenderer::LoadState state);
+    void               SetSamplingLoadState(SamplingStateRenderer::LoadState state,
+                                            bool can_retry);
     [[nodiscard]] bool TakeCodeRetryRequest();
     [[nodiscard]] bool TakeSamplingRetryRequest();
 
@@ -103,6 +104,10 @@ public:
     // Takes effect at the next Load or UpdateSampling.
     void SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope);
 #endif
+    [[nodiscard]] IsaDataBuilder::SourceSamplingScope GetShownSamplingScope() const
+    {
+        return m_shown_scope;
+    }
     // Replaces the empty state with a warning when the kernel's ISA has no
     // source mapping, so there is no file of its own to open.
     void SetSourceMappingMissing(bool missing);

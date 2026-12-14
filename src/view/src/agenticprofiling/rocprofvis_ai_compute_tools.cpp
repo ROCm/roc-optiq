@@ -2121,22 +2121,11 @@ ToolKernelPcSamples(const AssistantToolContext& context, const jt::Json& args,
         return DoneResult(ASSISTANT_NO_PC_SAMPLES, "No PC samples");
     }
 
-    const uint64_t workload_request_id =
-        DataProvider::WorkloadSourceSamplingRequestId(workload->id);
-    const PcSamplingLayerState workload_state = workload->source_sampling_data.state;
-    if(context.data_provider->IsRequestPending(workload_request_id))
-    {
-        return WaitForPcSamplingRequest(workload_request_id);
-    }
-    if(!g_pc_read_attempt.workload_source &&
-       (workload_state == PcSamplingLayerState::kNotRead ||
-        workload_state == PcSamplingLayerState::kFailed))
+    // Kernel source reads fill the shared file cache needed for this report.
+    if(!g_pc_read_attempt.workload_source)
     {
         g_pc_read_attempt.workload_source = true;
-        if(context.data_provider->FetchWorkloadSourceSampling(workload->id))
-        {
-            return WaitForPcSamplingRequest(workload_request_id);
-        }
+        context.data_provider->FetchWorkloadSourceSampling(workload->id);
     }
 
     if(PcLayerOutstanding(data.isa_state, PcSamplingLayer::kIsa))

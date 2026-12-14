@@ -2183,10 +2183,10 @@ failure entry on the requesting kernel. If a successful controller read leaves
 the requested file uncached, the source pane shows its Retry state.
 Cancellation preserves the current layer and file state.
 
-Ask Optiq's `kernel_pc_samples` waits for an in-flight workload sampling
-request or requests the workload data if needed. Each call can start one
-workload read. It also reads through the same three kernel request slots,
-under two rules. It never submits while a kernel slot is pending: a same-layer
+Ask Optiq's `kernel_pc_samples` can start one workload sampling request in
+the background. It waits for the kernel request slots used by the report.
+Kernel source reads populate the shared file and line cache. The three kernel
+request slots follow two rules. It never submits while a kernel slot is pending: a same-layer
 submit cancels the request in flight, and the view would then wait forever
 for a reply it goes on to drop. And its requests carry generation
 `UINT32_MAX`, which `OnPcSamplingReady` never matches, so the view ignores
@@ -2940,11 +2940,11 @@ Layered, transport at the bottom and the panel at the top:
   per call, and only a read the call actually submitted counts as that
   retry. There is no flag for it: PC sampling is a separate
   rocprof-compute capture, so a trace simply has it or not. It reads a
-  layer per run (kernel counts, then workload source sampling, ISA, source
-  mappings, and line tables for the files its listed instructions map to, capped at
-  `ASSISTANT_PC_MAX_SOURCE_FILES`), parking each read as someone else's
-  fetch so the panel runs it again once the slot clears; see
-  `ComputeIsaView` for the slot rules it keeps. Every way a call ends -
+  layer per run (kernel counts, ISA, source mappings, and line tables for the
+  files its listed instructions map to, capped at `ASSISTANT_PC_MAX_SOURCE_FILES`).
+  Each kernel read parks the tool until its slot clears. After the counts
+  arrive, the shared workload sampling request can run in parallel with the
+  remaining kernel reads. See `ComputeIsaView` for the slot rules. Every way a call ends -
   `FinishCurrentTool` or `ResetTurn` - clears its retry marks through
   `ResetAssistantPcRead`. **Its body compiles only
   under `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**; with that off the file is

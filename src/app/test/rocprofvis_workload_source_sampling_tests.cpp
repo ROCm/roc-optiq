@@ -14,6 +14,9 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
+#include "agenticprofiling/rocprofvis_ai_tools.h"
+#endif
 #include "imgui.h"
 #include "rocprofvis_controller_test_database.h"
 #include "rocprofvis_view_test_access.h"
@@ -143,7 +146,28 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         CHECK(peer.PreparedWorkloadSampling() == nullptr);
 
         database.Execute("ALTER TABLE unavailable_sample_state RENAME TO compute_pc_sample_state;");
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
+        AssistantToolContext assistant_context;
+        assistant_context.data_provider = &provider;
+        assistant_context.is_compute = true;
+        const std::string args = "{\"workload_id\":" + std::to_string(workload_id) +
+                                 ",\"kernel_id\":" + std::to_string(kernel_id) + "}";
+        // The tool submits the workload retry and can report cached kernel samples
+        // both on that call and while the shared request remains pending.
+        for(int invocation = 0; invocation < 2; ++invocation)
+        {
+            const AssistantToolStartResult result =
+                StartAssistantTool(assistant_context, "kernel_pc_samples", args);
+            REQUIRE(provider.IsRequestPending(workload_request));
+            CHECK_FALSE(result.pending);
+            CHECK(result.request_ids.empty());
+            CHECK(result.content.find("samples_total: 100") != std::string::npos);
+            CHECK(result.content.find("at=shared.cpp:1") != std::string::npos);
+            CHECK(result.content.find("shared();") != std::string::npos);
+        }
+#else
         REQUIRE(provider.FetchWorkloadSourceSampling(workload_id));
+#endif
         REQUIRE(drain_requests(update_view));
         REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kRead);
         REQUIRE(workload->source_sampling_data.prepared_sampling);

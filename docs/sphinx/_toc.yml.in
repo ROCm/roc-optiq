@@ -26,6 +26,8 @@ subtrees:
     title: View ROCm Compute Profiler analysis data in ROCm Optiq
   - file: how-to/customize-views
     title: Customize ROCm Optiq
+  - file: how-to/ask-optiq
+    title: Use Ask Optiq in ROCm Optiq
 
 - caption: Tutorials
   entries:

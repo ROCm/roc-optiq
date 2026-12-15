@@ -25,6 +25,7 @@ The ROCm Optiq project repository is located at `https://github.com/ROCm/roc-opt
       * :doc:`View trace data <how-to/view-trace>`
       * :doc:`View analysis data <how-to/view-analysis>`
       * :doc:`Customize ROCm Optiq <how-to/customize-views>`
+      * :doc:`Use Ask Optiq <how-to/ask-optiq>`
 
    .. grid-item-card:: Tutorials
 

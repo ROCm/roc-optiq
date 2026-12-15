@@ -20,6 +20,10 @@ on:
         description: 'Enable the internal banner?'
         type: boolean
         default: false
+      crypto_backend:
+        description: 'Crypto backend for libssh2 (mbedTLS or OpenSSL)'
+        type: string
+        default: 'OpenSSL'
       upload_to_github:
         description: 'Upload build artifacts to GitHub Artifacts?'
         type: boolean
@@ -42,6 +46,10 @@ on:
         description: 'Enable the internal banner?'
         type: boolean
         default: false
+      crypto_backend:
+        description: 'Crypto backend for libssh2 (mbedTLS or OpenSSL)'
+        type: string
+        default: 'OpenSSL'
       upload_to_github:
         description: 'Upload build artifacts to GitHub Artifacts?'
         type: boolean
@@ -77,13 +85,21 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Install OpenSSL
+        if: inputs.crypto_backend == 'OpenSSL'
+        run: |
+          apt-get update
+          apt-get install -y libssl-dev
+
       - name: Build, Make, and Verify Installation
         env:
           INPUTS_CMAKE_CONFIG_PRESET: ${{ inputs.cmake_config_preset }}
+          INPUTS_CRYPTO_BACKEND: ${{ inputs.crypto_backend }}
         run: |
           source /opt/vulkan/**/setup-env.sh
           cmake -B ${{ env.BUILD_DIR }} --preset ${INPUTS_CMAKE_CONFIG_PRESET} \
             -DROCPROFVIS_ENABLE_INTERNAL_BANNER=${{ env.ENABLE_INTERNAL_BANNER }} \
+            -DCRYPTO_BACKEND=${INPUTS_CRYPTO_BACKEND} \
             -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
             -DCMAKE_C_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g"
           cmake --build ${{ env.BUILD_DIR }} \

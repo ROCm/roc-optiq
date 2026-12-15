@@ -110,6 +110,12 @@ static constexpr float ROW_ELBOW_STUB    = 18.0f;   // Vertical stub off a block
 static constexpr float GROUP_HEADER      = 26.0f;  // Title band of a group box.
 static constexpr float GROUP_PAD         = 9.0f;   // Inset of blocks inside a group box.
 static constexpr float GROUP_INNER_GAP   = 12.0f;  // Gap between blocks inside a group.
+static constexpr float ARROW_GROUP_PAD   = 6.0f;   // Inset of an arrow group's box around its labels and lines.
+static constexpr float ARROW_GROUP_BOTTOM_PAD = 12.0f;  // Space in the box below the group's last line.
+static constexpr float ARROW_GROUP_OUTLINE_ALPHA = 0.35f;  // Alpha of the box's faint outline.
+static constexpr float ARROW_GROUP_OUTLINE_THICKNESS = 1.0f;  // Thickness of the box's outline.
+static constexpr float ARROW_GROUP_GAP   = 6.0f;   // Clearance between neighbouring arrow group boxes.
+static constexpr float SCOPE_BAND_PAD    = 8.0f;   // Space above and below a scope bar's label.
 
 // Drawing constants.
 static constexpr float BLOCK_ROUNDING   = 8.0f;
@@ -121,10 +127,6 @@ static constexpr float LEGEND_HEIGHT    = 28.0f;
 // Block frame drawing (DrawBlockRect).
 static constexpr float BLOCK_SHADOW_OFFSET_X    = 3.0f;   // Drop-shadow horizontal offset.
 static constexpr float BLOCK_SHADOW_OFFSET_Y    = 4.0f;   // Drop-shadow vertical offset.
-static constexpr float BLOCK_HIGHLIGHT_INSET    = 1.0f;   // Inset of the top highlight band from the block edge.
-static constexpr float BLOCK_HIGHLIGHT_BOTTOM   = 3.0f;   // Bottom offset of the top highlight band.
-static constexpr float BLOCK_HIGHLIGHT_ROUNDING = 2.0f;   // Corner rounding of the highlight band.
-static constexpr float BLOCK_HIGHLIGHT_ALPHA    = 0.55f;  // Alpha applied to the hot-border highlight.
 static constexpr float BLOCK_BORDER_THICKNESS   = 1.0f;   // Outline thickness of the block frame.
 
 // Block header drawing (DrawBlockHeader / HeaderHeight).
@@ -163,11 +165,11 @@ static constexpr float PORT_STEP           = 16.0f;  // Horizontal pitch between
 static constexpr float PORT_EDGE_PAD       = 14.0f;  // Keep bottom ports this far from the block edges.
 
 // Floating label (DrawFloatingLabel / ResolveLabelOverlaps).
+static constexpr float MAX_ARROW_CAPTION_WIDTH =
+    200.0f;  // Text only; excludes padding and marker.
 static constexpr float LABEL_PAD_X            = 6.0f;   // Horizontal padding inside a floating label.
 static constexpr float LABEL_PAD_Y            = 4.0f;   // Vertical padding inside a floating label.
 static constexpr float LABEL_ROUNDING         = 4.0f;   // Corner rounding of a floating label.
-static constexpr float LABEL_BORDER_ALPHA     = 0.7f;   // Alpha of a floating label's border.
-static constexpr float LABEL_BORDER_THICKNESS = 1.0f;   // Border thickness of a floating label.
 static constexpr float LABEL_OVERLAP_NUDGE    = 7.0f;   // Vertical breathing room between stacked labels.
 static constexpr float LABEL_MARKER_SIZE      = 8.0f;   // Size of the flow-direction marker drawn in a label.
 static constexpr float LABEL_MARKER_GAP       = 5.0f;   // Gap between the direction marker and the label text.
@@ -177,6 +179,15 @@ static constexpr float GROUP_FILL_ALPHA       = 0.35f;  // Alpha of a group box'
 static constexpr float GROUP_BORDER_ALPHA     = 0.9f;   // Alpha of a group box's border.
 static constexpr float GROUP_BORDER_THICKNESS = 1.5f;   // Border thickness of a group box.
 static constexpr float GROUP_TITLE_TOP        = 6.0f;   // Title inset from the group box top.
+
+// Scope bar.
+static constexpr float SCOPE_TICK_HEIGHT    = 14.0f;  // Height of a scope bar's end ticks.
+static constexpr float SCOPE_LABEL_GAP      = 8.0f;   // Break in the line either side of the label.
+static constexpr float SCOPE_LINE_THICKNESS = 2.0f;   // Thickness of the end ticks.
+static constexpr float SCOPE_LINE_ALPHA     = 0.8f;   // Alpha of the line and ticks.
+static constexpr float SCOPE_DOT_RADIUS     = 1.3f;   // Radius of each dot in the line.
+static constexpr float SCOPE_DOT_SPACING    = 6.0f;   // Distance between dot centres.
+static constexpr float SCOPE_SPLIT_GAP      = 10.0f;  // Space between two scope bars meeting in a gap.
 
 // Legend (DrawLegend).
 static constexpr float LEGEND_LABEL_GAP       = 12.0f;  // Gap after the "Legend:" caption.
@@ -344,9 +355,6 @@ ComputeMemoryChartView::DrawBlockRect(ImDrawList* draw_list, ImVec2 top_left, Im
                              {bottom_right.x + BLOCK_SHADOW_OFFSET_X, bottom_right.y + BLOCK_SHADOW_OFFSET_Y},
                              m_colors.shadow, BLOCK_ROUNDING);
     draw_list->AddRectFilled(top_left, bottom_right, m_colors.panel, BLOCK_ROUNDING);
-    draw_list->AddRectFilled({top_left.x + BLOCK_HIGHLIGHT_INSET, top_left.y + BLOCK_HIGHLIGHT_INSET},
-                             {bottom_right.x - BLOCK_HIGHLIGHT_INSET, top_left.y + BLOCK_HIGHLIGHT_BOTTOM},
-                             ApplyAlpha(m_colors.border_hot, BLOCK_HIGHLIGHT_ALPHA), BLOCK_HIGHLIGHT_ROUNDING);
     draw_list->AddRect(top_left, bottom_right, m_colors.border, BLOCK_ROUNDING, 0, BLOCK_BORDER_THICKNESS);
 }
 
@@ -397,6 +405,25 @@ DrawDashedLine(ImDrawList* draw_list, ImVec2 from, ImVec2 to, ImU32 color)
     }
 }
 
+// Dots along y from just past x0 to before x1, spaced SCOPE_DOT_SPACING apart.
+static void
+DrawDottedLine(ImDrawList* draw_list, float x0, float x1, float y, ImU32 color)
+{
+    int guard = 0;
+    for(float x = x0 + SCOPE_DOT_SPACING; x < x1 && guard++ < MAX_DASH_ITERS;
+        x += SCOPE_DOT_SPACING)
+    {
+        draw_list->AddCircleFilled({x, y}, SCOPE_DOT_RADIUS, color);
+    }
+}
+
+// Scope labels are one size step up from the chart text.
+static float
+ScopeLabelFontSize()
+{
+    return SettingsManager::GetInstance().GetFontManager().GetFontSize(FontSize::kMedLarge);
+}
+
 // Filled arrow head at `tip`, pointing along the unit vector `dir`.
 static void
 DrawArrowHead(ImDrawList* draw_list, ImVec2 tip, ImVec2 dir, ImU32 color)
@@ -414,37 +441,38 @@ DrawArrowHead(ImDrawList* draw_list, ImVec2 tip, ImVec2 dir, ImU32 color)
 }
 
 void
-ComputeMemoryChartView::DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, const char* text,
-                                          uint32_t accent_color, float dir_x, float dir_y,
-                                          bool bidir)
+ComputeMemoryChartView::DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos,
+                                          const ArrowRoute& route)
 {
-    ImVec2 text_size = ImGui::CalcTextSize(text);
-    ImVec2 pad(LABEL_PAD_X, LABEL_PAD_Y);
+    const float  dir_x      = route.label_dir_x;
+    const float  dir_y      = route.label_dir_y;
+    const bool   has_marker = (dir_x != 0.0f || dir_y != 0.0f);
+    const float  marker_w   = has_marker ? (LABEL_MARKER_SIZE + LABEL_MARKER_GAP) : 0.0f;
+    const ImVec2 text_pos(pos.x + marker_w, pos.y);
 
-    bool   has_marker = (dir_x != 0.0f || dir_y != 0.0f);
-    float  marker_w   = has_marker ? (LABEL_MARKER_SIZE + LABEL_MARKER_GAP) : 0.0f;
-    ImVec2 text_pos(pos.x + marker_w, pos.y);
-
-    ImVec2 min(pos.x - pad.x, pos.y - pad.y);
-    ImVec2 max(text_pos.x + text_size.x + pad.x, pos.y + text_size.y + pad.y);
-    draw_list->AddRectFilled(min, max, m_colors.bg, LABEL_ROUNDING);
-    draw_list->AddRect(min, max, ApplyAlpha(accent_color, LABEL_BORDER_ALPHA), LABEL_ROUNDING, 0,
-                       LABEL_BORDER_THICKNESS);
+    if(route.group.empty())
+    {
+        ImVec2 min(pos.x - LABEL_PAD_X, pos.y - LABEL_PAD_Y);
+        ImVec2 max(pos.x + route.label_w + LABEL_PAD_X,
+                   pos.y + route.label_h + LABEL_PAD_Y);
+        draw_list->AddRectFilled(min, max, m_colors.bg, LABEL_ROUNDING);
+    }
 
     if(has_marker)
     {
         // Flow-direction glyph so same-color arrows pointing opposite ways differ.
         // Bidirectional draws two half-length heads meeting tip-out at the centre.
-        ImVec2 center(pos.x + LABEL_MARKER_SIZE * 0.5f, pos.y + text_size.y * 0.5f);
+        ImVec2 center(pos.x + LABEL_MARKER_SIZE * 0.5f, pos.y + route.label_h * 0.5f);
         float  half = LABEL_MARKER_SIZE * 0.5f;
         auto   head = [&](float sx, float sy, float len) {
             ImVec2 tip(center.x + sx * half, center.y + sy * half);
             ImVec2 base(tip.x - sx * len, tip.y - sy * len);
             ImVec2 perp(-sy * len * 0.5f, sx * len * 0.5f);
-            draw_list->AddTriangleFilled(tip, {base.x + perp.x, base.y + perp.y},
-                                         {base.x - perp.x, base.y - perp.y}, accent_color);
+            draw_list->AddTriangleFilled(tip, { base.x + perp.x, base.y + perp.y },
+                                         { base.x - perp.x, base.y - perp.y },
+                                         route.color);
         };
-        if(bidir)
+        if(route.label_bidir)
         {
             head(dir_x, dir_y, half);
             head(-dir_x, -dir_y, half);
@@ -455,7 +483,7 @@ ComputeMemoryChartView::DrawFloatingLabel(ImDrawList* draw_list, ImVec2 pos, con
         }
     }
 
-    draw_list->AddText(text_pos, accent_color, text);
+    draw_list->AddText(text_pos, route.color, route.label.text.c_str());
 }
 
 void
@@ -472,6 +500,69 @@ ComputeMemoryChartView::DrawGroupBox(ImDrawList* draw_list, ImVec2 top_left, flo
         draw_list->AddText({top_left.x + BLOCK_TEXT_PAD, top_left.y + GROUP_TITLE_TOP},
                            m_colors.text_dim, title);
     }
+}
+
+static bool
+is_chart_rect_hovered(ImVec2 min, ImVec2 max)
+{
+    return ImGui::IsMouseHoveringRect(min, max) &&
+           ImGui::IsWindowHovered(ImGuiHoveredFlags_NoPopupHierarchy);
+}
+
+static void
+draw_wrapped_tooltip_text(const std::string& text)
+{
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + TOOLTIP_MAX_WIDTH);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+}
+
+void
+ComputeMemoryChartView::DrawArrowGroupBox(ImDrawList* draw_list, ImVec2 origin,
+                                          const ArrowGroupBox& box)
+{
+    const ImVec2 top_left(origin.x + box.x, origin.y + box.y);
+    draw_list->AddRect(top_left, { top_left.x + box.w, top_left.y + box.h },
+                       ApplyAlpha(m_colors.border, ARROW_GROUP_OUTLINE_ALPHA),
+                       BLOCK_ROUNDING, 0, ARROW_GROUP_OUTLINE_THICKNESS);
+    const ImVec2 title_pos(top_left.x + BLOCK_TEXT_PAD, top_left.y + GROUP_TITLE_TOP);
+    draw_list->AddText(title_pos, m_colors.text_dim, box.title.text.c_str());
+    if(!box.title.full_text.empty() &&
+       is_chart_rect_hovered(title_pos, { title_pos.x + box.title.width,
+                                          title_pos.y + ImGui::GetTextLineHeight() }))
+    {
+        BeginTooltipStyled();
+        draw_wrapped_tooltip_text(box.title.full_text);
+        EndTooltipStyled();
+    }
+}
+
+void
+ComputeMemoryChartView::DrawScopeBar(ImDrawList* draw_list, ImVec2 origin, const ScopeBar& bar)
+{
+    float    x0        = origin.x + bar.x0;
+    float    x1        = origin.x + bar.x1;
+    float    y         = origin.y + bar.y;
+    float    half_tick = SCOPE_TICK_HEIGHT * 0.5f;
+    uint32_t color     = ApplyAlpha(m_colors.text_dim, SCOPE_LINE_ALPHA);
+    draw_list->AddLine({x0, y - half_tick}, {x0, y + half_tick}, color, SCOPE_LINE_THICKNESS);
+    draw_list->AddLine({x1, y - half_tick}, {x1, y + half_tick}, color, SCOPE_LINE_THICKNESS);
+
+    // The dotted line breaks around the label: |.... label ....|.
+    ImGui::PushFont(nullptr, ScopeLabelFontSize());
+    ImVec2 text_size = ImGui::CalcTextSize(bar.label.c_str());
+    float  text_x    = (x0 + x1 - text_size.x) * 0.5f;
+    float  break_l   = bar.label.empty() ? x1 : std::max(text_x - SCOPE_LABEL_GAP, x0);
+    float  break_r   = bar.label.empty() ? x1 : std::min(text_x + text_size.x + SCOPE_LABEL_GAP, x1);
+    DrawDottedLine(draw_list, x0, break_l, y, color);
+    DrawDottedLine(draw_list, break_r, x1, y, color);
+    if(!bar.label.empty())
+    {
+        draw_list->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                           {text_x, y - text_size.y * 0.5f}, m_colors.text_main,
+                           bar.label.c_str());
+    }
+    ImGui::PopFont();
 }
 
 void
@@ -1186,22 +1277,79 @@ ComputeMemoryChartView::PositionBlock(MemChartBlock& block, float x, float y, fl
     }
 }
 
-// Caption for an arrow, from its cached label/value (refreshed on load and on
-// metric fetch, not per frame). An unnamed arrow (no title and no resolvable
-// metric) has nothing to caption, so it stays unlabelled instead of reading "N/A".
-static std::string
-ArrowLabelText(const MemChartArrow& arrow)
+ComputeMemoryChartView::ChartCaption
+ComputeMemoryChartView::MakeCaption(const std::string& name, const std::string& suffix)
 {
-    return arrow.cached_label.empty() ? std::string()
-                                      : arrow.cached_label + ": " + arrow.cached_value;
+    ChartCaption caption;
+    if(name.empty())
+    {
+        return caption;
+    }
+
+    // Keep caption geometry single-line, even for multiline names in the layout.
+    std::string single_line = name;
+    std::replace(single_line.begin(), single_line.end(), '\n', ' ');
+    std::replace(single_line.begin(), single_line.end(), '\r', ' ');
+    caption.text             = single_line + suffix;
+    caption.width            = ImGui::CalcTextSize(caption.text.c_str()).x;
+    const bool needs_elision = caption.width > MAX_ARROW_CAPTION_WIDTH;
+    if(needs_elision)
+    {
+        // Elide the name first so an arrow's metric value stays visible.
+        const float name_width =
+            MAX_ARROW_CAPTION_WIDTH - ImGui::CalcTextSize(suffix.c_str()).x;
+        std::string shortened = ElideWithEllipsis(single_line, name_width) + suffix;
+        float       width     = ImGui::CalcTextSize(shortened.c_str()).x;
+        if(width > MAX_ARROW_CAPTION_WIDTH)
+        {
+            shortened = ElideWithEllipsis(caption.text, MAX_ARROW_CAPTION_WIDTH);
+            width     = ImGui::CalcTextSize(shortened.c_str()).x;
+        }
+        caption.text  = std::move(shortened);
+        caption.width = width;
+    }
+    if(needs_elision || single_line != name)
+    {
+        caption.full_text = name + suffix;
+    }
+    return caption;
 }
 
-// Width of the floating box DrawFloatingLabel draws for `text`, marker included.
-static float
-LabelBoxWidth(const std::string& text)
+ComputeMemoryChartView::ChartCaptions
+ComputeMemoryChartView::BuildCaptions() const
 {
-    return ImGui::CalcTextSize(text.c_str()).x + LABEL_MARKER_SIZE + LABEL_MARKER_GAP +
-           LABEL_PAD_X * 2.0f;
+    ChartCaptions captions;
+    captions.arrows.reserve(m_layout.arrows.size());
+    for(const MemChartArrow& arrow : m_layout.arrows)
+    {
+        captions.arrows.push_back(
+            MakeCaption(arrow.cached_label, ": " + arrow.cached_value));
+        if(!arrow.group.empty())
+        {
+            auto [entry, added] = captions.groups.try_emplace(arrow.group);
+            if(added)
+            {
+                entry->second = MakeCaption(arrow.group);
+            }
+        }
+    }
+    return captions;
+}
+
+// Width of the floating box, including its direction marker and padding.
+static float
+label_box_width(float text_width)
+{
+    return text_width > 0.0f
+               ? text_width + LABEL_MARKER_SIZE + LABEL_MARKER_GAP + LABEL_PAD_X * 2.0f
+               : 0.0f;
+}
+
+static float
+arrow_group_box_width(float label_width, float title_width)
+{
+    return std::max(label_width + ARROW_GROUP_PAD * 2.0f,
+                    title_width + BLOCK_TEXT_PAD * 2.0f);
 }
 
 // Grow containers to fit children that were grown after MeasureBlock.
@@ -1233,6 +1381,55 @@ static float
 ArrowFanPitch()
 {
     return ImGui::GetTextLineHeight() + LABEL_PAD_Y * 2.0f + LABEL_STACK_GAP;
+}
+
+// Title band of an arrow group's box, above its first label.
+static float
+ArrowGroupHeaderHeight()
+{
+    return ImGui::GetTextLineHeight() + GROUP_TITLE_TOP * 2.0f;
+}
+
+// Room below an arrow group's last line: its box padding plus the gap before
+// the next box.
+static float
+ArrowGroupTail()
+{
+    return ARROW_GROUP_BOTTOM_PAD + ARROW_GROUP_GAP;
+}
+
+// Offsets of fanned ports from the top of their stack, `pitch` apart. Each run
+// of one group gets its title band above its first port and ArrowGroupTail
+// below its last, so neighbouring group boxes don't overlap. `groups[k]` is
+// port k's group (null or empty for none). Returns the stack's total height.
+static float
+FanOffsets(const std::vector<const std::string*>& groups, float pitch,
+           std::vector<float>& offsets)
+{
+    auto group_at = [&groups](size_t k) -> const std::string* {
+        return groups[k] && !groups[k]->empty() ? groups[k] : nullptr;
+    };
+    offsets.clear();
+    float y = 0.0f;
+    for(size_t k = 0; k < groups.size(); ++k)
+    {
+        const std::string* group = group_at(k);
+        const std::string* prev  = k > 0 ? group_at(k - 1) : nullptr;
+        bool               same  = group && prev && *group == *prev;
+        if(k > 0) y += pitch;
+        if(prev && !same) y += ArrowGroupTail();
+        if(group && !same) y += ArrowGroupHeaderHeight();
+        offsets.push_back(y);
+    }
+    if(!groups.empty() && group_at(groups.size() - 1)) y += ArrowGroupTail();
+    return y;
+}
+
+// Height of the band that holds the scope bars.
+static float
+ScopeBandHeight()
+{
+    return ScopeLabelFontSize() + SCOPE_BAND_PAD * 2.0f;
 }
 
 using BlockPair = std::pair<const MemChartBlock*, const MemChartBlock*>;
@@ -1314,7 +1511,8 @@ ComputeMemoryChartView::PackSkipLanes(std::vector<SkipSpan>& spans)
 }
 
 void
-ComputeMemoryChartView::ComputeLayout(float available_width)
+ComputeMemoryChartView::ComputeLayout(float                available_width,
+                                      const ChartCaptions& captions)
 {
     m_group_boxes.clear();
 
@@ -1331,8 +1529,9 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
         using EdgeKey = std::pair<const MemChartBlock*, bool>;  // (source, exits bottom)
         std::map<EdgeKey, int>   edge_ports;
         std::map<EdgeKey, float> edge_label_w;
-        for(const MemChartArrow& arrow : m_layout.arrows)
+        for(size_t i = 0; i < m_layout.arrows.size(); ++i)
         {
+            const MemChartArrow& arrow = m_layout.arrows[i];
             RouteKind route = ClassifyArrow(arrow);
             if(route != RouteKind::kVertical && route != RouteKind::kElbow) continue;
             const MemChartBlock* from = arrow.from_block;
@@ -1342,10 +1541,10 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
             bool    exits_bottom = to->row != from->row ? to->row > from->row : to_top > from_top;
             EdgeKey key(from, exits_bottom);
             edge_ports[key]++;
-            std::string text = ArrowLabelText(arrow);
-            if(route == RouteKind::kVertical && !text.empty())
+            if(route == RouteKind::kVertical && !arrow.cached_label.empty())
             {
-                edge_label_w[key] = std::max(edge_label_w[key], LabelBoxWidth(text));
+                const float label_width = label_box_width(captions.arrows[i].width);
+                edge_label_w[key]       = std::max(edge_label_w[key], label_width);
             }
         }
         for(const std::pair<const EdgeKey, float>& edge : edge_label_w)
@@ -1373,6 +1572,11 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
 
         std::map<const MemChartBlock*, int> entry_anchored;  // arrows entering from the left
         std::map<const MemChartBlock*, int> exit_anchored;   // arrows leaving to the right
+        // Arrow group runs on each side: one per (other block, group), since
+        // BuildArrowRoutes keeps a group's ports together per other block.
+        using GroupRuns = std::set<std::pair<const MemChartBlock*, std::string>>;
+        std::map<const MemChartBlock*, GroupRuns> entry_groups;
+        std::map<const MemChartBlock*, GroupRuns> exit_groups;
         for(const MemChartArrow& arrow : m_layout.arrows)
         {
             const MemChartBlock* from = arrow.from_block;
@@ -1390,25 +1594,36 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
             const MemChartBlock* left  = from->column < to->column ? from : to;
             const MemChartBlock* right = from->column < to->column ? to : from;
             if(cell_counts[{right->row, right->column}] > 1)
+            {
                 entry_anchored[right]++;
+                if(!arrow.group.empty()) entry_groups[right].insert({left, arrow.group});
+            }
             else
+            {
                 exit_anchored[left]++;
+                if(!arrow.group.empty()) exit_groups[left].insert({right, arrow.group});
+            }
         }
 
-        // Height to fan n arrows, one label slot each.
+        // Height to fan n arrows, one label slot each, plus each group run's
+        // title band and tail.
         const float fan_pitch = ArrowFanPitch();
-        auto required_arrow_height = [fan_pitch](int n) -> float {
-            if(n < 2) return 0.0f;
+        auto required_arrow_height = [fan_pitch](int n, size_t runs) -> float {
+            if(n < 2 && runs == 0) return 0.0f;
             return HeaderHeight() + BLOCK_BODY_TOP + static_cast<float>(n) * fan_pitch +
+                   static_cast<float>(runs) * (ArrowGroupHeaderHeight() + ArrowGroupTail()) +
                    BLOCK_TEXT_PAD;
         };
 
         // Ports sit on the block the arrow names, which may be nested, so grow
         // it and then refit the containers around it.
         ForEachBlock(m_layout.blocks, [&](MemChartBlock& block) {
-            int n              = std::max(entry_anchored[&block], exit_anchored[&block]);
-            side_ports[&block] = n;
-            block.h            = std::max(block.h, required_arrow_height(n));
+            side_ports[&block] = std::max(entry_anchored[&block], exit_anchored[&block]);
+            float entry_h =
+                required_arrow_height(entry_anchored[&block], entry_groups[&block].size());
+            float exit_h =
+                required_arrow_height(exit_anchored[&block], exit_groups[&block].size());
+            block.h = std::max(block.h, std::max(entry_h, exit_h));
         });
         for(MemChartBlock& block : m_layout.blocks)
         {
@@ -1477,13 +1692,13 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
     };
     std::map<int32_t, int>   gutter_arrows;
     std::map<int32_t, float> gutter_label_w;
-    for(const MemChartArrow& arrow : m_layout.arrows)
+    for(size_t i = 0; i < m_layout.arrows.size(); ++i)
     {
+        const MemChartArrow& arrow = m_layout.arrows[i];
         const MemChartBlock* from  = arrow.from_block;
         const MemChartBlock* to    = arrow.to_block;
         RouteKind            route = ClassifyArrow(arrow);
-        std::string          text  = ArrowLabelText(arrow);
-        float                box_w = text.empty() ? 0.0f : LabelBoxWidth(text);
+        float                box_w = label_box_width(captions.arrows[i].width);
 
         if(route == RouteKind::kGutter)
         {
@@ -1491,19 +1706,22 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
             gutter_label_w[from->column] = std::max(gutter_label_w[from->column], box_w);
             continue;
         }
-        if(text.empty()) continue;
-
         int g = -1;
         if(route == RouteKind::kAdjacent)
         {
             g = column_index(std::min(from->column, to->column));
+            if(!arrow.group.empty())
+            {
+                box_w = arrow_group_box_width(
+                    box_w, captions.groups.find(arrow.group)->second.width);
+            }
         }
         else if(route == RouteKind::kElbow)
         {
             int t = column_index(to->column);
             g     = from->column < to->column ? t - 1 : t;
         }
-        if(g < 0 || g >= num_gaps) continue;
+        if(g < 0 || g >= num_gaps || box_w <= 0.0f) continue;
         col_gaps[g] = std::max(col_gaps[g], box_w + GAP_LABEL_CLEARANCE * 2.0f);
     }
     // Lanes are packed from positions that don't exist yet, so reserve one
@@ -1658,16 +1876,89 @@ ComputeMemoryChartView::ComputeLayout(float available_width)
         }
     }
 
-    // Stack bands top-to-bottom (negative rows above row 0): each band, then its
-    // highway lanes, then its corridor.
+    // Scope bars span their columns, in a band of their own above the main row
+    // (below any rows stacked above it). An end with a neighbouring column runs
+    // to the middle of the gap, where the arrows between them cross; an outer
+    // end stops at its column's edge.
+    m_scope_bars.clear();
+    m_scope_band_h = 0.0f;
+    for(const MemChartScope& scope : m_layout.scopes)
+    {
+        std::map<int32_t, float>::iterator first = col_x.lower_bound(scope.first_column);
+        std::map<int32_t, float>::iterator after = col_x.upper_bound(scope.last_column);
+        if(first == after) continue;  // None of its columns exist.
+        std::map<int32_t, float>::iterator last = std::prev(after);
+        ScopeBar bar;
+        bar.label = scope.label;
+        bar.x0    = first->second;
+        bar.x1    = last->second + col_w[last->first];
+        if(first != col_x.begin())
+        {
+            std::map<int32_t, float>::iterator before = std::prev(first);
+            float before_right = before->second + col_w[before->first];
+            bar.x0             = (before_right + bar.x0 + SCOPE_SPLIT_GAP) * 0.5f;
+        }
+        if(after != col_x.end())
+        {
+            bar.x1 = (bar.x1 + after->second - SCOPE_SPLIT_GAP) * 0.5f;
+        }
+        m_scope_bars.push_back(bar);
+    }
+    if(!m_scope_bars.empty())
+    {
+        std::vector<int32_t>::iterator main_row =
+            std::lower_bound(row_keys.begin(), row_keys.end(), 0);
+        m_scope_row    = main_row != row_keys.end() ? *main_row : row_keys.back();
+        m_scope_band_h = ScopeBandHeight();
+    }
+
+    // Stack bands top-to-bottom (negative rows above row 0): the scope band if
+    // it sits above this band, then the band, its highway lanes and its corridor.
     std::map<int32_t, float> row_y;
     {
         float cursor_y = CHART_PADDING;
         for(size_t band = 0; band < row_keys.size(); ++band)
         {
             int32_t row = row_keys[band];
-            row_y[row]  = cursor_y;
+            cursor_y += ScopeBandAbove(row);
+            row_y[row] = cursor_y;
             cursor_y += row_height[row] + row_skip_reserve[row] + corridor_h[band];
+        }
+    }
+
+    // Centre the scope bars between the main row and the band above it when no
+    // arrow crosses that space. Otherwise connectors and their labels use the
+    // corridor, so the bars stay in their band just above the main row.
+    if(!m_scope_bars.empty())
+    {
+        float lower_top = row_y[m_scope_row];
+        float bar_y     = lower_top - m_scope_band_h * 0.5f;
+        std::vector<int32_t>::iterator scope_band =
+            std::find(row_keys.begin(), row_keys.end(), m_scope_row);
+        if(scope_band != row_keys.begin())
+        {
+            int32_t upper   = *std::prev(scope_band);
+            bool    crossed = false;
+            for(const MemChartArrow& arrow : m_layout.arrows)
+            {
+                if(!arrow.from_block || !arrow.to_block) continue;
+                int32_t lo = std::min(arrow.from_block->row, arrow.to_block->row);
+                int32_t hi = std::max(arrow.from_block->row, arrow.to_block->row);
+                if(lo <= upper && hi >= m_scope_row)
+                {
+                    crossed = true;
+                    break;
+                }
+            }
+            if(!crossed)
+            {
+                float upper_bottom = row_y[upper] + row_height[upper] + row_skip_reserve[upper];
+                bar_y              = (upper_bottom + lower_top) * 0.5f;
+            }
+        }
+        for(ScopeBar& bar : m_scope_bars)
+        {
+            bar.y = bar_y;
         }
     }
 
@@ -1774,9 +2065,11 @@ ComputeMemoryChartView::Render()
     if(m_layout_dirty || available_width != m_cached_layout_width ||
        font_size != m_cached_font_size)
     {
-        ComputeLayout(available_width);
-        BuildArrowRoutes(m_routes);
+        ChartCaptions captions = BuildCaptions();
+        ComputeLayout(available_width, captions);
+        BuildArrowRoutes(m_routes, captions.arrows);
         ResolveLabelOverlaps(m_routes);
+        BuildArrowGroupBoxes(m_routes, captions);
 
         float max_right  = 0.0f;
         float max_bottom = 0.0f;
@@ -1785,11 +2078,15 @@ ComputeMemoryChartView::Render()
             max_right  = std::max(max_right, block.Right());
             max_bottom = std::max(max_bottom, block.Bottom());
         }
-        for(const MemChartGroupBox& box : m_group_boxes)
-        {
-            max_right  = std::max(max_right, box.x + box.w);
-            max_bottom = std::max(max_bottom, box.y + box.h);
-        }
+        auto include_boxes = [&](const auto& boxes) {
+            for(const auto& box : boxes)
+            {
+                max_right  = std::max(max_right, box.x + box.w);
+                max_bottom = std::max(max_bottom, box.y + box.h);
+            }
+        };
+        include_boxes(m_group_boxes);
+        include_boxes(m_arrow_group_boxes);
         // Skip-lanes and labels sit below the blocks, and gutter lanes and labels
         // right of the last column, so fold routes into both extents.
         for(const ArrowRoute& route : m_routes)
@@ -1799,7 +2096,7 @@ ComputeMemoryChartView::Render()
                 max_right  = std::max(max_right, p.first + ARROW_HEAD_SIZE);
                 max_bottom = std::max(max_bottom, p.second + CANVAS_BOTTOM_PAD);
             }
-            if(!route.label.empty())
+            if(!route.label.text.empty())
             {
                 max_right = std::max(max_right, route.label_x + route.label_w + LABEL_PAD_X);
             }
@@ -1829,8 +2126,17 @@ ComputeMemoryChartView::Render()
                              {window_position.x + backdrop_w, window_position.y + canvas_h},
                              m_colors.bg);
 
-    // Arrows first, then group boxes (containers), then blocks on top.
+    // Arrow group boxes behind their arrows, then arrows and scope bars, then
+    // container boxes, then blocks on top.
+    for(const ArrowGroupBox& box : m_arrow_group_boxes)
+    {
+        DrawArrowGroupBox(draw_list, window_position, box);
+    }
     DrawArrowRoutes(draw_list, window_position, m_routes);
+    for(const ScopeBar& bar : m_scope_bars)
+    {
+        DrawScopeBar(draw_list, window_position, bar);
+    }
     for(const MemChartGroupBox& box : m_group_boxes)
     {
         DrawGroupBox(draw_list, {window_position.x + box.x, window_position.y + box.y},
@@ -1926,7 +2232,8 @@ ComputeMemoryChartView::DrawLeaf(ImDrawList* draw_list, ImVec2 origin,
 }
 
 void
-ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
+ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>&   routes,
+                                         std::vector<ChartCaption>& captions) const
 {
     routes.clear();
 
@@ -1988,30 +2295,38 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
 
     routes.reserve(m_layout.arrows.size());
 
-    // Vertical position of the k-th of `count` ports inside a block's body.
+    // Vertical position of a port `offset` down a fanned stack `total` tall,
+    // centred in a block's body; a stack taller than the body is compressed.
     const float fan_pitch = ArrowFanPitch();
-    auto fan_y = [](const MemChartBlock& b, float frac, int count, float pitch) -> float {
-        // A label-only block has no header/body split (its title is centred in the
-        // whole box), so span the full box; otherwise ports sit in the body below
-        // the header.
-        float lo = b.y + (IsLabelOnly(b) ? BLOCK_TEXT_PAD : HeaderHeight() + BLOCK_BODY_TOP);
+    auto fan_at = [](const MemChartBlock& b, float offset, float total) -> float {
+        // Ports sit in the body below the header, so a run of equal-height
+        // blocks puts its arrows level. A label-only block has no header but
+        // uses the same body when the fan fits; a compact one spans its box.
+        float lo = b.y + HeaderHeight() + BLOCK_BODY_TOP;
         float hi = b.Bottom() - BLOCK_TEXT_PAD;
+        if(IsLabelOnly(b) && hi - lo < total)
+        {
+            lo = b.y + BLOCK_TEXT_PAD;
+        }
         if(hi <= lo) return b.MidY();
-        float avail   = hi - lo;
-        float desired = static_cast<float>(std::max(count - 1, 0)) * pitch;
-        float spread  = std::min(avail, desired);
-        float center  = (lo + hi) * 0.5f;
-        return center + (frac - 0.5f) * spread;
+        float avail = hi - lo;
+        float scale = total > avail ? avail / total : 1.0f;
+        return lo + (avail - total * scale) * 0.5f + offset * scale;
+    };
+    // Vertical position of the k-th of `count` evenly spaced ports.
+    auto fan_y = [&fan_at](const MemChartBlock& b, float frac, int count, float pitch) -> float {
+        float total = static_cast<float>(std::max(count - 1, 0)) * pitch;
+        return fan_at(b, frac * total, total);
     };
 
-    auto make_route = [&](const MemChartArrow&                  arrow,
-                          std::vector<std::pair<float, float>> pts, float label_x,
-                          float label_y) {
+    auto make_route = [&](size_t index, std::vector<std::pair<float, float>> pts,
+                          float label_x, float label_y) {
+        const MemChartArrow& arrow = m_layout.arrows[index];
         ArrowRoute route;
         route.points = std::move(pts);
         route.metric = arrow.metric;
 
-        route.label = ArrowLabelText(arrow);
+        route.label = std::move(captions[index]);
         route.color = arrow.cached_color;
 
         // Which endpoint(s) get a head: the destination of the flow.
@@ -2045,15 +2360,13 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
             route.label_bidir = head_from && head_to;
         }
 
-        ImVec2 size =
-            route.label.empty() ? ImVec2(0.0f, 0.0f) : ImGui::CalcTextSize(route.label.c_str());
-        bool  has_marker = !route.label.empty() &&
+        bool has_marker = !route.label.text.empty() &&
                           (route.label_dir_x != 0.0f || route.label_dir_y != 0.0f);
         float marker_w   = has_marker ? (LABEL_MARKER_SIZE + LABEL_MARKER_GAP) : 0.0f;
-        route.label_w = size.x + marker_w;
-        route.label_h = size.y;
+        route.label_w    = route.label.width + marker_w;
+        route.label_h    = route.label.text.empty() ? 0.0f : ImGui::GetTextLineHeight();
         route.label_x = label_x - route.label_w * 0.5f;
-        route.label_y = label_y - size.y - ARROW_LABEL_ABOVE;
+        route.label_y    = label_y - route.label_h - ARROW_LABEL_ABOVE;
         routes.push_back(std::move(route));
     };
 
@@ -2063,9 +2376,11 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
     // consistent top-to-bottom order instead of tangling.
     struct Port
     {
-        size_t arrow;
-        float  key;      // The other endpoint's mid-Y, used for ordering.
-        bool   at_from;  // Which end of `arrow` this port belongs to.
+        size_t             arrow;
+        float              key;      // The other endpoint's mid-Y, used for ordering.
+        bool               at_from;  // Which end of `arrow` this port belongs to.
+        const std::string* group;    // Arrow group (adjacent arrows only), else null.
+        size_t             rank = 0; // Tie-break after `key`; set when ports are assigned.
     };
     // Keyed by block; a same-column arrow contributes a port at both of its
     // ends, so ports are identified by (arrow, endpoint) rather than arrow alone.
@@ -2081,8 +2396,8 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
         if(!from || !to) continue;
         const MemChartBlock* left_b  = from->column < to->column ? from : to;
         const MemChartBlock* right_b = from->column < to->column ? to : from;
-        exit_ports[left_b].push_back({i, right_b->MidY(), from == left_b});
-        entry_ports[right_b].push_back({i, left_b->MidY(), from == right_b});
+        exit_ports[left_b].push_back({i, right_b->MidY(), from == left_b, &arrow.group});
+        entry_ports[right_b].push_back({i, left_b->MidY(), from == right_b, &arrow.group});
     }
     // Same-column arrows leave and re-enter on the right edge, so both ends
     // compete for right-edge ports alongside the adjacent-column arrows.
@@ -2092,8 +2407,8 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
         const MemChartBlock* from  = arrow.from_block;
         const MemChartBlock* to    = arrow.to_block;
         if(!from || !to) continue;
-        exit_ports[from].push_back({i, to->MidY(), true});
-        exit_ports[to].push_back({i, from->MidY(), false});
+        exit_ports[from].push_back({i, to->MidY(), true, nullptr});
+        exit_ports[to].push_back({i, from->MidY(), false, nullptr});
     }
 
     std::map<PortKey, float> exit_y;
@@ -2103,14 +2418,31 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
         {
             const MemChartBlock* block = kv.first;
             std::vector<Port>& ports = kv.second;
-            std::stable_sort(ports.begin(), ports.end(),
-                             [](const Port& a, const Port& b) { return a.key < b.key; });
-            int n = static_cast<int>(ports.size());
-            for(int k = 0; k < n; ++k)
+            // A grouped port sorts with its group's first port so the group's
+            // arrows stay together; ungrouped ports keep declaration order.
+            std::map<std::string, size_t> group_rank;
+            for(size_t k = 0; k < ports.size(); ++k)
             {
-                float frac = n > 1 ? static_cast<float>(k) / static_cast<float>(n - 1)
-                                   : 0.5f;
-                out[PortKey(ports[k].arrow, ports[k].at_from)] = fan_y(*block, frac, n, fan_pitch);
+                ports[k].rank = k;
+                if(ports[k].group && !ports[k].group->empty())
+                {
+                    ports[k].rank = group_rank.emplace(*ports[k].group, k).first->second;
+                }
+            }
+            std::stable_sort(ports.begin(), ports.end(), [](const Port& a, const Port& b) {
+                return a.key != b.key ? a.key < b.key : a.rank < b.rank;
+            });
+            std::vector<const std::string*> groups;
+            groups.reserve(ports.size());
+            for(const Port& port : ports)
+            {
+                groups.push_back(port.group);
+            }
+            std::vector<float> offsets;
+            float              total = FanOffsets(groups, fan_pitch, offsets);
+            for(size_t k = 0; k < ports.size(); ++k)
+            {
+                out[PortKey(ports[k].arrow, ports[k].at_from)] = fan_at(*block, offsets[k], total);
             }
         }
     };
@@ -2164,7 +2496,9 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
             pts = {{rx, arrow_y}, {lx, arrow_y}};
         }
 
-        make_route(arrow, std::move(pts), (lx + rx) * 0.5f, arrow_y);
+        make_route(i, std::move(pts), (lx + rx) * 0.5f, arrow_y);
+        routes.back().group        = arrow.group;
+        routes.back().group_column = left_b->column;
     }
 
     // Same column: route through the right-hand gutter in stacked lanes.
@@ -2235,7 +2569,7 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
                                                     {lane_x, route.from_y},
                                                     {lane_x, route.to_y},
                                                     {to->conn_right, route.to_y}};
-        make_route(arrow, std::move(pts), lane_x + SAME_COL_LABEL_GAP,
+        make_route(route.index, std::move(pts), lane_x + SAME_COL_LABEL_GAP,
                    (route.from_y + route.to_y) * 0.5f);
     }
 
@@ -2342,8 +2676,10 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
                 std::pair<float, float> to_pt = (to == upper)
                                                     ? std::make_pair(src_x, upper_y)
                                                     : std::make_pair(src_x, lower_y);
-                float mid_y = (upper_y + lower_y) * 0.5f;
-                make_route(arrow, {from_pt, to_pt}, src_x, mid_y);
+                // Labels stay in the corridor, clear of a scope band above the lower block.
+                float scope_h = upper->row != lower->row ? ScopeBandAbove(lower->row) : 0.0f;
+                float mid_y   = (upper_y + lower_y - scope_h) * 0.5f;
+                make_route(index, { from_pt, to_pt }, src_x, mid_y);
                 std::unordered_map<size_t, int>::const_iterator k = stack_k_of.find(index);
                 if(k != stack_k_of.end())
                 {
@@ -2368,7 +2704,7 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
             float src_edge_y = down ? from->Bottom() : from->y;
             float stub_len   = ROW_ELBOW_STUB + static_cast<float>(j) * ROW_VERT_STEP;
             float stub_y     = down ? row_bottom[from->row] + row_skip_reserve[from->row] + stub_len
-                                    : row_top[from->row] - stub_len;
+                                    : row_top[from->row] - ScopeBandAbove(from->row) - stub_len;
 
             // Gap on the source's side of the target: between the target column
             // and its neighbour column in that direction.
@@ -2395,7 +2731,7 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
                                                         {lane_x, stub_y},
                                                         {lane_x, to_y},
                                                         {to_edge_x, to_y}};
-            make_route(arrow, std::move(pts), lane_x, (stub_y + to_y) * 0.5f);
+            make_route(index, std::move(pts), lane_x, (stub_y + to_y) * 0.5f);
         }
     }
 
@@ -2470,7 +2806,7 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
                                                         {margin_x, highway_y},
                                                         {margin_x, to->MidY()},
                                                         {to->conn_left, to->MidY()}};
-            make_route(arrow, std::move(pts), (margin_x + fx) * 0.5f, highway_y);
+            make_route(index, std::move(pts), (margin_x + fx) * 0.5f, highway_y);
         }
         else
         {
@@ -2479,7 +2815,7 @@ ComputeMemoryChartView::BuildArrowRoutes(std::vector<ArrowRoute>& routes) const
                                                         {fx, highway_y},
                                                         {tx, highway_y},
                                                         {tx, to->Bottom()}};
-            make_route(arrow, std::move(pts), (fx + tx) * 0.5f, highway_y);
+            make_route(index, std::move(pts), (fx + tx) * 0.5f, highway_y);
         }
     }
 }
@@ -2495,7 +2831,7 @@ ComputeMemoryChartView::ResolveLabelOverlaps(std::vector<ArrowRoute>& routes) co
     for(ArrowRoute& route : routes)
     {
         // Unlabelled arrows neither move nor block anyone else.
-        if(route.label.empty()) continue;
+        if(route.label.text.empty()) continue;
 
         int pass = 0;
         bool moved = true;
@@ -2517,6 +2853,78 @@ ComputeMemoryChartView::ResolveLabelOverlaps(std::vector<ArrowRoute>& routes) co
                                 route.label_x + route.label_w,
                                 route.label_y + route.label_h));
     }
+}
+
+void
+ComputeMemoryChartView::BuildArrowGroupBoxes(const std::vector<ArrowRoute>& routes,
+                                             const ChartCaptions&           captions)
+{
+    m_arrow_group_boxes.clear();
+
+    // Members of one group share a gap, so their labels share a centre.
+    struct Extent
+    {
+        float center_x  = 0.0f;
+        float content_w = 0.0f;
+        float   top       = 0.0f;
+        float   bottom    = 0.0f;
+        int32_t column    = 0;  // Left column of the gap the group is in.
+    };
+    std::map<std::pair<int32_t, std::string>, size_t> index_of;
+    std::vector<Extent>                                extents;
+    for(const ArrowRoute& route : routes)
+    {
+        if(route.group.empty() || route.points.size() < 2) continue;
+        float line_y    = route.points.front().second;
+        bool  has_label = !route.label.text.empty();
+        float center_x  = has_label ? route.label_x + route.label_w * 0.5f
+                                    : (route.points.front().first + route.points.back().first) * 0.5f;
+        float content_w = has_label ? route.label_w + LABEL_PAD_X * 2.0f : 0.0f;
+        float top       = has_label ? route.label_y - LABEL_PAD_Y : line_y;
+        float bottom =
+            has_label ? std::max(line_y, route.label_y + route.label_h + LABEL_PAD_Y) : line_y;
+
+        auto inserted =
+            index_of.emplace(std::make_pair(route.group_column, route.group), extents.size());
+        if(inserted.second)
+        {
+            extents.push_back({center_x, content_w, top, bottom, route.group_column});
+            ArrowGroupBox box;
+            box.title = captions.groups.find(route.group)->second;
+            m_arrow_group_boxes.push_back(std::move(box));
+            continue;
+        }
+        Extent& extent   = extents[inserted.first->second];
+        extent.content_w = std::max(extent.content_w, content_w);
+        extent.top       = std::min(extent.top, top);
+        extent.bottom    = std::max(extent.bottom, bottom);
+    }
+
+    // Every box in one gap takes the widest one's width, so they line up.
+    std::map<int32_t, float> gap_width;
+    for(size_t i = 0; i < extents.size(); ++i)
+    {
+        const Extent& extent = extents[i];
+        const float   w =
+            arrow_group_box_width(extent.content_w, m_arrow_group_boxes[i].title.width);
+        gap_width[extent.column] = std::max(gap_width[extent.column], w);
+    }
+
+    for(size_t i = 0; i < extents.size(); ++i)
+    {
+        const Extent&     extent = extents[i];
+        ArrowGroupBox&    box    = m_arrow_group_boxes[i];
+        box.w = gap_width[extent.column];
+        box.x = extent.center_x - box.w * 0.5f;
+        box.y = extent.top - ArrowGroupHeaderHeight();
+        box.h = extent.bottom + ARROW_GROUP_BOTTOM_PAD - box.y;
+    }
+}
+
+float
+ComputeMemoryChartView::ScopeBandAbove(int32_t row) const
+{
+    return row == m_scope_row ? m_scope_band_h : 0.0f;
 }
 
 void
@@ -2580,25 +2988,27 @@ ComputeMemoryChartView::DrawArrowRoutes(ImDrawList* draw_list, ImVec2 origin,
     // an earlier arrow's label.
     for(const ArrowRoute& route : routes)
     {
-        if(route.points.size() < 2 || route.label.empty()) continue;
+        if(route.points.size() < 2 || route.label.text.empty()) continue;
+        // Labels in a group sit bare inside its outline; no line crosses them there.
         ImVec2 label_pos(origin.x + route.label_x, origin.y + route.label_y);
-        DrawFloatingLabel(draw_list, label_pos, route.label.c_str(), route.color,
-                          route.label_dir_x, route.label_dir_y, route.label_bidir);
+        DrawFloatingLabel(draw_list, label_pos, route);
         ImVec2 label_size(route.label_w, route.label_h);
-        ShowMetricTooltip(label_pos, {label_pos.x + label_size.x, label_pos.y + label_size.y},
-                          route.metric, true, true);
+        ShowMetricTooltip(label_pos,
+                          { label_pos.x + label_size.x, label_pos.y + label_size.y },
+                          route.metric, true, true, route.label.full_text);
     }
 }
 
 void
 ComputeMemoryChartView::ShowMetricTooltip(ImVec2 hover_min, ImVec2 hover_max,
                                           const MemChartMetricRef& ref,
-                                          bool show_description, bool show_raw_value)
+                                          bool show_description, bool show_raw_value,
+                                          const std::string& full_label)
 {
-    if(!ImGui::IsMouseHoveringRect(hover_min, hover_max) ||
-       !ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
-                               ImGuiHoveredFlags_NoPopupHierarchy))
+    if(!is_chart_rect_hovered(hover_min, hover_max))
+    {
         return;
+    }
 
     const AvailableMetrics::Entry* definition = FindMetricDefinition(ref);
     const MetricValue*             metric     = ResolveMetric(ref);
@@ -2608,11 +3018,15 @@ ComputeMemoryChartView::ShowMetricTooltip(ImVec2 hover_min, ImVec2 hover_max,
     {
         bool has_desc = definition && !definition->description.empty();
         bool show_val = show_raw_value && has_value;
-        // Nothing to show (e.g. a title-only arrow with no metric): skip the
-        // tooltip entirely instead of drawing an empty box.
-        if(!ref.valid && !has_desc && !show_val) return;
+        const bool has_label = !full_label.empty();
+        if(!has_label && !ref.valid && !has_desc && !show_val) return;
 
         BeginTooltipStyled();
+        if(has_label)
+        {
+            draw_wrapped_tooltip_text(full_label);
+            if(ref.valid || has_desc || show_val) ImGui::Spacing();
+        }
         // The id is shown even when the definition is missing: that is when a
         // layout author needs to know which metric a row showing N/A asked for.
         if(ref.valid)
@@ -2623,10 +3037,7 @@ ComputeMemoryChartView::ShowMetricTooltip(ImVec2 hover_min, ImVec2 hover_max,
         if(has_desc)
         {
             if(ref.valid) ImGui::Spacing();
-            // Wrap and auto-size; a window max-width below the wrap pos clips text.
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + TOOLTIP_MAX_WIDTH);
-            ImGui::TextUnformatted(definition->description.c_str());
-            ImGui::PopTextWrapPos();
+            draw_wrapped_tooltip_text(definition->description);
         }
         if(show_val)
         {

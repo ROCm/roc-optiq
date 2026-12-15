@@ -147,9 +147,10 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
     if(key != ImGuiKey_None && io.KeyCtrl && !(mod_flags & ImGuiMod_Ctrl))
         return false;
 
-    // Shift/Alt may legitimately combine with keyboard actions (e.g. Speed
-    // Boost), so only suppress when another action explicitly owns the
-    // more-specific variant.
+    // An extra Shift/Alt may only combine with a keyboard action when it is
+    // part of a hold binding whose full chord is held (e.g. Speed Boost); any
+    // other extra modifier blocks the chord, the same as Ctrl. Even then,
+    // suppress when another action explicitly owns the more-specific variant.
     if(key != ImGuiKey_None)
     {
         ImGuiKeyChord extra_mods = 0;
@@ -158,6 +159,29 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
 
         if(extra_mods != 0)
         {
+            ImGuiKeyChord hold_mods = 0;
+            for(size_t i = 0; i < kHotkeyActionCount; ++i)
+            {
+                if(kActionTable[i].type != ActionType::kHold)
+                    continue;
+                ImGuiKeyChord candidates[2] = {m_bindings[i].primary,
+                                               m_bindings[i].alternate};
+                for(ImGuiKeyChord cand : candidates)
+                {
+                    if(cand == ImGuiKey_None)
+                        continue;
+                    ImGuiKeyChord cand_mods = cand & ImGuiMod_Mask_;
+                    ImGuiKey cand_key = static_cast<ImGuiKey>(cand & ~ImGuiMod_Mask_);
+                    if((io.KeyMods & cand_mods) != cand_mods)
+                        continue;
+                    if(cand_key != ImGuiKey_None && !ImGui::IsKeyDown(cand_key))
+                        continue;
+                    hold_mods |= cand_mods;
+                }
+            }
+            if((extra_mods & ~hold_mods) != 0)
+                return false;
+
             for(size_t i = 0; i < kHotkeyActionCount; ++i)
             {
                 ImGuiKeyChord candidates[2] = {m_bindings[i].primary,

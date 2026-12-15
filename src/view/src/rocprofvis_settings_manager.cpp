@@ -615,14 +615,15 @@ SettingsManager::LoadSettingsJson()
         DeserializeOtherSettings(result.second);
         DeserializeHotkeySettings(result.second);
         DeserializeProfilerSettings(result.second);
-        const bool assistant_url_cleaned = DeserializeAssistantSettings(result.second);
+        const bool assistant_settings_rewritten =
+            DeserializeAssistantSettings(result.second);
         DeserializeAppWindowSettings(result.second);
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
         MigrateLegacyAssistantToken();
 #endif
-        // The file held a key inside an assistant URL. Rewritten now, as just
-        // read, so the key does not stay on disk until the next save.
-        if(assistant_url_cleaned)
+        // The file held a key inside an assistant URL, or the model name an
+        // earlier build saved on its own. Rewritten now, as just read.
+        if(assistant_settings_rewritten)
         {
             SaveSettingsJson();
         }
@@ -725,7 +726,7 @@ SettingsManager::SettingsManager()
         TrackSettings{ TrackDecoratorMode::kTrackType, TRACK_DECORATOR_WIDTH_DEFAULT },
         false, false, LOG_VIEWER_MAX_ENTRIES_DEFAULT,
         LogViewerSettings{ LOG_VIEWER_DEFAULT_LEVEL_MASK, true, false, false, false },
-        AssistantSettings{}, false,
+        AssistantSettings{}, false, false,
         get_default_remote_cache_path() })
 , m_usersettings(m_usersettings_default)
 , m_appwindowsettings({ AppWindowSettings{ true, true, true, true, false } })
@@ -923,6 +924,7 @@ SettingsManager::SerializeOtherSettings(jt::Json& json)
     os[JSON_KEY_SETTINGS_OTHER_DONT_ASK_BEFORE_TAB_CLOSE] =
         m_usersettings.dont_ask_before_tab_closing;
     os[JSON_KEY_SETTINGS_OTHER_LINUX_DRAG_REPAIR] = m_usersettings.linux_drag_repair;
+    os[JSON_KEY_SETTINGS_OTHER_ENABLE_PROFILER_HUB] = m_usersettings.enable_profiler_hub;
     os[JSON_KEY_SETTINGS_OTHER_REMOTE_CACHE_PATH] = m_usersettings.remote_cache_path;
     os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_MAX_ENTRIES] =
         m_usersettings.log_viewer_max_entries;
@@ -992,6 +994,11 @@ SettingsManager::DeserializeOtherSettings(jt::Json& json)
     {
         m_usersettings.log_viewer.visible =
             os[JSON_KEY_SETTINGS_OTHER_LOG_VIEWER_VISIBLE].getBool();
+    }
+    if(os[JSON_KEY_SETTINGS_OTHER_ENABLE_PROFILER_HUB].isBool())
+    {
+        m_usersettings.enable_profiler_hub =
+            os[JSON_KEY_SETTINGS_OTHER_ENABLE_PROFILER_HUB].getBool();
     }
 }
 
@@ -1280,6 +1287,9 @@ SettingsManager::SerializeAssistantSettings(jt::Json& json)
     }
     as[JSON_KEY_SETTINGS_ASSISTANT_ACTIVE] =
         static_cast<int>(m_usersettings.assistant.active);
+    // Present from the first save of this build on, so a model the user later
+    // chooses with the old built-in name is not cleared on the next load.
+    as[JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL] = true;
 }
 
 // Also upgrades the pre-provider single-endpoint shape.
@@ -1402,7 +1412,34 @@ SettingsManager::DeserializeAssistantSettings(jt::Json& json)
             m_usersettings.assistant.active = static_cast<size_t>(active);
         }
     }
-    return url_cleaned;
+
+    // Earlier builds assigned this in the provider struct and always wrote it
+    // out, so an upgrade would keep sending a name this build did not choose.
+    // The flag is written on the next save, and a later choice of the same
+    // name is kept.
+    bool dropped_builtin_model = false;
+    const bool builtin_already_cleared =
+        as[JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL].isBool() &&
+        as[JSON_KEY_SETTINGS_ASSISTANT_CLEARED_BUILTIN_MODEL].getBool();
+    if(!builtin_already_cleared)
+    {
+        constexpr char retired_default_model[] = "gpt-5.6-luna";
+        for(AssistantProvider& provider : m_usersettings.assistant.providers)
+        {
+            if(provider.model != retired_default_model)
+            {
+                continue;
+            }
+            spdlog::warn(
+                "Cleared the Ask Optiq model \"{}\" on endpoint \"{}\". Earlier "
+                "builds saved that name on their own. Set the model from the "
+                "Ask Optiq header.",
+                retired_default_model, provider.name);
+            provider.model.clear();
+            dropped_builtin_model = true;
+        }
+    }
+    return url_cleaned || dropped_builtin_model;
 }
 
 const AssistantProvider*
@@ -1420,11 +1457,16 @@ void
 SettingsManager::SetActiveAssistantModel(const std::string& model)
 {
     std::vector<AssistantProvider>& providers = m_usersettings.assistant.providers;
-    if(model.empty() || m_usersettings.assistant.active >= providers.size())
+    if(m_usersettings.assistant.active >= providers.size())
     {
         return;
     }
-    providers[m_usersettings.assistant.active].model = model;
+    AssistantProvider& provider = providers[m_usersettings.assistant.active];
+    if(provider.model == model)
+    {
+        return;
+    }
+    provider.model = model;
     SaveSettingsJson();
 }
 

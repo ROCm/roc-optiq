@@ -146,6 +146,8 @@ set(_prev_build_examples ${BUILD_EXAMPLES})
 if (CRYPTO_BACKEND STREQUAL "mbedTLS")
 
 	unset(ROCPROFVIS_OPENSSL_VERSION_MAJOR CACHE)
+	# libssh2's suite shells out to docker. Keep it out of the app's ctest run.
+	set(BUILD_TESTING OFF)
 	set(CRYPTO_BACKEND mbedTLS CACHE STRING "" FORCE)
 
     	set(ENABLE_MBEDTLS ON CACHE BOOL "" FORCE)

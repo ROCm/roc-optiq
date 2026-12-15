@@ -56,17 +56,11 @@ private:
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
     void RenderAssistantSettings();
     void ResetAssistantOptions();
-    // Writes the pending key edits to the credential store, or drops them.
-    void ApplyAssistantTokenEdits();
-    void DiscardAssistantTokenEdits();
-    // Name of the saved endpoint, used to key its stored API key.
-    std::string ActiveAssistantProviderName() const;
+    // Applies the draft endpoint and key on OK, or drops both on Cancel.
+    void ApplyAssistantEdits();
+    void DiscardAssistantEdits();
     // True when OK will treat the edited URL as another host and remove the key.
     bool AssistantOriginChanged() const;
-    // Looks up the models of the endpoint as this page has it, with the key OK
-    // would save. `saved_settings` is true only before editing or after
-    // OK/Cancel, when the stored key is known to belong to this URL.
-    void RequestAssistantModels(bool saved_settings = false);
 #endif
     void StealChord(HotkeyActionId from, ImGuiKeyChord chord);
 
@@ -95,10 +89,9 @@ private:
     std::array<HotkeyBinding, kHotkeyActionCount> m_hotkeys_initial;
 
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-    // Key edits are held here and applied on OK, like every other page. The
-    // draft is the replacement key, and the orphan list names endpoints whose
-    // configuration Reset threw away - their saved keys have to go with them,
-    // or they linger in the credential store with nothing pointing at them.
+    // Ask Optiq only sees the accepted endpoint. The orphan list names
+    // endpoints dropped by Reset whose saved keys must be removed on OK.
+    AssistantSettings        m_assistant_draft;
     std::string              m_assistant_token_draft;
     std::vector<std::string> m_assistant_orphaned_providers;
     bool                     m_assistant_show_token  = false;

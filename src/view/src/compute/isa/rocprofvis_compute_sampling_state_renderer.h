@@ -35,7 +35,10 @@ public:
     enum class CodePane : uint32_t
     {
         kIsa,
-        kSource
+        // Source lines aggregated from the current kernel's instructions.
+        kSource,
+        // Source lines showing the trace's stored whole-workload states.
+        kSourceWorkload
     };
 
     enum class Metric : uint32_t

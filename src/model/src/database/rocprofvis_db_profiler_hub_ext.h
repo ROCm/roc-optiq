@@ -6,9 +6,11 @@
 #ifdef ROCPROFVIS_PROFILER_HUB_ENABLED
 
 #include "rocprofvis_c_interface_types.h"
+#include "rocprofvis_common_types.h"
 #include <cstddef>
 #include <cstdint>
 #include <profiler-hub/c/profiler_hub.h>
+#include <vector>
 
 namespace RocProfVis
 {
@@ -25,7 +27,20 @@ public:
                        rocprofvis_dm_event_operation_t operation, uint32_t db_instance,
                        uint64_t origin_timestamp);
 
-    bool AddTrack(uint32_t track_id, const ph_event_data_t& event);
+    /** A track the event is drawn on and its level there (depth - 1). A stream
+     *  track is reported separately from the queue or thread track. */
+    struct placement_t
+    {
+        uint32_t track_id;
+        uint32_t level;
+        bool     stream;
+    };
+
+    /** Writes the track and level records, then the common event data. When the
+     *  hub gave no placement, only @p fallback_track_id is written and the view
+     *  keeps the level it read from the timeline. */
+    bool AddTrack(const std::vector<placement_t>& placements, uint32_t fallback_track_id,
+                  const ph_event_data_t& event);
     bool AddRegion(const ph_region_details_t& region);
     bool AddKernelDispatch(const ph_kernel_dispatch_details_t& kernel);
     bool AddMemoryCopy(const ph_memory_copy_details_t& copy);
@@ -48,6 +63,9 @@ private:
         ph_optional_uint64_t value;
     };
 
+    bool AddPlacement(const placement_t& placement);
+    bool AddTrackRecord(const char* name, uint64_t value,
+                        rocprofvis_event_data_category_enum_t category_enum);
     bool AddInt(const char* category, const char* name, uint64_t value);
     bool AddText(const char* category, const char* name, const char* value);
     bool AddOptional(const char* category, const char* name, ph_optional_uint64_t value);

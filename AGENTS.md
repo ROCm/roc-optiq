@@ -1,79 +1,43 @@
-# AGENTS.md - ROCm Optiq
+# ROCm Optiq
 
-ROCm Optiq (`roc-optiq`) is a desktop viewer for ROCm profiler traces (`.db`, `.rpd`, `.rpv`). It is C++17 with C11 public library headers; the UI is Dear ImGui (immediate mode) on GLFW with Vulkan or OpenGL.
+`roc-optiq` is a C++17 desktop viewer for ROCm traces (`.db`, `.rpd`, `.rpv`) using Dear ImGui and GLFW. Keep public library APIs C11-compatible.
 
-`CODING.md` is the style authority and wins over these files. `BUILDING.md` covers per-platform setup, `PYTHON.md` the script API, `src/model/README.md` the model C API, and `CONTRIBUTING.md` the human contribution process. If these files disagree with the code, the code wins; fix the file in the same change.
+## Where changes belong
 
-Each layer keeps its own rules in an `AGENTS.md` beside its code: `src/view/`, `src/controller/`, `src/model/`, and `src/python/`, plus the feature folders `src/view/src/agenticprofiling/`, `profiler/`, and `remote/`. Cursor loads them when you work with files in that directory; if the one for code you are changing is not already in your context, read it first. UI tests in `src/app/test/` follow `src/view/AGENTS.md`.
+These rules apply repo-wide. Read the linked `AGENTS.md` files for the layers and features you change if they aren't already in context.
 
-## Core rules (non-negotiable)
+Keep calls flowing `app` → `view` → `controller` → `model` through the next layer's public `inc/` headers. The app enters the UI through [rocprofvis_view_module.h](src/view/inc/rocprofvis_view_module.h).
 
-- Calls flow `app` -> `view` -> `controller` -> `model`, each only through the next layer's public `inc/` headers.
-- No exceptions: return error codes such as `rocprofvis_result_t`; nothing throws across `extern "C"`.
-- No ad-hoc threads: start async work only through the layer's own mechanism, described in its `AGENTS.md`.
-- Human approval before a model-written script runs is the security boundary; the Python allowlist is not a sandbox (`src/python/AGENTS.md`).
-- Secrets (SSH passwords, API keys) go only through `SecretStore`; never log them or write them to JSON.
-- Don't edit `thirdparty/` (`thirdparty/CMakeLists.txt` is ours) or the generated headers listed under Layers.
+- [View](src/view/AGENTS.md) (`src/view/` and `src/app/test/`): fetch trace data through `DataProvider` and the controller C API. Never query SQLite or call model functions from the UI.
+  - For [Ask Optiq](src/view/src/agenticprofiling/AGENTS.md), [profiler launch](src/view/src/profiler/AGENTS.md) or [remote/SSH](src/view/src/remote/AGENTS.md), also follow the feature guide.
+- [Controller](src/controller/AGENTS.md): owns trace lifetimes, jobs and caches. Keep `src/controller/src/` private. Use the model's query builders instead of writing SQL.
+- [Model](src/model/AGENTS.md): owns trace I/O, SQLite and the in-memory data model. See the [model API](src/model/README.md).
+- [Python](src/python/AGENTS.md): applies to the runtime, `src/controller/src/python/` bindings and changes to the [script API](PYTHON.md). The runtime must not depend on the controller.
 
-## Build, test, run
+## Implementation rules
+
+- Plan non-trivial changes and their tests. Reuse existing helpers, types and service instances. New APIs and settings need a production caller; keep fakes in tests.
+- Use the layer's existing async mechanism. Don't start ad hoc threads.
+- Return status codes such as `rocprofvis_result_t`; don't throw exceptions. A failed lookup by ID or name is an error. A successful query with no rows is not.
+- Report unknown enum values with `kRocProfVisResultInvalidEnum` or an error log. Handle invalid values after exhaustive switches so the compiler can flag missing cases.
+- Use `spdlog` for logging and `ROCPROFVIS_ASSERT` for invariants. Its condition can run twice; handle recoverable failures explicitly.
+- Store API keys and SSH credentials only in `SecretStore`, never in logs or JSON. Require human approval before running model-written scripts. The Python allowlist is not a sandbox.
+- Follow [CODING.md](CODING.md) over legacy style. Add the AMD/MIT header to new source files. Use `git clang-format` on changed lines only.
+- Don't edit `thirdparty/` except `thirdparty/CMakeLists.txt`. Change build inputs, not generated headers (`rocprofvis_version.h`, `rocprofvis_icon_data.h`, `rocprofvis_memory_chart_layouts_generated.h`).
+
+## Build and test
+
+See [BUILDING.md](BUILDING.md) for prerequisites. From the repo root, substitute `linux-debug` or `x64-debug` for `macos-debug` as needed. On Windows add `--config Debug` to the build and `-C Debug` to CTest.
 
 ```sh
-git submodule update --init --recursive
-cmake --preset macos-debug                     # or linux-debug, x64-debug (Windows), *-release
-cmake --build build/macos-debug --parallel 8   # add --target <name> to build one binary
-ctest --test-dir build/macos-debug --output-on-failure -R 'roc-optiq|datamodel'   # Windows adds -C Debug
-build/macos-debug/roc-optiq.app/Contents/MacOS/roc-optiq -f sample/rocpd-transpose.db
+git submodule update --init --recursive  # for a non-recursive clone
+cmake --preset macos-debug -DBUILD_TESTING=ON
+cmake --build build/macos-debug --parallel 8
+ctest --test-dir build/macos-debug --output-on-failure --no-tests=error -R '^(roc-optiq|datamodel)-'
 ```
 
-- The `-R` filter skips about 60 third-party suites. To iterate on one case, run its binary from the repo root with a Catch2 name filter, e.g. `build/macos-debug/src/controller/roc-optiq-controller-system-tests --input_file sample/rocpd-transpose.db "Memory Manager LRU Eviction"`. Model binaries are in `build/<preset>/src/model/`, view ones in `build/<preset>/`, and test logs in `build/<preset>/Testing/Temporary/`.
-- Catch2 tests live in `src/model/src/tests/`, `src/controller/tests/`, and `src/view/test/`. Fixtures in `sample/`: `trace_70b_1024_32.rpd` and `rocpd-transpose.db` are system traces, `rocprof_compute_23ed6f36.db` is a compute trace.
-- The app is `build/<preset>/roc-optiq` on Linux and `build\x64-debug\Debug\roc-optiq.exe` on Windows; `-b opengl` forces the OpenGL backend. Logs: macOS `~/Library/Logs/ROCm-Optiq/`, Linux `~/.config/rocm-optiq/`, Windows `%LOCALAPPDATA%\AMD\ROCm-Optiq\` (`roc-optiq.debug.log` in debug builds).
-- In-development features (profiler launch, remote/SSH, Ask Optiq, scripting, trace compare, multi-window) are off by default, and code behind `#ifdef ROCPROFVIS_ENABLE_*` is not compiled unless enabled. Configure with `-DROCPROFVIS_ENABLE_EXPERIMENTAL=ON` (or one `-DROCPROFVIS_ENABLE_<X>=ON`) before editing it, or a green build proves nothing. `ROCPROFVIS_DEVELOPER_MODE` is on only in the Windows and macOS debug presets. New in-development options default to `${ROCPROFVIS_EXPERIMENTAL_DEFAULT}`. UI tests need `-DROCPROFVIS_ENABLE_UI_TESTS=ON`.
-- Format only the lines you change, with `git clang-format` (`pip install clang-format` provides it; config `src/.clang-format`, lint `src/.clang-tidy`). Never format whole files: most predate the config, and formatting one rewrites hundreds of unrelated lines.
-
-## Layers
-
-| Path | Owns |
-|---|---|
-| `src/app/` | GLFW shell, CLI, renderer backend. Uses only `src/view/inc/rocprofvis_view_module.h`. |
-| `src/view/` | All UI (`RocProfVis::View`). Reaches the controller only through its C ABI; trace data goes through `DataProvider`. |
-| `src/controller/` | C11 ABI in `inc/`, C++ in `src/` (`RocProfVis::Controller`): trace lifecycle, async jobs, LOD cache, memory budget. `src/` is a PRIVATE include dir. |
-| `src/model/` | SQLite trace I/O, query builders, in-memory data model (`RocProfVis::DataModel`). |
-| `src/python/` | Embedded CPython for scripts. Must not link or include the controller. |
-| `src/core/` | `ROCPROFVIS_ASSERT` and profiling markers. |
-| `thirdparty/` | Vendored libraries and submodules. |
-
-The view never touches SQLite or trace files and never calls model functions (`rocprofvis_dm_*`, `rocprofvis_db_*`); it shares only a few type definitions from `rocprofvis_c_interface_types.h`. The controller never writes SQL; it calls the model's query builders. Lower layers never include view headers.
-
-Three headers are generated by the build (and gitignored), so edit their sources instead: `src/app/inc/rocprofvis_version.h` comes from `resources/version.h.in` (version numbers are at the top of `CMakeLists.txt`), `src/view/src/icons/rocprofvis_icon_data.h` from `thirdparty/ionicons/fonts/ionicons.ttf`, and `src/view/src/compute/rocprofvis_memory_chart_layouts_generated.h` from `resources/memory_chart/*.json`.
-
-## Design rules
-
-- Plan non-trivial work before writing it. Keep the plan proportional to the change and include how you will verify it.
-- Reuse before writing: search for an existing helper, widget, type, or enum before adding one; each layer's `AGENTS.md` lists where its helpers live. If nothing fits, add the generic part beside the closest existing helper and keep only the feature-specific code in your module.
-- Less code: delete what your change makes unnecessary, write only what the current use needs, and leave files no larger than they must be.
-- Build only what a real caller uses: every new field, enum value, parameter, and setting has a reader in production code in the same PR. Code that only tests call is not finished.
-- One concept, one type: before adding an enum or struct, search for one with the same meaning. Mapping an enum across the C ABI is fine; inside one layer, a function that maps one enum 1:1 onto another means one of them should not exist.
-- No stand-ins in production: no stub, fake, or second instance to get past a wiring problem. Share the instance the rest of the program uses; if you can't, stop and flag it as separate work. Fakes and mocks live in tests.
-- No silent acceptance: a lookup by ID or name that finds nothing is an error (an empty query or time range is still a success). Never turn a failed call into a zero or default that looks like real data. Offer users values from an allow-list of what the app handles.
-- Unreachable cases fail loudly: a value a `switch` does not handle is reported, by returning `kRocProfVisResultInvalidEnum` (`UnhandledProperty(property)` in a handle) or logging an error where nothing is returned. Never a silent no-op. When the switch lists every enum value, report the rest after it rather than in a `default:`, so Clang still warns when someone adds a value.
-
-## Style rules most often missed
-
-- From `CODING.md`: `auto` only for iterators or when the type is on the right-hand side; always braces, on their own line; `nullptr`; fixed-width integers; named `constexpr` constants instead of magic numbers; no `using` in headers.
-- Names: files `rocprofvis_<module>_<name>.h/.cpp`; classes and methods `UpperCamelCase`; members `m_`, statics `s_`, globals `g_`; free functions and parameters `lower_snake`; enum-class values `kName`; constants `UPPER_SNAKE`.
-- Match the style and helpers of the file you edit, but don't copy a habit from older code that breaks `CODING.md`.
-- New `src/` files start with `// Copyright Advanced Micro Devices, Inc.` then `// SPDX-License-Identifier: MIT`.
-- Log with `spdlog`, never `std::cout` or `printf`. Assert invariants with `ROCPROFVIS_ASSERT`, never `assert`. It compiles away in release builds and evaluates its condition twice in debug, so keep calls with side effects out of it, and handle failures that can really happen with an `if` or `ROCPROFVIS_ASSERT_RETURN`.
-- Comment why, not what. No commented-out code, edit narration, or AI markers.
-
-## Tests
-
-- New logic and new public ABI get a test in the same PR; a change spanning model and controller updates both suites.
-- A test checks what its name says: a test of a filter or branch includes an input that takes the other path. Call the function once, store the result, then assert on it.
-
-## Pull requests
-
-- Add user-visible changes to the unreleased section of `CHANGES.md`, and update `docs/` or `README.md` when a workflow changes.
-- Titles are a plain imperative sentence, prefixed with the Jira key when there is one (`[AIPROFVIS-123] Render Markdown in Ask Optiq replies`).
-- Keep each change focused (`CONTRIBUTING.md`). Structural fixes, such as splitting `DataProvider` or making event subscriptions unsubscribe themselves, are their own PRs, not drive-bys.
+- Enable the feature you're changing or its code may not compile into the build. `-DROCPROFVIS_ENABLE_EXPERIMENTAL=ON` sets defaults; cached options still win. Profiler Hub and UI tests have separate switches.
+- For focused checks, build with `--target <target>` and narrow CTest's `-R`. For manual runs, pass `-f` a copy of a trace from `sample/`; opening it can write cached tables.
+- Test new logic and public API changes, including the failure or excluded case. Changes spanning controller and model need coverage in both suites.
+- Record user-visible changes under the unreleased version in [CHANGES.md](CHANGES.md). Update docs for workflow changes.
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md). Use imperative PR titles prefixed by the Jira key when available.

@@ -1,8 +1,10 @@
-# AGENTS.md - src/python (embedded CPython for scripts)
+# Embedded Python and script bindings
 
-Use this when changing the script runtime or what scripts can reach. The root `AGENTS.md` still applies; the user-facing script API is `PYTHON.md`.
+Scripts run inside the Optiq process. Human approval before a model-written script runs is the security boundary. The import allowlist, reduced builtins and source checks are not a sandbox.
 
-- Human approval before a model-written script runs is the security boundary. The import allowlist (`ALLOWLISTED_MODULES`), the builtin set (`SAFE_BUILTIN_NAMES`), and the source screen in `src/python/src/rocprofvis_python_runtime.cpp` are defense in depth with known bypasses (`operator.attrgetter`), not a sandbox. Never describe them as containment.
-- Never expose anything that evaluates code or reads attributes by string (`getattr`, `eval`, `__import__`). Keep the builtins coherent with the allowlist: a `class` statement needs `__build_class__`, so `dataclasses` and `enum` break without it.
-- When you allow a module or builtin, add a test for each promise in `src/controller/tests/rocprofvis_controller_script_tests.cpp` (build with `-DROCPROFVIS_ENABLE_SCRIPTING=ON`).
-- This library links only `roc-optiq-core`, `spdlog`, and libpython, never the controller. The bindings in `src/controller/src/python/` call only the public C ABI.
+- Keep approval in the [script editor](../view/src/widgets/rocprofvis_script_editor.cpp). `ScriptEditor::ProposeScript` must leave the script pending until the user decides.
+- Keep CPython initialization and restrictions in the [runtime](src/rocprofvis_python_runtime.cpp). The [controller bindings](../controller/src/python/) expose trace data through the controller's public C API, never SQLite or UI objects.
+- When changing `ALLOWLISTED_MODULES` or `SAFE_BUILTIN_NAMES`, check their dependencies together. For example, scripts defining dataclasses need `__build_class__`. Don't expose unrestricted imports, dynamic code evaluation or attribute lookup by name.
+- Update [PYTHON.md](../../PYTHON.md) for script API changes and cover allowed and rejected cases in [script tests](../controller/tests/rocprofvis_controller_script_tests.cpp).
+
+Configure with `-DROCPROFVIS_ENABLE_SCRIPTING=ON`, build `roc-optiq-controller-script-tests` and run it via CTest so it gets the required system trace.

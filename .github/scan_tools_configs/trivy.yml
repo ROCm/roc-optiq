@@ -21,3 +21,5 @@ scan:
     - dist
     - node_modules
     - __pycache__
+    # Vendored third-party code (e.g. perfetto's Dockerfile) is not ours to patch.
+    - thirdparty

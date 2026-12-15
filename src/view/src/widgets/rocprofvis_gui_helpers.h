@@ -248,6 +248,16 @@ CopyableTextUnformatted(
     std::function<void(const char* value_to_copy)> menu_func   = nullptr,
     const TextColorRange*                          color_range = nullptr);
 
+// Widest a tooltip holding a whole cell value grows before it wraps.
+inline constexpr float CELL_TOOLTIP_MAX_WIDTH = 600.0f;
+
+// A table cell's CopyableTextUnformatted, cut with TEXT_ELLIPSIS to the width left
+// on the line. Hovering shows the whole text, and tooltip_extra when it is given,
+// in one tooltip. Returns true when the text is clicked.
+bool
+CopyableElidedText(const std::string& text, std::string_view unique_id,
+                   const std::string* tooltip_extra = nullptr);
+
 // Renders a selectable menu item with an icon (from the icon font) followed by a text label.
 // Returns true when clicked. Intended for use inside BeginPopup/BeginPopupContextItem blocks.
 // Pass selected = true to show a trailing check mark (e.g. radio-style option groups).

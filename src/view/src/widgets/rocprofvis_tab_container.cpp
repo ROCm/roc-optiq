@@ -25,6 +25,9 @@ inline constexpr float TAB_MAX_WIDTH         = 240.0f; // max tab width
 inline constexpr float TAB_CLOSE_SIZE_RATIO  = 0.5f;   // close glyph size as a fraction of the font
 inline constexpr float TAB_CLOSE_HIT_PADDING = 10.0f;  // extra width reserved for the close button
 inline constexpr float TAB_CARET_SIZE_RATIO  = 0.6f;   // group caret size as a fraction of the font
+// ImGui ids a tab by its label. Iding it by m_id instead keeps the tab selected
+// when SetTabLabel changes what it shows.
+constexpr const char* TAB_ITEM_ID_SEPARATOR = "###";
 
 TabContainer::TabContainer()
 : m_active_tab_index(s_invalid_index)
@@ -253,12 +256,12 @@ TabContainer::RenderTabStrip()
         // Body hitbox (excludes the close-button region so they do not overlap).
         float body_w = tab.m_can_close ? (w - close_w) : w;
         ImGui::SetCursorScreenPos(ImVec2(x0, y0));
-        // The button is keyed by the visible label under the tab id, as ImGui's own
-        // tab bar does, so UI tests can address a tab by its label.
+        // The button is keyed "label###id" under the tab id, as tabs were in ImGui's
+        // tab bar, so UI tests can address a tab by "###id" whatever its label.
         ImGui::PushID(("##tab_" + tab.m_id).c_str());
         ImGui::BeginDisabled(!tab.m_enabled);
-        ImGui::InvisibleButton(tab.m_label.empty() ? "##tab" : tab.m_label.c_str(),
-                               ImVec2(body_w, tab_h));
+        const std::string button_id = tab.m_label + TAB_ITEM_ID_SEPARATOR + tab.m_id;
+        ImGui::InvisibleButton(button_id.c_str(), ImVec2(body_w, tab_h));
         ImGui::EndDisabled();
         ImGui::PopID();
         bool hovered = tab.m_enabled && ImGui::IsItemHovered();

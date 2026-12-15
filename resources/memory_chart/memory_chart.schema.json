@@ -6,11 +6,54 @@
     "required": ["version", "blocks"],
     "additionalProperties": false,
     "properties": {
-        "version": { "type": "integer", "minimum": 1 },
+        "version": {
+            "description": "Layout version. Only the major number matters: 1 and \"1.0.0\" are both version 1.",
+            "oneOf": [
+                { "type": "integer", "minimum": 1 },
+                { "type": "string", "pattern": "^[1-9][0-9]*(\\.[0-9]+)*$" }
+            ]
+        },
+        "scope": {
+            "description": "Labelled brackets drawn above the main row, each spanning a range of columns. Version 1 uses the split form; later versions use the column-range form.",
+            "oneOf": [
+                { "$ref": "#/definitions/splitScope" },
+                { "type": "array", "items": { "$ref": "#/definitions/columnScope" } }
+            ]
+        },
         "blocks": { "type": "array", "items": { "$ref": "#/definitions/block" } },
         "arrows": { "type": "array", "items": { "$ref": "#/definitions/arrow" } }
     },
     "definitions": {
+        "splitScope": {
+            "description": "Version 1 scope. Each split block starts the next label's columns; the first label starts at the leftmost column and the last runs to the rightmost.",
+            "type": "object",
+            "required": ["labels"],
+            "additionalProperties": false,
+            "properties": {
+                "labels": { "type": "array", "items": { "type": "string" } },
+                "split": {
+                    "oneOf": [
+                        { "$ref": "#/definitions/blockId" },
+                        { "type": "array", "items": { "$ref": "#/definitions/blockId" } }
+                    ]
+                }
+            }
+        },
+        "columnScope": {
+            "description": "Scope over an inclusive column range, used from version 2.",
+            "type": "object",
+            "required": ["columns"],
+            "additionalProperties": false,
+            "properties": {
+                "label": { "type": "string" },
+                "columns": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "minItems": 2,
+                    "maxItems": 2
+                }
+            }
+        },
         "blockId": {
             "description": "Unique, readable block id that arrows use to name their endpoints (e.g. 'l2', 'data_fabric'). Must be a non-empty string; numeric ids are rejected. Ids are unique across the whole layout, including nested children.",
             "type": "string",
@@ -71,7 +114,11 @@
                 },
                 "title": { "type": "string" },
                 "category": { "$ref": "#/definitions/category" },
-                "note": { "type": "string" }
+                "note": { "type": "string" },
+                "group": {
+                    "type": "string",
+                    "description": "Arrows between neighbouring columns that share a group name are drawn inside one box titled with it."
+                }
             }
         }
     }

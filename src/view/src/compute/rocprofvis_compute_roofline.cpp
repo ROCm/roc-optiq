@@ -55,22 +55,34 @@ constexpr const char* DISPLAY_NAMES_CEILING_BANDWIDTH[] = {
     "Peak L2",   // kRPVControllerRooflineCeilingTypeBandwidthL2
     "Peak L1",   // kRPVControllerRooflineCeilingTypeBandwidthL1
     "Peak LDS",  // kRPVControllerRooflineCeilingTypeBandwidthLDS
+    "Peak L0",   // kRPVControllerRooflineCeilingTypeBandwidthL0
 };
+static_assert(sizeof(DISPLAY_NAMES_CEILING_BANDWIDTH) /
+                      sizeof(DISPLAY_NAMES_CEILING_BANDWIDTH[0]) ==
+                  __KRPVControllerRooflineCeilingBandwidthTypeLast,
+              "One display name per roofline bandwidth ceiling.");
 constexpr const std::pair<const char*, ImPlotMarker> DISPLAY_PROPS_KERNEL_INTENSITY[] = {
     { "HBM Intensity",
       ImPlotMarker_Circle },  // kRPVControllerRooflineKernelIntensityTypeHBM
     { "L2 Intensity",
       ImPlotMarker_Square },  // kRPVControllerRooflineKernelIntensityTypeL2
     { "L1 Intensity",
-      ImPlotMarker_Diamond },             // kRPVControllerRooflineKernelIntensityTypeL1
-    { "LDS Intensity", ImPlotMarker_Up }  // kRPVControllerRooflineKernelIntensityTypeLDS
+      ImPlotMarker_Diamond },              // kRPVControllerRooflineKernelIntensityTypeL1
+    { "LDS Intensity", ImPlotMarker_Up },  // kRPVControllerRooflineKernelIntensityTypeLDS
+    { "L0 Intensity",
+      ImPlotMarker_Down }  // kRPVControllerRooflineKernelIntensityTypeL0
 };
+static_assert(sizeof(DISPLAY_PROPS_KERNEL_INTENSITY) /
+                      sizeof(DISPLAY_PROPS_KERNEL_INTENSITY[0]) ==
+                  __kRPVControllerRooflineKernelIntensityTypeLast,
+              "One marker per roofline kernel intensity.");
 constexpr const char* DISPLAY_NAMES_FILTER_BANDWIDTH[] = {
     "All",  // FilterModel::BandwidthType::All
     "HBM",  // FilterModel::BandwidthType::HBM
     "L2",   // FilterModel::BandwidthType::L2
     "L1",   // FilterModel::BandwidthType::L1
-    "LDS"   // FilterModel::BandwidthType::LDS
+    "LDS",  // FilterModel::BandwidthType::LDS
+    "L0"    // FilterModel::BandwidthType::L0
 };
 constexpr const char* DISPLAY_NAMES_FILTER_COMPUTE[] = {
     "All",   // FilterModel::ComputeType::All
@@ -128,6 +140,10 @@ Roofline::Roofline(DataProvider& data_provider, Mode mode)
 , m_data_provider(data_provider)
 , m_settings(SettingsManager::GetInstance())
 {
+    static_assert(sizeof(DISPLAY_NAMES_FILTER_BANDWIDTH) /
+                          sizeof(DISPLAY_NAMES_FILTER_BANDWIDTH[0]) ==
+                      FilterModel::BandwidthType::BandwidthTypeUnknown,
+                  "One filter name per roofline bandwidth level.");
     m_widget_name = GenUniqueName("roofline");
     m_items.resize(static_cast<size_t>(__KRPVControllerRooflineCeilingComputeTypeLast +
                                        __KRPVControllerRooflineCeilingBandwidthTypeLast));
@@ -181,7 +197,8 @@ Roofline::Roofline(DataProvider& data_provider, Mode mode)
         { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::HBM], {} },
         { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::L2], {} },
         { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::L1], {} },
-        { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::LDS], {} }
+        { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::LDS], {} },
+        { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::L0], {} }
     };
     m_filters_intensity_kernel    = { { "All", {} } };
     m_filters_intensity_bandwidth = {
@@ -190,7 +207,8 @@ Roofline::Roofline(DataProvider& data_provider, Mode mode)
         { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::HBM], {} },
         { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::L2], {} },
         { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::L1], {} },
-        { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::LDS], {} }
+        { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::LDS], {} },
+        { DISPLAY_NAMES_FILTER_BANDWIDTH[FilterModel::BandwidthType::L0], {} }
     };
 }
 
@@ -1463,6 +1481,15 @@ Roofline::RenderMenus(ImVec2 region, ImVec2 plot_pos, ImVec2 plot_size,
                                         color);
                                     break;
                                 }
+                                case ImPlotMarker_Down:
+                                {
+                                    ImGui::GetWindowDrawList()->AddTriangleFilled(
+                                        icon_center + ImVec2(0.0f, icon_radius),
+                                        icon_center + ImVec2(icon_radius, -icon_radius),
+                                        icon_center + ImVec2(-icon_radius, -icon_radius),
+                                        color);
+                                    break;
+                                }
                             }
                             break;
                         }
@@ -2068,6 +2095,11 @@ Roofline::FilterBandwidthType(
             filter_type = FilterModel::BandwidthType::LDS;
             break;
         }
+        case kRPVControllerRooflineCeilingTypeBandwidthL0:
+        {
+            filter_type = FilterModel::BandwidthType::L0;
+            break;
+        }
         default:
         {
             filter_type = Roofline::FilterModel::BandwidthType::BandwidthTypeUnknown;
@@ -2102,6 +2134,11 @@ Roofline::FilterBandwidthType(
         case kRPVControllerRooflineKernelIntensityTypeLDS:
         {
             filter_type = FilterModel::BandwidthType::LDS;
+            break;
+        }
+        case kRPVControllerRooflineKernelIntensityTypeL0:
+        {
+            filter_type = FilterModel::BandwidthType::L0;
             break;
         }
         default:

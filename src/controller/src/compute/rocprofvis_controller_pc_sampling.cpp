@@ -345,6 +345,15 @@ rocprofvis_result_t PcSampling::GetUInt64(rocprofvis_property_t property, uint64
                 }
                 break;
             }
+            case kRPVControllerPCSamplingPcSampleStateSourceLineUuid:
+            {
+                if(index < m_pc_sample_states.size())
+                {
+                    *value = m_pc_sample_states[index].source_line_uuid;
+                    result = kRocProfVisResultSuccess;
+                }
+                break;
+            }
             case kRPVControllerPCSamplingPcSampleStateDispatchUuid:
             {
                 if(index < m_pc_sample_states.size())
@@ -806,6 +815,15 @@ rocprofvis_result_t PcSampling::SetUInt64(rocprofvis_property_t property, uint64
             if(index < m_pc_sample_states.size())
             {
                 m_pc_sample_states[index].instruction_uuid = value;
+                result = kRocProfVisResultSuccess;
+            }
+            break;
+        }
+        case kRPVControllerPCSamplingPcSampleStateSourceLineUuid:
+        {
+            if(index < m_pc_sample_states.size())
+            {
+                m_pc_sample_states[index].source_line_uuid = value;
                 result = kRocProfVisResultSuccess;
             }
             break;
@@ -1414,6 +1432,12 @@ bool PcSampling::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, roc
         case kRPVComputeColumnPcSampleStateInstructionUuid:
         {
             property = kRPVControllerPCSamplingPcSampleStateInstructionUuid;
+            type = kRPVControllerPrimitiveTypeUInt64;
+            break;
+        }
+        case kRPVComputeColumnPcSampleStateSourceLineUuid:
+        {
+            property = kRPVControllerPCSamplingPcSampleStateSourceLineUuid;
             type = kRPVControllerPrimitiveTypeUInt64;
             break;
         }

@@ -420,7 +420,7 @@ EndTooltipStyled()
 
 bool
 ElidedText(const char* text, float available_width, float tooltip_width,
-           Alignment alignment, bool imgui_AlignTextToFramePadding)
+           Alignment alignment, bool imgui_AlignTextToFramePadding, bool elide_left)
 {
     ImGuiStyle       style      = ImGui::GetStyle();
     SettingsManager& settings   = SettingsManager::GetInstance();
@@ -437,7 +437,8 @@ ElidedText(const char* text, float available_width, float tooltip_width,
                                                   : ImGui::GetTextLineHeight()),
                       ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs |
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                          ImGuiWindowFlags_NoScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
 
     if(imgui_AlignTextToFramePadding)
     {
@@ -445,11 +446,22 @@ ElidedText(const char* text, float available_width, float tooltip_width,
     }
     if(elide)
     {
-        ImGui::PushClipRect(
-            ImGui::GetCursorScreenPos(),
-            ImGui::GetCursorScreenPos() +
-                ImVec2(available_width - elide_size.x, ImGui::GetFrameHeight()),
-            true);
+        if(elide_left)
+        {
+            ImGui::PushClipRect(ImGui::GetCursorScreenPos() + ImVec2(elide_size.x, 0.0f),
+                                ImGui::GetCursorScreenPos() +
+                                    ImVec2(available_width, ImGui::GetFrameHeight()),
+                                true);
+            ImGui::SetCursorPosX(-text_width + available_width);
+        }
+        else
+        {
+            ImGui::PushClipRect(
+                ImGui::GetCursorScreenPos(),
+                ImGui::GetCursorScreenPos() +
+                    ImVec2(available_width - elide_size.x, ImGui::GetFrameHeight()),
+                true);
+        }
     }
     else if(alignment == Alignment_Right)
     {
@@ -464,9 +476,18 @@ ElidedText(const char* text, float available_width, float tooltip_width,
     {
         ImGui::PopClipRect();
         ImGui::SameLine();
-        ImGui::SetCursorPosX(available_width - elide_size.x);
-        elide_pos = ImGui::GetCursorScreenPos();
-        ImGui::TextUnformatted(" [...]");
+        if(elide_left)
+        {
+            ImGui::SetCursorPosX(0.0f);
+            elide_pos = ImGui::GetCursorScreenPos();
+            ImGui::TextUnformatted("[...] ");
+        }
+        else
+        {
+            ImGui::SetCursorPosX(available_width - elide_size.x);
+            elide_pos = ImGui::GetCursorScreenPos();
+            ImGui::TextUnformatted(" [...]");
+        }
     }
     ImGui::EndChild();
     if(elide && tooltip_width > 0.0f)
@@ -635,7 +656,7 @@ PanelCardBackground(PanelCardTone tone)
 }
 }  // namespace
 
-void
+bool
 BeginPanelCard(const char* id, PanelCardTone tone, ImVec2 padding, bool bordered,
                SettingsManager* settings)
 {
@@ -657,8 +678,9 @@ BeginPanelCard(const char* id, PanelCardTone tone, ImVec2 padding, bool bordered
     {
         child_flags |= ImGuiChildFlags_Borders;
     }
-    ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), child_flags,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    return ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), child_flags,
+                             ImGuiWindowFlags_NoScrollbar |
+                                 ImGuiWindowFlags_NoScrollWithMouse);
 }
 
 void
@@ -1073,6 +1095,40 @@ CopyableTextUnformatted(const char* text, std::string_view unique_id,
     return clicked;
 }
 
+bool
+CopyableElidedText(const std::string& text, std::string_view unique_id,
+                   const std::string* tooltip_extra)
+{
+    const float       avail_width = ImGui::GetContentRegionAvail().x;
+    const bool        is_elided   = ImGui::CalcTextSize(text.c_str()).x > avail_width;
+    const std::string elided_text =
+        is_elided ? ElideWithEllipsis(text, avail_width) : std::string();
+
+    const bool clicked =
+        CopyableTextUnformatted(is_elided ? elided_text.c_str() : text.c_str(), unique_id,
+                                COPY_DATA_NOTIFICATION, false, false);
+
+    const bool has_extra = tooltip_extra && !tooltip_extra->empty();
+    if((is_elided || has_extra) && ImGui::IsItemHovered())
+    {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
+                                            ImVec2(CELL_TOOLTIP_MAX_WIDTH, FLT_MAX));
+        BeginTooltipStyled();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + CELL_TOOLTIP_MAX_WIDTH);
+        if(is_elided)
+        {
+            ImGui::TextUnformatted(text.c_str());
+        }
+        if(has_extra)
+        {
+            ImGui::TextUnformatted(tooltip_extra->c_str());
+        }
+        ImGui::PopTextWrapPos();
+        EndTooltipStyled();
+    }
+    return clicked;
+}
+
 void
 PositionCell(int col)
 {
@@ -1160,6 +1216,115 @@ AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column)
                                                     NotificationLevel::Info);
         }
     }
+}
+
+void
+RenderTechPreview()
+{
+    SettingsManager& settings = SettingsManager::GetInstance();
+
+    constexpr const char* LABEL   = "Tech Preview";
+    constexpr const char* TOOLTIP = "Tech Preview Feature.\n"
+                                    "Functionality may change.";
+
+    const ImGuiStyle& style     = ImGui::GetStyle();
+
+    ImGui::BeginGroup();
+    const ImU32 color = settings.GetColor(Colors::kTextDim);
+    ImGui::AlignTextToFramePadding();
+    PanelIcon(ICON_INFORMATION, Colors::kTextDim, &settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", LABEL);
+    ImGui::EndGroup();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        SetTooltipStyled("%s", TOOLTIP);
+    }
+}
+
+namespace
+{
+
+constexpr float kToggleHeightScale  = 0.82f;  // of frame height
+constexpr float kToggleWidthScale   = 1.75f;  // of toggle height
+constexpr float kToggleAnimSpeed    = 10.0f;
+constexpr float kToggleKnobInset    = 2.0f;   // knob padding inside the track
+
+// Linear blend between two packed colors (t in [0,1]).
+ImU32 LerpColor(ImU32 a, ImU32 b, float t)
+{
+    ImVec4 av = ImGui::ColorConvertU32ToFloat4(a);
+    ImVec4 bv = ImGui::ColorConvertU32ToFloat4(b);
+    ImVec4 cv(av.x + (bv.x - av.x) * t, av.y + (bv.y - av.y) * t,
+              av.z + (bv.z - av.z) * t, av.w + (bv.w - av.w) * t);
+    return ImGui::ColorConvertFloat4ToU32(cv);
+}
+
+}  // namespace
+
+bool ToggleSwitch(const char* label, bool* value)
+{
+    SettingsManager& settings = SettingsManager::Get();
+
+    const float frame_h = ImGui::GetFrameHeight();
+    const float height  = frame_h * kToggleHeightScale;
+    const float width   = height * kToggleWidthScale;
+    const float radius  = height * 0.5f;
+
+    ImGui::PushID(label);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##switch", ImVec2(width, frame_h));
+
+    bool hovered = ImGui::IsItemHovered();
+    bool changed = false;
+    if (ImGui::IsItemClicked())
+    {
+        *value  = !*value;
+        changed = true;
+    }
+
+    // Animate the knob/fill between states.
+    ImGuiID       id      = ImGui::GetItemID();
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    float         target  = *value ? 1.0f : 0.0f;
+    float         t       = storage->GetFloat(id, target);
+    float         step    = ImGui::GetIO().DeltaTime * kToggleAnimSpeed;
+    if (t < target) { t = std::min(t + step, target); }
+    else if (t > target) { t = std::max(t - step, target); }
+    storage->SetFloat(id, t);
+
+    const float y_off = (frame_h - height) * 0.5f;
+    ImVec2      bar_min(p.x, p.y + y_off);
+    ImVec2      bar_max(p.x + width, p.y + y_off + height);
+
+    ImU32 off_col = settings.GetColor(Colors::kBorderGray);
+    ImU32 on_col  = settings.GetColor(hovered ? Colors::kAccentHover : Colors::kAccent);
+    ImU32 bar_col = LerpColor(off_col, on_col, t);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(bar_min, bar_max, bar_col, radius);
+
+    float  knob_x = bar_min.x + radius + t * (width - 2.0f * radius);
+    ImVec2 knob_c(knob_x, bar_min.y + radius);
+    dl->AddCircleFilled(knob_c, radius - kToggleKnobInset,
+                        settings.GetColor(Colors::kTextOnAccent));
+
+    ImGui::PopID();
+
+    if (label && label[0] && label[0] != '#')
+    {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+    }
+
+    return changed;
+}
+
+float ToggleSwitchWidth()
+{
+    return ImGui::GetFrameHeight() * kToggleHeightScale * kToggleWidthScale;
 }
 
 }   // namespace View

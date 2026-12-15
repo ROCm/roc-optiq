@@ -252,8 +252,11 @@ ProjectItem::OpenTrace(std::string& file_path)
         TraceType                  trace_type   = Undefined;
         std::shared_ptr<RocWidget> view         = nullptr;
         std::string config_path = get_application_config_path(true);
-        rocprofvis_controller_t*   controller =
-            rocprofvis_controller_alloc(file_path.c_str(), config_path.c_str());
+
+        bool enable_profiler_hub =
+            SettingsManager::GetInstance().GetUserSettings().enable_profiler_hub;
+        rocprofvis_controller_t* controller = rocprofvis_controller_alloc(
+            file_path.c_str(), config_path.c_str(), enable_profiler_hub);
         if(controller)
         {
             rocprofvis_controller_object_type_t type =
@@ -327,8 +330,9 @@ ProjectItem::OpenCompare(const std::string&              project_id,
         file_ptrs.push_back(path.c_str());
     }
 
-    rocprofvis_controller_t* controller =
-        rocprofvis_controller_alloc_compare(file_ptrs.data(), file_ptrs.size());
+    std::string config_path = get_application_config_path(true);
+    rocprofvis_controller_t* controller = rocprofvis_controller_alloc_compare(
+        file_ptrs.data(), file_ptrs.size(), config_path.c_str(), false);
     if(controller)
     {
         std::shared_ptr<TraceView> trace_view = std::make_shared<TraceView>();
@@ -376,9 +380,21 @@ ProjectItem::OpenCompare(const std::string&              project_id,
 bool
 ProjectItem::JsonValidForLoad(jt::Json& json)
 {
-    jt::Json& general = json[JSON_KEY_GROUP_GENERAL];
-    return general[JSON_KEY_GENERAL_TRACE_PATH].isString() ||
-           general[JSON_KEY_GENERAL_COMPARE_FILES].isArray();
+    jt::Json& general       = json[JSON_KEY_GROUP_GENERAL];
+    jt::Json& compare_files = general[JSON_KEY_GENERAL_COMPARE_FILES];
+    if(compare_files.isArray())
+    {
+        // jt getters abort on a type mismatch, so reject non-string entries here.
+        for(jt::Json& entry : compare_files.getArray())
+        {
+            if(!entry.isString())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    return general[JSON_KEY_GENERAL_TRACE_PATH].isString();
 }
 
 void

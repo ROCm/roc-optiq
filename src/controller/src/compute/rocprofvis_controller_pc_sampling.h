@@ -93,10 +93,13 @@ private:
         uint64_t source_file_uuid             = 0;
         uint64_t frame_index                  = 0;
     };
+    // A state belongs to exactly one owner: an instruction of the kernel or a
+    // source line aggregated over the whole workload. The other ID stays 0.
     struct PcSampleState
     {
         uint64_t pc_sample_state_uuid    = 0;
         uint64_t instruction_uuid        = 0;
+        uint64_t source_line_uuid        = 0;
         uint64_t total_count             = 0;
         std::optional<uint64_t> issue_count;
         std::optional<uint64_t> stall_count;

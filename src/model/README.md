@@ -50,13 +50,15 @@ Database interface
   
   `param` filename path of the database file <br />
   `param` type  type enumeration, kAutodetect for automatic detection  <br />
+  `param` use_profiler_hub true to let automatic detection select the profiler hub <br />
   `return` handler to database object <br />
   `note` Currently only old rocpd schema fully supported. Working on rocprof schema <br />
   
 ``` 
 rocprofvis_dm_database_t rocprofvis_db_open_database(
                                     rocprofvis_db_filename_t, 
-                                    rocprofvis_db_type_t);
+                                    rocprofvis_db_type_t,
+                                    bool);
 ```
 
 ---
@@ -458,10 +460,21 @@ through the universal table property API. The controller is responsible for
 converting those strings into its typed PC-sampling handle and deleting the
 temporary table.
 
+From compute schema 2.5.0 a `compute_pc_sample_state` row belongs either to one
+instruction or to one source line. The sample-state, stall-reason, and
+stall-reason-lookup queries return both: the kernel's instruction rows and the
+rows owned by a source line of any file of the kernel's workload. The
+source-file query lists the kernel's own files first and then the remaining
+files of that workload. The
+`pc_sample_state_source_line_uuid` column names the owning line and is 0 for an
+instruction row; `pc_sample_state_instruction_uuid` is 0 for a source-line row.
+Older schemas return instruction rows only.
+
 Source-file discovery follows instruction/source correlations for the selected
-kernel. Source-line and correlation queries exclude NULL or zero line numbers;
-correlation rows include the owning source-file UUID for cross-file UI
-navigation.
+kernel. The source-line query returns every row of a file; a row with a NULL
+or zero line number is reported as line 0. Correlation rows report source-line
+UUID 0 for such a line and include the owning source-file UUID for cross-file
+UI navigation.
 
 The authoritative model-layer reference is
 [`.agents/DATABASE.md`](../../.agents/DATABASE.md). Controller and UI behavior

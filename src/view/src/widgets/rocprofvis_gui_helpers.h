@@ -123,10 +123,11 @@ enum Alignment
 // Ellipsis appended to shortened text, so every caller renders the same marker.
 inline constexpr const char* TEXT_ELLIPSIS = "...";
 
+// Elide visually without string manipulation.
 bool
 ElidedText(const char* text, float available_width, float tooltip_width = 0.0f,
-           Alignment alignment                     = Alignment_Left,
-           bool      imgui_AlignTextToFramePadding = false);
+           Alignment alignment                = Alignment_Left,
+           bool imgui_AlignTextToFramePadding = false, bool elide_left = false);
 
 // Trims text to fit max_width (current font), appending TEXT_ELLIPSIS when
 // shortened. max_chars optionally caps the character count.
@@ -176,7 +177,9 @@ enum class PanelCardTone
 // Begins a rounded, padded, optionally-bordered child that groups related
 // controls - the building block of the remote/profiler dialog design language.
 // Pass a stable id. Always pair with EndPanelCard.
-void
+// Returns false when the card is clipped, so a caller may skip content that is
+// expensive to build. EndPanelCard is still required either way.
+bool
 BeginPanelCard(const char* id, PanelCardTone tone = PanelCardTone::kPanel,
                ImVec2 padding = ImVec2(14.0f, 8.0f), bool bordered = true,
                SettingsManager* settings = nullptr);
@@ -245,6 +248,16 @@ CopyableTextUnformatted(
     std::function<void(const char* value_to_copy)> menu_func   = nullptr,
     const TextColorRange*                          color_range = nullptr);
 
+// Widest a tooltip holding a whole cell value grows before it wraps.
+inline constexpr float CELL_TOOLTIP_MAX_WIDTH = 600.0f;
+
+// A table cell's CopyableTextUnformatted, cut with TEXT_ELLIPSIS to the width left
+// on the line. Hovering shows the whole text, and tooltip_extra when it is given,
+// in one tooltip. Returns true when the text is clicked.
+bool
+CopyableElidedText(const std::string& text, std::string_view unique_id,
+                   const std::string* tooltip_extra = nullptr);
+
 // Renders a selectable menu item with an icon (from the icon font) followed by a text label.
 // Returns true when clicked. Intended for use inside BeginPopup/BeginPopupContextItem blocks.
 // Pass selected = true to show a trailing check mark (e.g. radio-style option groups).
@@ -305,6 +318,17 @@ EndCellContextMenu();
 // copying to the clipboard and raising the copy notification.
 void
 AddCopyRowCellMenuItems(const std::string* cells, int column_count, int column);
+
+// iOS-style animated on/off switch. Returns true on the frame it is toggled.
+// Draws the label (and keeps it clickable) to the right of the switch.
+bool ToggleSwitch(const char* label, bool* value);
+
+// Advance width of a ToggleSwitch, for laying out controls beside it.
+float ToggleSwitchWidth();
+
+// Render the technical preview indicator
+void
+RenderTechPreview();
 
 #ifdef ROCPROFVIS_ENABLE_INTERNAL_BANNER
 void

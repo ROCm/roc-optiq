@@ -12,6 +12,7 @@
 #include "rocprofvis_events_view.h"
 #include "rocprofvis_timeline_view.h"
 #include "rocprofvis_flame_track_item.h"
+#include "rocprofvis_hotkey_manager.h"
 #include "rocprofvis_measurement_controller.h"
 #include "rocprofvis_minimap.h"
 #include "rocprofvis_event_search.h"
@@ -21,6 +22,8 @@
 #include <string>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_utils.h"
@@ -301,6 +304,20 @@ struct ShowSummaryGuard
     }
 };
 
+// Restores an action's hotkey binding when it goes out of scope, so a test that
+// rebinds it doesn't leak the change into later tests or the user's settings.
+struct HotkeyBindingGuard
+{
+    HotkeyActionId action;
+    HotkeyBinding  prev;
+    explicit HotkeyBindingGuard(HotkeyActionId a)
+        : action(a)
+        , prev(HotkeyManager::GetInstance().GetBinding(a))
+    {
+    }
+    ~HotkeyBindingGuard() { HotkeyManager::GetInstance().SetBinding(action, prev); }
+};
+
 // Restores the tab set and active tab that existed when constructed, so a test
 // that opens extra dbs (sys_shared_db_open_dedups_and_switches) doesn't leave
 // stray tabs and a changed current project for the next test. The kTabClosed
@@ -368,6 +385,34 @@ struct AssistantPanelOpen
     }
     ~AssistantPanelOpen() { *AssistantPanel::GetInstance()->VisiblePtr() = was_visible; }
 };
+
+// Keeps a test's in-memory edits to the assistant settings from outliving it.
+struct AssistantSettingsRestore
+{
+    AssistantSettings saved;
+    AssistantSettingsRestore()
+    : saved(SettingsManager::GetInstance().GetUserSettings().assistant)
+    {}
+    ~AssistantSettingsRestore()
+    {
+        SettingsManager::GetInstance().GetUserSettings().assistant = saved;
+    }
+};
+
+// Whether Preferences is open on the Assistant page, the only page that draws
+// the URL field. Cancels the dialog if it is open at all.
+bool
+CancelAssistantSettings(ImGuiTestContext* ctx)
+{
+    ctx->SetRef("//Settings");
+    const bool on_assistant_page = ctx->ItemExists("**/##assistant_url");
+    if(ctx->ItemExists("**/Cancel"))
+    {
+        ctx->ItemClick("**/Cancel");
+    }
+    ctx->SetRef("Main Window");
+    return on_assistant_page;
+}
 
 bool
 AssistantTraceReady(const std::string& project_id)
@@ -503,6 +548,67 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         const float zoom_out = TraceViewTestPeer{*tv}.TimelineViewPtr()->GetViewCoords().z;
         IM_CHECK(zoom_out < zoom_in);
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "sys_speed_boost_chord_partial_hold_blocks_zoom");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+
+        // Speed Boost bound to Shift+Alt: holding only Shift or only Alt does
+        // not activate it, so that lone extra modifier must block W outright.
+        HotkeyBindingGuard guard(HotkeyActionId::kSpeedBoost);
+        HotkeyManager::GetInstance().SetBinding(
+            HotkeyActionId::kSpeedBoost, { ImGuiMod_Shift | ImGuiMod_Alt, ImGuiKey_None });
+
+        // Same pseudo-focus setup as sys_timeline_zoom_hotkey.
+        ctx->Yield(3);
+        ImVec2 event_center(0.0f, 0.0f);
+        bool   have_center = FirstEventScreenCenter(
+            ctx, TimelineViewTestPeer{*tlv}.FirstFlameWindowId(), event_center);
+        IM_CHECK(have_center);
+        if (!have_center) return;
+
+        ctx->MouseMoveToPos(event_center);
+        ctx->MouseDown(0);
+        ctx->Yield(1);
+        ctx->MouseUp(0);
+        ctx->Yield(2);
+
+        // Plain W gives the normal-speed zoom step to compare the boost against.
+        const float zoom_start = tlv->GetViewCoords().z;
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->Yield(3);
+        const float zoom_plain = tlv->GetViewCoords().z;
+        IM_CHECK(zoom_plain > zoom_start);
+
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->KeyUp(ImGuiMod_Shift);
+        ctx->Yield(3);
+        IM_CHECK(tlv->GetViewCoords().z == zoom_plain);
+
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyDown(ImGuiMod_Alt);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->KeyUp(ImGuiMod_Alt);
+        ctx->Yield(3);
+        IM_CHECK(tlv->GetViewCoords().z == zoom_plain);
+
+        // The full chord activates Speed Boost, so W zooms by a larger step.
+        ctx->MouseMoveToPos(event_center);
+        ctx->KeyDown(ImGuiMod_Shift | ImGuiMod_Alt);
+        ctx->KeyPress(ImGuiKey_W);
+        ctx->KeyUp(ImGuiMod_Shift | ImGuiMod_Alt);
+        ctx->Yield(3);
+        const float zoom_boost = tlv->GetViewCoords().z;
+        IM_CHECK(zoom_boost / zoom_plain > zoom_plain / zoom_start);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_bookmark_save_restore_hotkey");
@@ -683,16 +789,16 @@ void RegisterAppTests(ImGuiTestEngine* e)
         const int start_idx = TabContainerTestPeer{*tc}.ActiveTabIndex();
         IM_CHECK(start_idx >= 0);
 
-        // Each tab is submitted as BeginTabItem(label) under PushID(id), nested in
-        // unknown layout child-windows. The "**/" wildcard locates the tab header
-        // by its trailing label past those intermediates and the id seed.
+        // Each tab is submitted as BeginTabItem("label###id") under PushID(id), nested
+        // in unknown layout child-windows. The "**/" wildcard locates the tab header
+        // by its trailing "###id" past those intermediates and the id seed.
         const int target_idx = (start_idx == 0) ? 1 : 0;
         const std::vector<const TabItem*> tabs = tc->GetTabs();
         IM_CHECK(target_idx < static_cast<int>(tabs.size()));
         if (target_idx >= static_cast<int>(tabs.size())) return;
-        const std::string target_label = tabs[target_idx]->m_label;
+        const std::string target_id = tabs[target_idx]->m_id;
 
-        ctx->ItemClick(("//Main Window/**/" + target_label).c_str());
+        ctx->ItemClick(("//Main Window/**/###" + target_id).c_str());
         ctx->Yield(3);
 
         IM_CHECK(TabContainerTestPeer{*tc}.ActiveTabIndex() == target_idx);
@@ -769,7 +875,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(!analysis_info.schema_version.empty());
 
         // m_workload_info populates in Render(), so the tab must be active first.
-        ctx->ItemClick(("//Main Window/**/" + wv_label).c_str());
+        ctx->ItemClick((std::string("//Main Window/**/###") +
+                        ComputeWorkloadView::TAB_ID).c_str());
         ctx->Yield(3);
 
         ComputeWorkloadViewTestPeer peer{*wv};
@@ -814,7 +921,6 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         const std::vector<const TabItem*> tabs = tc->GetTabs();
         ComparisonTable* comp = nullptr;
-        std::string            comp_label;
         for (const TabItem* tab : tabs)
         {
             if (tab->m_id == ComputeComparisonView::TAB_ID)
@@ -825,7 +931,6 @@ void RegisterAppTests(ImGuiTestEngine* e)
                 {
                     ComputeComparisonViewTestPeer peer{*view};
                     comp = peer.ComparisonTablePtr();
-                    comp_label = tab->m_label;
                     break;
                 }               
             }
@@ -844,7 +949,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(workload != ComputeSelection::INVALID_SELECTION_ID);
         IM_CHECK(baseline_kernel != ComputeSelection::INVALID_SELECTION_ID);
 
-        ctx->ItemClick(("//Main Window/**/" + comp_label).c_str());
+        ctx->ItemClick((std::string("//Main Window/**/###") +
+                        ComputeComparisonView::TAB_ID).c_str());
         ctx->Yield(3);
 
         ComputeComparisonTableTestPeer peer{*comp};
@@ -1071,6 +1177,250 @@ void RegisterAppTests(ImGuiTestEngine* e)
         if (peer.IsPinned(pinned)) peer.Unpin(pinned);
 
         IM_CHECK(still_pinned);
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "compute_isa_source_scope_toggle");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        using Scope = IsaDataBuilder::SourceSamplingScope;
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        TabContainer* tc = ComputeViewTestPeer{*cv}.TabContainerPtr();
+        IM_CHECK(tc != nullptr);
+        if (tc == nullptr) return;
+
+        ComputeIsaView* isa = nullptr;
+        for (const TabItem* tab : tc->GetTabs())
+        {
+            if (tab->m_id == ComputeIsaView::TAB_ID && tab->m_enabled)
+            {
+                isa = dynamic_cast<ComputeIsaView*>(tab->m_widget.get());
+            }
+        }
+        if (isa == nullptr)
+        {
+            ctx->LogWarning("SKIP: ISA View is inactive because the database has no ISA lines");
+            return;
+        }
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+        const uint32_t workload    = sel->GetSelectedWorkload();
+        const uint32_t auto_kernel = sel->GetSelectedKernel();
+
+        tc->SetActiveTab(ComputeIsaView::TAB_ID);
+        ctx->Yield(3);
+        ComputeIsaViewTestPeer   peer{*isa};
+        SourceCodeWidgetTestPeer source{peer.SourceWidget()};
+
+        // Whether the source pane shows `scope` for the kernel's loaded data.
+        // Each expectation is built apart from the widget's own rows.
+        auto shows_scope = [&](const PcSamplingData& data, Scope scope) {
+            std::vector<IsaDataBuilder::SourceRow> kernel_lines =
+                IsaDataBuilder::BuildSourceLines(data, source.SourceFileUuid());
+            IsaDataBuilder::UpdateSourceSampling(
+                kernel_lines, data, source.SourceFileUuid(),
+                IsaDataBuilder::PrepareSampling(data), Scope::kKernel);
+            std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+                stored_total_by_line[state.source_line_uuid] = state.total_count;
+
+            const std::vector<IsaDataBuilder::SourceRow>& lines = source.Lines();
+            if (source.ShownScope() != scope || lines.size() != kernel_lines.size())
+                return false;
+            for (size_t i = 0; i < lines.size(); i++)
+            {
+                uint64_t expected = kernel_lines[i].sample_counts.total_count;
+                if (scope == Scope::kWorkload)
+                {
+                    const auto stored_total = stored_total_by_line.find(lines[i].id);
+                    expected = stored_total != stored_total_by_line.end()
+                                   ? stored_total->second
+                                   : 0;
+                }
+                if (lines[i].sample_counts.total_count != expected) return false;
+            }
+            return true;
+        };
+        // Stored samples of the shown file that sit on a row without a line
+        // number: what the unattributed-samples strip reports for the workload.
+        auto stored_unattributed = [&](const PcSamplingData& data) {
+            std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
+            for (const PcSampleState& state : data.source_line_sample_states)
+                stored_total_by_line[state.source_line_uuid] = state.total_count;
+            uint64_t total = 0;
+            for (const SourceFile& file : data.source_files)
+            {
+                if (file.source_file_uuid != source.SourceFileUuid()) continue;
+                for (const SourceLine& line : file.source_lines)
+                {
+                    const auto stored_total =
+                        stored_total_by_line.find(line.source_line_uuid);
+                    if (line.line_number == 0 &&
+                        stored_total != stored_total_by_line.end())
+                        total += stored_total->second;
+                }
+            }
+            return total;
+        };
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        // The toggle is a developer-mode control.
+        auto click_toggle = [&]() {
+            ImGuiWindow* control_panel = nullptr;
+            for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+            {
+                if (w->WasActive && strstr(w->Name, "ControlPanel"))
+                    control_panel = w;
+            }
+            IM_CHECK_RETV(control_panel != nullptr, false);
+            SetRefWindow(ctx, control_panel);
+            ctx->ItemClick("Aggregated mode/##switch");
+            ctx->Yield(3);
+            ctx->SetRef("//Main Window");
+            return true;
+        };
+#endif
+
+        int files_listed         = 0;
+        int kernels_without_files = 0;
+        int other_kernel_files   = 0;
+        int other_file_samples   = 0;
+        int kernels_with_source  = 0;
+        int kernels_with_stored  = 0;
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        int lines_differing      = 0;
+        bool toggle_clicked      = false;
+#endif
+        for (const KernelInfo* listed :
+             cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload))
+        {
+            if (!listed->has_isa_lines) continue;
+            const uint32_t kernel_id = listed->id;
+            sel->SelectKernel(kernel_id);
+            ctx->Yield(3);
+            for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                ctx->Yield(2);
+            IM_CHECK(peer.SamplingLoaded());
+            if (!peer.SamplingLoaded()) break;
+            ctx->Yield(3);
+
+            const KernelInfo* kernel =
+                cv->GetDataProvider()->ComputeModel().GetKernelInfo(workload, kernel_id);
+            IM_CHECK(kernel != nullptr);
+            if (kernel == nullptr) break;
+            const PcSamplingData& data = kernel->pc_sampling_data;
+            // No instruction state may carry a source-line owner, and the reverse.
+            for (const PcSampleState& state : data.pc_sample_states)
+                IM_CHECK_EQ(state.source_line_uuid, 0u);
+            for (const PcSampleState& state : data.source_line_sample_states)
+                IM_CHECK_EQ(state.instruction_uuid, 0u);
+            if (peer.SourceLoaded() && !peer.HasKernelSourceFiles())
+            {
+                // No ISA-to-source mapping: the pane warns instead of opening a
+                // file of another kernel, until the user picks one.
+                kernels_without_files++;
+                IM_CHECK(source.Lines().empty());
+                IM_CHECK(source.MappingWarningShown());
+                const uint64_t browsed_file = peer.FirstOtherKernelFile();
+                if (browsed_file != 0)
+                {
+                    peer.SelectSourceFile(browsed_file);
+                    ctx->Yield(3);
+                    for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                        ctx->Yield(2);
+                    ctx->Yield(3);
+                    IM_CHECK(peer.SourceLoaded());
+                    IM_CHECK_EQ(source.SourceFileUuid(), browsed_file);
+                    IM_CHECK(!source.MappingWarningShown());
+                }
+                continue;
+            }
+            if (!peer.SourceLoaded() || source.Lines().empty()) continue;
+            kernels_with_source++;
+            IM_CHECK(!source.MappingWarningShown());
+
+            // The default follows the kernel: workload scope when the trace has
+            // stored source-line states, the kernel aggregation otherwise.
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+            IM_CHECK(peer.RequestedScope() == Scope::kWorkload);
+#endif
+            // The pane opens on one of the kernel's own files, never on a file
+            // that only other kernels reach.
+            IM_CHECK(peer.IsKernelSourceFile(source.SourceFileUuid()));
+            files_listed = static_cast<int>(peer.SourceFileCount());
+            const bool stored = !data.source_line_sample_states.empty();
+            IM_CHECK(shows_scope(data, stored ? Scope::kWorkload : Scope::kKernel));
+            if (!stored) continue;
+            kernels_with_stored++;
+
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+            const uint64_t workload_unattributed = source.UnattributedSamples();
+            if (!click_toggle()) break;
+            toggle_clicked = true;
+            ctx->LogInfo("kernel %u file %llu: samples without a line: workload %llu, "
+                         "kernel %llu",
+                         kernel_id,
+                         static_cast<unsigned long long>(source.SourceFileUuid()),
+                         static_cast<unsigned long long>(workload_unattributed),
+                         static_cast<unsigned long long>(source.UnattributedSamples()));
+            IM_CHECK(peer.RequestedScope() == Scope::kKernel);
+            IM_CHECK(shows_scope(data, Scope::kKernel));
+            const std::vector<IsaDataBuilder::SourceRow> kernel_scope_lines =
+                source.Lines();
+
+            // Back to the default, so later kernels and tests start from it.
+            if (!click_toggle()) break;
+            IM_CHECK(peer.RequestedScope() == Scope::kWorkload);
+            IM_CHECK(shows_scope(data, Scope::kWorkload));
+            for (size_t i = 0; i < kernel_scope_lines.size(); i++)
+            {
+                if (kernel_scope_lines[i].sample_counts.total_count !=
+                    source.Lines()[i].sample_counts.total_count)
+                    lines_differing++;
+            }
+#endif
+
+            // A file of another kernel: no samples from this kernel, and the
+            // stored whole-workload states of its lines are shown.
+            const uint64_t other_file = peer.FirstOtherKernelFile();
+            if (other_file == 0) continue;
+            other_kernel_files++;
+            peer.SelectSourceFile(other_file);
+            ctx->Yield(3);
+            for (int i = 0; i < 1500 && !peer.LayersSettled(); i++)
+                ctx->Yield(2);
+            IM_CHECK(peer.SourceLoaded());
+            if (!peer.SourceLoaded()) break;
+            ctx->Yield(3);
+            IM_CHECK_EQ(source.SourceFileUuid(), other_file);
+            IM_CHECK(shows_scope(data, Scope::kWorkload));
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+            for (const IsaDataBuilder::SourceRow& line : source.Lines())
+            {
+                if (line.sample_counts.total_count > 0) other_file_samples++;
+            }
+        }
+        sel->SelectKernel(auto_kernel);
+        ctx->Yield(3);
+
+        ctx->LogInfo("kernels with source: %d, with stored source-line states: %d",
+                     kernels_with_source, kernels_with_stored);
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        ctx->LogInfo("source lines differing between scopes: %d", lines_differing);
+#endif
+        ctx->LogInfo("files listed: %d, kernels listing files of other kernels: %d, "
+                     "sampled lines seen in those files: %d, kernels warning about a "
+                     "missing source mapping: %d",
+                     files_listed, other_kernel_files, other_file_samples,
+                     kernels_without_files);
+        if (kernels_with_source == 0)
+            ctx->LogWarning("SKIP: no kernel has source lines to show");
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+        else if (!toggle_clicked)
+            ctx->LogWarning("SKIP: no stored source-line states, toggle is disabled");
+#endif
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_timeline_pan_hotkey");
@@ -2858,6 +3208,141 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(rows_after != rows_before);
     };
 
+    // A column filter that matches no rows keeps the header and filter row, and
+    // must not size the scroll area as if the table had 2^64 rows.
+    t = IM_REGISTER_TEST(e, "app", "sys_event_table_empty_filter_scroll");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        AnalysisView* av = TraceViewTestPeer{*tv}.AnalysisViewPtr();
+        IM_CHECK(av != nullptr);
+        if (av == nullptr) return;
+        InfiniteScrollTable* table = AnalysisViewTestPeer{*av}.EventTablePtr();
+        IM_CHECK(table != nullptr);
+        if (table == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+        DataProvider* dp = tv->GetDataProvider();
+        IM_CHECK(dp != nullptr);
+        if (dp == nullptr) return;
+        InfiniteScrollTableTestPeer peer{*table};
+
+        const bool details_visible =
+            SettingsManager::GetInstance().GetAppWindowSettings().show_details_panel;
+        tv->SetAnalysisViewVisibility(true);
+        const bool sidebar_visible =
+            SettingsManager::GetInstance().GetAppWindowSettings().show_sidebar;
+        tv->SetSidebarViewVisibility(true);
+        std::string tab_label;
+        av->SelectTab("Event Table", tab_label);
+        ctx->Yield(3);
+
+        auto drain_event_table = [&]()
+        {
+            ctx->Yield(3);
+            for (int i = 0; i < 200 &&
+                 dp->IsRequestPending(DataProvider::EVENT_TABLE_REQUEST_ID); i++)
+                ctx->Yield(2);
+            ctx->Yield(5);
+        };
+        auto restore = [&]()
+        {
+            peer.SetColumnFilter("duration", "");
+            drain_event_table();
+            sel->UnselectAllTracks();
+            tv->SetAnalysisViewVisibility(details_visible);
+            tv->SetSidebarViewVisibility(sidebar_visible);
+            ctx->Yield(3);
+        };
+        // Height of what this table's ImGui table window laid out last frame. A
+        // runaway spacer overflows ImGui's float-to-int truncation of the content
+        // size, so it shows up here as a huge or negative height, not as scroll.
+        auto table_content_height = [&]() -> std::optional<float>
+        {
+            const std::string& name = peer.WidgetName();
+            for (ImGuiWindow* w : ctx->UiContext->Windows)
+            {
+                if (!w->WasActive) continue;
+                const char* found = strstr(w->Name, name.c_str());
+                if (found && strstr(found, "/infinite_scroll_table_"))
+                    return w->DC.CursorMaxPos.y - w->DC.CursorStartPos.y;
+            }
+            return std::nullopt;
+        };
+
+        std::vector<FlameTrackItem*> flames;
+        for (int i = 0; i < 60; i++)
+        {
+            flames = TimelineViewTestPeer{*tlv}.DisplayedFlameTracks();
+            if (!flames.empty()) break;
+            ctx->Yield(2);
+        }
+        if (flames.empty())
+        {
+            ctx->LogWarning("SKIP: no displayed flame track to fill the event table");
+            restore();
+            return;
+        }
+        sel->UnselectAllTracks();
+        drain_event_table();
+
+        ImGuiWindow* sidebar = FindSidebarWindow(ctx);
+        if (sidebar == nullptr) restore();
+        IM_CHECK(sidebar != nullptr);
+        SetRefWindow(ctx, sidebar);
+        ImGuiTestItemList sidebar_items;
+        ctx->GatherItems(&sidebar_items, "");
+        ImGuiID button = 0;
+        for (FlameTrackItem* flame : flames)
+        {
+            button = TrackButtonId(sidebar_items, flame->GetName());
+            if (button != 0) break;
+        }
+        if (button == 0)
+        {
+            ctx->LogWarning("SKIP: no flame track row button found in the sidebar");
+            restore();
+            return;
+        }
+        CtrlClick(ctx, button);
+        drain_event_table();
+
+        const TablesModel& tables = dp->DataModel().GetTables();
+        if (tables.GetTableTotalRowCount(TableType::kEventTable) == 0)
+        {
+            ctx->LogWarning("SKIP: event table is empty, nothing to filter out");
+            restore();
+            return;
+        }
+        if (!peer.FilterRowShown())
+        {
+            ctx->LogWarning("SKIP: event table is not in basic filter mode");
+            restore();
+            return;
+        }
+
+        const bool     filter_set = peer.SetColumnFilter("duration", "< 0");
+        drain_event_table();
+        const uint64_t rows_after = tables.GetTableTotalRowCount(TableType::kEventTable);
+        const std::optional<float> content = table_content_height();
+        const float row_height = ImGui::GetTextLineHeightWithSpacing();
+
+        restore();
+
+        IM_CHECK(filter_set);
+        IM_CHECK(rows_after == 0);
+        IM_CHECK(content.has_value());
+        if (!content.has_value()) return;
+        // Header plus filter row only.
+        IM_CHECK_GE(*content, 0.0f);
+        IM_CHECK_LT(*content, row_height * 10.0f);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "sys_event_search_multi_substring");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -2961,6 +3446,43 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(result == ProjectItem::OpenResult::Failed);
         IM_CHECK(message.find(expected_path) != std::string::npos);
         IM_CHECK(still_missing);
+    };
+
+    // AIPROFVIS-703: a .rpv whose compare_files holds a non-string entry used to abort
+    // the app inside jt::Json::getString(). It must fail as a corrupted project.
+    t = IM_REGISTER_TEST(e, "app", "sys_project_malformed_compare_files_error");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        namespace fs = std::filesystem;
+
+        AppWindow* app = AppWindow::GetInstance();
+        IM_CHECK(app != nullptr);
+        if (app == nullptr) return;
+
+        const fs::path rpv_path =
+            fs::temp_directory_path() / "rocprofvis_malformed_compare_files.rpv";
+        {
+            std::ofstream out(rpv_path);
+            IM_CHECK(out.is_open());
+            if (!out.is_open()) return;
+            out << "{\"general\": {\"version\": \"1.0\", \"compare_files\": [1, 2]}}";
+        }
+
+        ProjectItem proj;
+        std::string path   = rpv_path.string();
+        const ProjectItem::OpenResult result = proj.Open(path);
+        const std::string message = ProjectTestPeer{proj}.OpenErrorMessage();
+
+        std::error_code ec;
+        fs::remove(rpv_path, ec);
+
+        // Close the queued error dialog so it doesn't block later tests.
+        ctx->Yield(2);
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+
+        IM_CHECK(result == ProjectItem::OpenResult::Failed);
+        IM_CHECK(message.find("invalid or corrupted") != std::string::npos);
     };
 
     // AIPROFVIS-651: an event or sample spanning a chunk boundary comes back in both
@@ -3357,6 +3879,143 @@ void RegisterAppTests(ImGuiTestEngine* e)
         result = StartAssistantTool(MakeAssistantToolContext(id_a), "list_tracks",
                                     "{\"trace\":\"" + ref + "\"}");
         IM_CHECK(result.content.find("not open") != std::string::npos);
+    };
+
+    // A scroll target belongs to one conversation and lasts until its transcript
+    // has been drawn: the one on screen is spent within a few frames, and one
+    // for a trace that is not in front keeps waiting. Checked on the panel's
+    // state, so it needs no endpoint and no particular trace.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_scroll_target");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // More frames than the panel spends on one target.
+        constexpr int SETTLE_FRAMES = 10;
+
+        AssistantPanelOpen     panel_open;
+        AssistantPanelTestPeer peer{ *AssistantPanel::GetInstance() };
+        ctx->Yield(3);
+        const std::string on_screen  = peer.ViewProjectId();
+        const std::string off_screen = on_screen + "#not-open";
+
+        peer.AddAnswer(off_screen, "An answer nobody is looking at.");
+        peer.AddAnswer(on_screen, "An answer on screen.");
+        const bool armed =
+            peer.ScrollPending(on_screen) && peer.ScrollPending(off_screen);
+        ctx->Yield(SETTLE_FRAMES);
+        const bool spent = !peer.ScrollPending(on_screen);
+        const bool kept  = peer.ScrollPending(off_screen);
+
+        // Dropped before the checks, so a failure leaves no lines behind for
+        // whichever test runs next.
+        peer.DropConversation(on_screen);
+        peer.DropConversation(off_screen);
+
+        IM_CHECK(armed);
+        IM_CHECK(spent);
+        IM_CHECK(kept);
+    };
+
+    // Tool activity must not pull the reader back after they take over the
+    // scrollbar. The answer and the next turn can still set new targets.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_scroll_pause");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AssistantPanelOpen     panel_open;
+        AssistantPanelTestPeer peer{ *AssistantPanel::GetInstance() };
+        ctx->Yield(3);
+        const std::string project_id = peer.ViewProjectId();
+        const std::string previous   = peer.BeginScrollTestTurn(project_id);
+
+        peer.FollowToolActivity();
+        const bool armed = peer.ScrollPending(project_id);
+        peer.CancelViewedScroll();
+        const bool cancelled = !peer.ScrollPending(project_id);
+        peer.FollowToolActivity();
+        const bool stayed_paused = !peer.ScrollPending(project_id);
+
+        peer.EndScrollTestTurn(previous);
+        peer.AddAnswer(project_id, "The answer still has its own scroll target.");
+        const bool answer_armed = peer.FollowingAnswer(project_id);
+
+        const std::string next_previous = peer.BeginScrollTestTurn(project_id);
+        peer.FollowToolActivity();
+        const bool next_turn_followed =
+            peer.ScrollPending(project_id) && !peer.FollowingAnswer(project_id);
+        peer.EndScrollTestTurn(next_previous);
+        peer.DropConversation(project_id);
+
+        IM_CHECK(armed);
+        IM_CHECK(cancelled);
+        IM_CHECK(stayed_paused);
+        IM_CHECK(answer_armed);
+        IM_CHECK(next_turn_followed);
+    };
+
+    // The model name in the Ask Optiq header opens the model editor. The pill
+    // that stands in for it before an endpoint is set opens Preferences.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_header_model_editor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AssistantPanelOpen       panel_open;
+        AssistantSettingsRestore settings_restore;
+        ctx->Yield(3);
+        ctx->SetRef("Main Window");
+
+        // A placeholder URL draws the context pill. Cancel does not save, and
+        // AssistantSettingsRestore puts the previous endpoint back.
+        AssistantSettings& assistant =
+            SettingsManager::GetInstance().GetUserSettings().assistant;
+        if(assistant.active >= assistant.providers.size())
+        {
+            assistant.providers.push_back(MakeDefaultAssistantProvider());
+            assistant.active = assistant.providers.size() - 1;
+        }
+        const std::string endpoint = "http://127.0.0.1:1";
+        assistant.providers[assistant.active].endpoint_url = endpoint;
+        ctx->Yield(3);
+
+        // The right end shows the context size, or token counts once the
+        // endpoint has reported them. Neither is a link.
+        ctx->MouseMove("**/##assistant_context_chip", ImGuiTestOpFlags_MoveToEdgeR);
+        ctx->MouseClick();
+        ctx->Yield(3);
+        IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+
+        // The name opens the model editor, with its name field focused. Closing
+        // it without typing leaves the model as it was.
+        const std::string model_before = assistant.providers[assistant.active].model;
+        ctx->MouseMove("**/##assistant_context_chip", ImGuiTestOpFlags_MoveToEdgeL);
+        ctx->MouseClick();
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("//$FOCUSED/##assistant_model_name"));
+        IM_CHECK(!CancelAssistantSettings(ctx));
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+        IM_CHECK(!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+        IM_CHECK(assistant.providers[assistant.active].model == model_before);
+
+        // The header can also be activated without a mouse. The settings link
+        // still opens Preferences, where URL edits remain drafts until OK.
+        ctx->ItemNavActivate("**/##assistant_context_chip");
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("//$FOCUSED/##assistant_model_name"));
+        ctx->ItemClick("//$FOCUSED/Edit URL and key...");
+        ctx->Yield(3);
+        ctx->SetRef("//Settings");
+        IM_CHECK(!ctx->ItemExists("**/Test connection"));
+        ctx->ItemInputValue("**/##assistant_url", "not an endpoint");
+        IM_CHECK(assistant.providers[assistant.active].endpoint_url == endpoint);
+        IM_CHECK(CancelAssistantSettings(ctx));
+        IM_CHECK(assistant.providers[assistant.active].model == model_before);
+
+        // With no endpoint, a pill in the same place leads to the settings page.
+        for(AssistantProvider& provider : assistant.providers)
+        {
+            provider.endpoint_url.clear();
+        }
+        ctx->Yield(3);
+        IM_CHECK(!ctx->ItemExists("**/##assistant_context_chip"));
+        IM_CHECK(ctx->ItemExists("**/##assistant_setup_chip"));
+        ctx->ItemClick("**/##assistant_setup_chip");
+        ctx->Yield(3);
+        IM_CHECK(CancelAssistantSettings(ctx));
     };
 #endif
 }

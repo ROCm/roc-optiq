@@ -78,6 +78,8 @@ View trace data
 
 Once you open a trace file, you can view its data from the :ref:`topology` and the :ref:`timeline`.
 
+To ask questions about the open trace in a chat panel, see :ref:`ask-optiq`.
+
 .. _topology:
 
 System Topology View

@@ -7,6 +7,7 @@
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_common_defs.h"
 #include "rocprofvis_events.h"
+#include "rocprofvis_hotkey_manager.h"
 #include "rocprofvis_render_scheduler.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_timeline_selection.h"
@@ -15,6 +16,7 @@
 #include "widgets/rocprofvis_gui_helpers.h"
 #include "widgets/rocprofvis_notification_manager.h"
 #include <algorithm>
+#include <charconv>
 #include <sstream>
 
 namespace RocProfVis
@@ -33,7 +35,20 @@ constexpr const char* FILTER_OPERATORS         = "> < = >= <= !=";
 constexpr float MIN_COLUMN_WIDTH_EM     = 6.0f;
 constexpr float MAX_COLUMN_FIT_WIDTH_EM = 40.0f;
 
-constexpr float TOOLTIP_MAX_WIDTH = 600.0f;
+namespace
+{
+
+// False unless the whole cell is an unsigned integer: grouped rows and empty cells
+// carry none.
+bool
+parse_cell_uint64(const std::string& text, uint64_t& value)
+{
+    const char* const            last   = text.data() + text.size();
+    const std::from_chars_result parsed = std::from_chars(text.data(), last, value);
+    return parsed.ec == std::errc() && parsed.ptr == last;
+}
+
+}  // namespace
 
 InfiniteScrollTable::InfiniteScrollTable(
     DataProvider& dp, TableType table_type,
@@ -455,6 +470,22 @@ InfiniteScrollTable::Render()
                           outer_size.y);
         }
 
+        const bool show_no_data_text = table_data.empty() && !show_loading_indicator;
+
+        // An empty table with a filter row keeps only its header and filter row,
+        // so the no-data text below them isn't drawn over by the column lines.
+        ImVec2 table_size = outer_size;
+        if(show_no_data_text && m_display_filter_row)
+        {
+            float header_rows_height =
+                row_height + ImGui::GetFrameHeight() + row_padding_v;
+            if(m_horizontal_scroll)
+            {
+                header_rows_height += style.ScrollbarSize;
+            }
+            table_size.y = std::min(outer_size.y, header_rows_height);
+        }
+
         ImGui::PushStyleColor(ImGuiCol_ChildBg,
                               m_settings.GetColor(Colors::kFillerColor));
         // Filter row is enabled: render when columns are present regardless of data.
@@ -464,7 +495,7 @@ InfiniteScrollTable::Render()
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, m_settings.GetDefaultStyle().WindowPadding);
             if(ImGui::BeginTable("infinite_scroll_table",
                                  static_cast<int>(column_names.size()), table_flags,
-                                 outer_size))
+                                 table_size))
             {
                 if(m_skip_data_fetch && ImGui::GetScrollY() > 0.0f)
                 {
@@ -703,7 +734,9 @@ InfiniteScrollTable::Render()
                 clipper.End();
 
                 float bottom_spacer_height =
-                    (float) (total_row_count - (end_row + 1)) * row_height;
+                    total_row_count > end_row + 1
+                        ? (float) (total_row_count - (end_row + 1)) * row_height
+                        : 0.0f;
                 if(bottom_spacer_height > 0.0f)
                 {
                     ImGui::TableNextRow(ImGuiTableRowFlags_None, bottom_spacer_height);
@@ -790,12 +823,13 @@ InfiniteScrollTable::Render()
             ImGui::PopStyleVar();
             RenderContextMenu();
         }
-        else if(!m_no_data_text.empty() && !show_loading_indicator &&
-                ImGui::GetContentRegionAvail().y > ImGui::GetTextLineHeight())
+        if(show_no_data_text && !m_no_data_text.empty() &&
+           ImGui::GetContentRegionAvail().y > ImGui::GetTextLineHeight())
         {
             CenterNextTextItem(m_no_data_text.c_str());
-            ImGui::SetCursorPosY((ImGui::GetWindowHeight() - ImGui::GetTextLineHeight()) *
-                                 0.5f);
+            ImGui::SetCursorPosY(
+                ImGui::GetCursorPosY() +
+                (ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeight()) * 0.5f);
             ImGui::TextDisabled("%s", m_no_data_text.c_str());
         }
         ImGui::PopStyleColor();
@@ -994,41 +1028,14 @@ void
 InfiniteScrollTable::RenderCell(const std::string* cell_text, int row, int column,
                                 const std::string* tooltip_extra)
 {
-    // Elide to the live column width (widths are set by FitColumnsToContent); the
+    // Elided to the live column width (widths are set by FitColumnsToContent); the
     // full value stays in the tooltip and copy actions.
-    const float        avail_width = ImGui::GetContentRegionAvail().x;
-    const bool         is_elided   = ImGui::CalcTextSize(cell_text->c_str()).x > avail_width;
-    std::string        elided_text = is_elided ? ElideWithEllipsis(*cell_text, avail_width)
-                                               : std::string();
-    const std::string* display_text = is_elided ? &elided_text : cell_text;
-
-    if(CopyableTextUnformatted(display_text->c_str(),
-                               std::to_string(row) + ":" + std::to_string(column),
-                               COPY_DATA_NOTIFICATION, false, false))
+    if(CopyableElidedText(*cell_text, std::to_string(row) + ":" + std::to_string(column),
+                          tooltip_extra))
     {
         m_selected_row    = row;
         m_selected_column = column;
         RowSelected(ImGuiMouseButton_Left);
-    }
-
-    const bool has_extra = tooltip_extra && !tooltip_extra->empty();
-    if((is_elided || has_extra) && ImGui::IsItemHovered())
-    {
-        // Full value and extra line share one tooltip so neither overrides the other.
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
-                                            ImVec2(TOOLTIP_MAX_WIDTH, FLT_MAX));
-        BeginTooltipStyled();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + TOOLTIP_MAX_WIDTH);
-        if(is_elided)
-        {
-            ImGui::TextUnformatted(cell_text->c_str());
-        }
-        if(has_extra)
-        {
-            ImGui::TextUnformatted(tooltip_extra->c_str());
-        }
-        ImGui::PopTextWrapPos();
-        EndTooltipStyled();
     }
 
     if(ImGui::IsItemClicked(ImGuiMouseButton_Right))
@@ -1137,18 +1144,6 @@ InfiniteScrollTable::RenderContextMenu()
         {
             ExportToFile();
         }
-        // TODO handle event selection
-        // else if(ImGui::MenuItem("Select event", nullptr, false))
-        // {
-        //     uint64_t event_id = INVALID_UINT64_INDEX;
-
-        //     if(m_important_columns[kUUId] != INVALID_COLUMN_INDEX &&
-        //        m_important_columns[kUUId] < table_data[m_selected_row].size())
-        //     {
-        //         event_id =
-        //             std::stoull(table_data[m_selected_row][m_important_columns[kUUId]]);
-        //     }
-        // }
 
         ImGui::EndPopup();
     }
@@ -1320,12 +1315,20 @@ InfiniteScrollTable::SelectedRowToTrackID(size_t track_id_column_index,
         if(track_id_column_index != INVALID_UINT64_INDEX &&
            track_id_column_index < table_data[m_selected_row].size())
         {
-            track_id = std::stoull(table_data[m_selected_row][track_id_column_index]);
+            if(!parse_cell_uint64(table_data[m_selected_row][track_id_column_index],
+                                  track_id))
+            {
+                track_id = INVALID_UINT64_INDEX;
+            }
         }
         else if(stream_id_column_index != INVALID_UINT64_INDEX &&
                 stream_id_column_index < table_data[m_selected_row].size())
         {
-            stream_id = std::stoull(table_data[m_selected_row][stream_id_column_index]);
+            if(!parse_cell_uint64(table_data[m_selected_row][stream_id_column_index],
+                                  stream_id))
+            {
+                stream_id = INVALID_UINT64_INDEX;
+            }
         }
         if(track_id != INVALID_UINT64_INDEX)
         {
@@ -1474,6 +1477,57 @@ InfiniteScrollTable::SelectedRowNavigateEvent(size_t track_id_column_index,
         else
         {
             spdlog::warn("No valid track or stream ID found for row: {}", m_selected_row);
+        }
+    }
+}
+
+void
+InfiniteScrollTable::SelectedRowSelectEvent() const
+{
+    const std::vector<std::vector<std::string>>& table_data =
+        m_table_model().GetTableData(m_table_type);
+    const size_t uuid_column = m_important_column_idxs[kUUId];
+    if(!m_timeline_selection || m_selected_row < 0 ||
+       m_selected_row >= static_cast<int>(table_data.size()) ||
+       uuid_column == INVALID_UINT64_INDEX ||
+       uuid_column >= table_data[m_selected_row].size())
+    {
+        return;
+    }
+
+    uint64_t uuid = 0;
+    if(!parse_cell_uint64(table_data[m_selected_row][uuid_column], uuid))
+    {
+        return;
+    }
+    const uint64_t track_id = SelectedRowToTrackID(m_important_column_idxs[kTrackId],
+                                                   m_important_column_idxs[kStreamId]);
+    if(track_id == INVALID_UINT64_INDEX)
+    {
+        return;
+    }
+
+    // A click makes this the only selected event; the multi-select key adds or
+    // removes it, as it does on the timeline.
+    if(HotkeyManager::GetInstance().IsActionHeld(HotkeyActionId::kMultiSelect))
+    {
+        if(m_timeline_selection->EventSelected(uuid))
+        {
+            m_timeline_selection->UnselectTrackEvent(track_id, uuid);
+        }
+        else
+        {
+            m_timeline_selection->SelectTrackEvent(track_id, uuid);
+        }
+    }
+    else
+    {
+        std::vector<uint64_t> selected;
+        m_timeline_selection->GetSelectedEvents(selected);
+        if(selected.size() != 1 || selected.front() != uuid)
+        {
+            m_timeline_selection->UnselectAllEvents();
+            m_timeline_selection->SelectTrackEvent(track_id, uuid);
         }
     }
 }

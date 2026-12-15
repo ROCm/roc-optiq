@@ -216,3 +216,105 @@ TEST_CASE("Remap replaces category-3 ids by metric name", "[memory_chart]")
     CHECK(failures[2].match_ids[0] == "3.1.1");
     CHECK(failures[2].match_ids[1] == "3.1.2");
 }
+
+TEST_CASE("A string version reads as its major number", "[memory_chart]")
+{
+    MemChartLayout layout;
+    std::string    error;
+    REQUIRE(MemChartLayout::ParseFromString(
+        R"({ "version": "1.0.0", "blocks": [ { "id": "l2" } ] })", layout, &error));
+    CHECK(layout.version == 1);
+    REQUIRE(MemChartLayout::ParseFromString(
+        R"({ "version": "2.3.1", "blocks": [ { "id": "l2" } ] })", layout, &error));
+    CHECK(layout.version == 2);
+}
+
+TEST_CASE("Version 1 scope splits labels at block columns", "[memory_chart]")
+{
+    const std::string json = R"json({
+        "version": "1.0.0",
+        "scope": { "labels": ["GPU (XCD)", "Fabric / Memory"], "split": "data_fabric" },
+        "blocks": [
+            { "id": "cu", "column": 0 },
+            { "id": "l2", "column": 2 },
+            { "id": "data_fabric", "column": 3 },
+            { "id": "xgmi", "column": 3, "row": -1 },
+            { "id": "hbm", "column": 6 }
+        ]
+    })json";
+
+    MemChartLayout layout;
+    std::string    error;
+    REQUIRE(MemChartLayout::ParseFromString(json, layout, &error));
+    REQUIRE(layout.scopes.size() == 2);
+    CHECK(layout.scopes[0].label == "GPU (XCD)");
+    CHECK(layout.scopes[0].first_column == 0);
+    CHECK(layout.scopes[0].last_column == 2);
+    CHECK(layout.scopes[1].label == "Fabric / Memory");
+    CHECK(layout.scopes[1].first_column == 3);
+    CHECK(layout.scopes[1].last_column == 6);
+}
+
+TEST_CASE("Version 2 scope lists column ranges", "[memory_chart]")
+{
+    const std::string json = R"json({
+        "version": 2,
+        "scope": [
+            { "label": "GPU (XCD)", "columns": [0, 2] },
+            { "label": "Fabric / Memory", "columns": [3, 6] }
+        ],
+        "blocks": [ { "id": "cu", "column": 0 }, { "id": "hbm", "column": 6 } ]
+    })json";
+
+    MemChartLayout layout;
+    std::string    error;
+    REQUIRE(MemChartLayout::ParseFromString(json, layout, &error));
+    REQUIRE(layout.scopes.size() == 2);
+    CHECK(layout.scopes[0].label == "GPU (XCD)");
+    CHECK(layout.scopes[0].first_column == 0);
+    CHECK(layout.scopes[0].last_column == 2);
+    CHECK(layout.scopes[1].first_column == 3);
+    CHECK(layout.scopes[1].last_column == 6);
+}
+
+TEST_CASE("An unresolvable scope is dropped and the layout still loads", "[memory_chart]")
+{
+    MemChartLayout layout;
+    std::string    error;
+
+    SECTION("version 1 split names no block")
+    {
+        REQUIRE(MemChartLayout::ParseFromString(R"({ "version": 1,
+            "scope": { "labels": ["A", "B"], "split": "missing" },
+            "blocks": [ { "id": "l2" } ] })",
+                                                layout, &error));
+        CHECK(layout.scopes.empty());
+    }
+    SECTION("version 2 with the version 1 form")
+    {
+        REQUIRE(MemChartLayout::ParseFromString(R"({ "version": 2,
+            "scope": { "labels": ["A"] },
+            "blocks": [ { "id": "l2" } ] })",
+                                                layout, &error));
+        CHECK(layout.scopes.empty());
+    }
+}
+
+TEST_CASE("Arrow group is parsed and optional", "[memory_chart]")
+{
+    const std::string json = R"({
+        "version": 1,
+        "blocks": [ { "id": "cu", "column": 0 }, { "id": "vl1d", "column": 1 } ],
+        "arrows": [
+            { "from": "cu", "to": "vl1d", "title": "Read", "group": "Buffer Request" },
+            { "from": "cu", "to": "vl1d", "title": "Instr" }
+        ]
+    })";
+
+    MemChartLayout layout;
+    std::string    error;
+    REQUIRE(MemChartLayout::ParseFromString(json, layout, &error));
+    REQUIRE(layout.arrows.size() == 2);
+    CHECK(layout.arrows[0].group == "Buffer Request");
+    CHECK(layout.arrows[1].group.empty());
+}

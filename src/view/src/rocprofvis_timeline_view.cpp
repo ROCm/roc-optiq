@@ -8,6 +8,7 @@
 #include "rocprofvis_click_manager.h"
 #include "rocprofvis_hotkey_manager.h"
 #include "rocprofvis_core_assert.h"
+#include "rocprofvis_events_view.h"
 #include "rocprofvis_flame_track_item.h"
 #include "rocprofvis_font_manager.h"
 #include "rocprofvis_line_track_item.h"
@@ -54,26 +55,6 @@ constexpr float    LUMA_WEIGHT_G                 = 0.587f;
 constexpr float    LUMA_WEIGHT_B                 = 0.114f;
 constexpr const char* HIDDEN_TRACKS_MENU_POPUP_NAME = "HiddenTracksMenu";
 constexpr const char* SORT_TRACKS_MENU_POPUP_NAME   = "SortTracksMenu";
-// Build a text block mirroring the on-hover tooltip (name, timing, and id)
-// for the clipboard.
-static std::string
-FormatEventDetails(const EventInfo& info, double trace_start_time,
-                   TimeFormat time_format)
-{
-    std::ostringstream    out;
-    const BasicEventData& basic = info.basic_info;
-
-    out << "Name: " << basic.name << "\n";
-    out << "Start: "
-        << nanosecond_to_formatted_str(basic.start_ts - trace_start_time, time_format,
-                                       true)
-        << "\n";
-    out << "Duration: "
-        << nanosecond_to_formatted_str(basic.duration, time_format, true) << "\n";
-    out << "ID: " << basic.id.bitfield.event_id << "\n";
-
-    return out.str();
-}
 
 TimelineView::TimelineView(DataProvider&                          dp,
                            std::shared_ptr<TimelineSelection>     timeline_selection,
@@ -1047,11 +1028,9 @@ TimelineView::CopySelectedEventDetails()
         return;
     }
 
-    const EventModel& events = m_data_provider.DataModel().GetEvents();
-    const double      trace_start_time =
-        m_data_provider.DataModel().GetTimeline().GetStartTime();
-    const TimeFormat time_format =
-        m_settings.GetUserSettings().unit_settings.time_format;
+    const TraceDataModel& model  = m_data_provider.DataModel();
+    const EventModel&     events = model.GetEvents();
+    const TimeFormat time_format = m_settings.GetUserSettings().unit_settings.time_format;
 
     std::ostringstream out;
     size_t             count = 0;
@@ -1064,7 +1043,7 @@ TimelineView::CopySelectedEventDetails()
             {
                 out << "\n----------------------------------------\n\n";
             }
-            out << FormatEventDetails(*info, trace_start_time, time_format);
+            out << EventsView::FormatEventDetails(*info, model, time_format);
             ++count;
         }
     }
@@ -2486,16 +2465,33 @@ TimelineView::MakeGraphView()
 
     CalculateTrackCounts();
 
-    // Snapshot the natural load order for the "Default" sort, then restore whatever
-    // sort selection the project last used.
-    m_default_order.clear();
-    m_default_order.reserve(m_tracks->size());
+    // Snapshot the "Default" sort: the order ranking the data model gives each
+    // track, with ties in load order. Then restore whatever sort selection the
+    // project last used.
+    std::vector<const TrackItem*> ranked;
+    ranked.reserve(m_tracks->size());
     for(TrackItem* track : *m_tracks)
     {
         if(track)
         {
-            m_default_order.push_back(track->GetID());
+            ranked.push_back(track);
         }
+    }
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [](const TrackItem* a, const TrackItem* b) {
+                         const TrackInfo* a_info = a->GetTrackInfo();
+                         const TrackInfo* b_info = b->GetTrackInfo();
+                         if(!a_info || !b_info)
+                         {
+                             return a_info != nullptr && b_info == nullptr;
+                         }
+                         return a_info->order_rank < b_info->order_rank;
+                     });
+    m_default_order.clear();
+    m_default_order.reserve(ranked.size());
+    for(const TrackItem* track : ranked)
+    {
+        m_default_order.push_back(track->GetID());
     }
     LoadSortSettings();
 }
@@ -2660,8 +2656,11 @@ TimelineView::LoadSortSettings()
             break;
         case TrackSortMode::kDefault:
         default:
-            // Tracks are already in natural load order.
             break;
+    }
+    if(m_sort_mode == TrackSortMode::kDefault && !m_default_order.empty())
+    {
+        ApplyTrackOrder(m_default_order);
     }
 }
 

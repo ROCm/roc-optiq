@@ -147,9 +147,10 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
     if(key != ImGuiKey_None && io.KeyCtrl && !(mod_flags & ImGuiMod_Ctrl))
         return false;
 
-    // Shift/Alt may legitimately combine with keyboard actions (e.g. Speed
-    // Boost), so only suppress when another action explicitly owns the
-    // more-specific variant.
+    // An extra Shift/Alt may only combine with a keyboard action when it is
+    // part of a hold binding whose full chord is held (e.g. Speed Boost); any
+    // other extra modifier blocks the chord, the same as Ctrl. Even then,
+    // suppress when another action explicitly owns the more-specific variant.
     if(key != ImGuiKey_None)
     {
         ImGuiKeyChord extra_mods = 0;
@@ -158,6 +159,29 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
 
         if(extra_mods != 0)
         {
+            ImGuiKeyChord hold_mods = 0;
+            for(size_t i = 0; i < kHotkeyActionCount; ++i)
+            {
+                if(kActionTable[i].type != ActionType::kHold)
+                    continue;
+                ImGuiKeyChord candidates[2] = {m_bindings[i].primary,
+                                               m_bindings[i].alternate};
+                for(ImGuiKeyChord cand : candidates)
+                {
+                    if(cand == ImGuiKey_None)
+                        continue;
+                    ImGuiKeyChord cand_mods = cand & ImGuiMod_Mask_;
+                    ImGuiKey cand_key = static_cast<ImGuiKey>(cand & ~ImGuiMod_Mask_);
+                    if((io.KeyMods & cand_mods) != cand_mods)
+                        continue;
+                    if(cand_key != ImGuiKey_None && !ImGui::IsKeyDown(cand_key))
+                        continue;
+                    hold_mods |= cand_mods;
+                }
+            }
+            if((extra_mods & ~hold_mods) != 0)
+                return false;
+
             for(size_t i = 0; i < kHotkeyActionCount; ++i)
             {
                 ImGuiKeyChord candidates[2] = {m_bindings[i].primary,
@@ -355,39 +379,53 @@ HotkeyManager::StringToKeyChord(const std::string& str)
     if(str.empty() || str == "None")
         return ImGuiKey_None;
 
-    ImGuiKeyChord chord     = 0;
-    std::string   remaining = str;
-
-    if(remaining.substr(0, 5) == "Ctrl+")
+    // Modifiers may appear in any order, plus at most one named key. Any other
+    // token makes the whole string invalid.
+    ImGuiKeyChord mods  = 0;
+    ImGuiKey      key   = ImGuiKey_None;
+    bool          valid = true;
+    size_t        start = 0;
+    while(valid)
     {
-        chord |= ImGuiMod_Ctrl;
-        remaining = remaining.substr(5);
-    }
-    if(remaining.substr(0, 6) == "Shift+")
-    {
-        chord |= ImGuiMod_Shift;
-        remaining = remaining.substr(6);
-    }
-    if(remaining.substr(0, 4) == "Alt+")
-    {
-        chord |= ImGuiMod_Alt;
-        remaining = remaining.substr(4);
-    }
-
-    if(!remaining.empty())
-    {
-        for(int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+        size_t      end   = str.find('+', start);
+        std::string token = str.substr(start, end == std::string::npos
+                                                  ? std::string::npos
+                                                  : end - start);
+        if(token == "Ctrl")
         {
-            const char* name = ImGui::GetKeyName(static_cast<ImGuiKey>(k));
-            if(name && remaining == name)
-            {
-                chord |= k;
-                return chord;
-            }
+            mods |= ImGuiMod_Ctrl;
         }
+        else if(token == "Shift")
+        {
+            mods |= ImGuiMod_Shift;
+        }
+        else if(token == "Alt")
+        {
+            mods |= ImGuiMod_Alt;
+        }
+        else if(token.empty() || key != ImGuiKey_None)
+        {
+            valid = false;
+        }
+        else
+        {
+            for(int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_ReservedForModCtrl; ++k)
+            {
+                ImGuiKey candidate = static_cast<ImGuiKey>(k);
+                if(token == ImGui::GetKeyName(candidate))
+                {
+                    key = candidate;
+                    break;
+                }
+            }
+            valid = (key != ImGuiKey_None);
+        }
+        if(end == std::string::npos)
+            break;
+        start = end + 1;
     }
 
-    return chord;
+    return valid ? (mods | key) : ImGuiKey_None;
 }
 
 }  // namespace View

@@ -87,6 +87,7 @@ private:
             L2,
             L1,
             LDS,
+            L0,
             BandwidthTypeUnknown,
         };
         const char*                name;

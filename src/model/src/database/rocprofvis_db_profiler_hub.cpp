@@ -5,14 +5,19 @@
 
 #include "rocprofvis_db_profiler_hub.h"
 #include "rocprofvis_db_summary_cache.h"
+#include "rocprofvis_shared_types.h"
 #include <profiler-hub/c/profiler_hub_trim.h>
 #include "rocprofvis_db_profiler_hub_ext.h"
 #include "rocprofvis_db_query_builder.h"
 #include "rocprofvis_db_table_processor.h"
+#include "spdlog/spdlog.h"
 #include <yaml-cpp/yaml.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -151,6 +156,60 @@ ProfilerHub::HubYamlFiles(const std::string& filename, std::vector<std::string>&
     return !files.empty();
 }
 
+// True when the profiler hub can open @p file as a trace.
+static bool
+is_hub_trace_file(const std::string& file)
+{
+    ph_file_probe_t probe{};
+    return ph_probe_file(file.c_str(), &probe) == PH_RESULT_SUCCESS;
+}
+
+bool
+ProfilerHub::CanOpenAll(const std::vector<std::string>& files)
+{
+    return !files.empty() && std::all_of(files.begin(), files.end(), is_hub_trace_file);
+}
+
+ProfilerHub::ProfilerHub(rocprofvis_db_filename_t path,
+                         const std::vector<std::string>& files)
+: ProfilerHub(path)
+{
+    for(const std::string& file : files)
+    {
+        std::error_code error;
+        const bool      duplicate = std::any_of(
+            m_source_files.begin(), m_source_files.end(), [&](const std::string& known) {
+                return std::filesystem::equivalent(known, file, error);
+            });
+        if(duplicate)
+        {
+            continue;
+        }
+        if(!is_hub_trace_file(file))
+        {
+            spdlog::warn("ProfilerHub: '{}' is not supported by the profiler hub, "
+                         "skipping it",
+                         file);
+            continue;
+        }
+        m_source_files.push_back(file);
+    }
+    // The list is final. SourceFiles() must not resolve it again from Path().
+    std::call_once(m_source_files_once, [] {});
+}
+
+const std::vector<std::string>&
+ProfilerHub::SourceFiles()
+{
+    std::call_once(m_source_files_once, [this] {
+        if(!HubYamlFiles(Path(), m_source_files))
+        {
+            m_source_files.assign(1, Path());
+        }
+    });
+    return m_source_files;
+}
+
 rocprofvis_db_type_t
 ProfilerHub::Detect(rocprofvis_db_filename_t filename)
 {
@@ -163,14 +222,28 @@ ProfilerHub::Detect(rocprofvis_db_filename_t filename)
     {
         return kAutodetect;
     }
-    ph_file_probe_t probe_result;
-    if(PH_RESULT_SUCCESS == ph_probe_file(filename, &probe_result)) return kProfilerHub;
+    ph_file_probe_t probe_result = {};
+    ph_result_t     probe_status = ph_probe_file(filename, &probe_result);
+    spdlog::info("ProfilerHub::Detect '{}' probe_status={} schema={} version={}.{}.{}",
+                  filename != nullptr ? filename : "", static_cast<int>(probe_status),
+                  static_cast<int>(probe_result.trace_schema),
+                  probe_result.schema_version.major, probe_result.schema_version.minor,
+                  probe_result.schema_version.patch);
+    if(probe_status == PH_RESULT_SUCCESS)
+    {
+        return kProfilerHub;
+    }
     return kAutodetect;
 }
 
 rocprofvis_dm_result_t
 ProfilerHub::Open()
 {
+    if(SourceFiles().empty())
+    {
+        spdlog::error("ProfilerHub: none of the requested files is supported");
+        return kRocProfVisDmResultNotSupported;
+    }
     return kRocProfVisDmResultSuccess;
 }
 
@@ -182,15 +255,11 @@ ProfilerHub::IsSourceFile(rocprofvis_dm_charptr_t path)
     {
         return true;
     }
-    std::vector<std::string> files;
-    if(HubYamlFiles(Path(), files))
+    for(const std::string& file : SourceFiles())
     {
-        for(const std::string& file : files)
+        if(std::filesystem::equivalent(path, file, error))
         {
-            if(std::filesystem::equivalent(path, file, error))
-            {
-                return true;
-            }
+            return true;
         }
     }
     return false;
@@ -224,11 +293,7 @@ ProfilerHub::Cleanup(Future* future, bool rebuild)
         const rocprofvis_dm_db_bind_struct* binding = BindObject();
         if(binding != nullptr && !binding->config_path.empty())
         {
-            std::vector<std::string> files;
-            if(!HubYamlFiles(Path(), files))
-            {
-                files.push_back(Path());
-            }
+            const std::vector<std::string>& files = SourceFiles();
             std::vector<const char*> paths;
             paths.reserve(files.size());
             for(const std::string& file : files)
@@ -516,8 +581,30 @@ catalog_agent_name(const InformationCatalog& catalog, uint64_t agent_id)
            catalog_text(catalog, "Agent", agent_id, "type_index") + ")";
 }
 
+// Position of a track category in the timeline: host thread tracks first, then the
+// GPU queues by kind, then streams, and counters last. Tracks of the same rank keep
+// the order the hub listed them in.
+static int
+track_display_rank(ph_track_category_t category)
+{
+    switch(category)
+    {
+        case PH_TRACK_CATEGORY_THREAD:
+        case PH_TRACK_CATEGORY_THREAD_SAMPLE: return 0;
+        case PH_TRACK_CATEGORY_KERNEL_DISPATCH_AGENT_QUEUE: return 1;
+        case PH_TRACK_CATEGORY_MEMORY_ALLOCATE_AGENT_QUEUE: return 2;
+        case PH_TRACK_CATEGORY_MEMORY_COPY_AGENT_QUEUE: return 3;
+        case PH_TRACK_CATEGORY_HIP_EVENT_AGENT_QUEUE: return 4;
+        case PH_TRACK_CATEGORY_STREAM: return 5;
+        case PH_TRACK_CATEGORY_PMC_AGENT:
+        case PH_TRACK_CATEGORY_PMC_KERNEL:
+        case PH_TRACK_CATEGORY_PMC_MEMORY: return 6;
+    }
+    return 7;
+}
+
 rocprofvis_dm_result_t
-ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
+ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id)
 {
     rocprofvis_dm_track_params_t track_params;
     const InformationCatalog&    catalog = CachedTables(instance->GuidIndex())->Catalog();
@@ -678,7 +765,7 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
         track_params.max_value = track.nesting_depth-1;
     }
 
-    track_params.order_id = track.id;
+    track_params.order_id = order_id;
     if(DbInstances().empty()) return kRocProfVisDmResultInvalidParameter;
 
     rocprofvis_dm_result_t result = ProcessTrack(track_params);
@@ -686,6 +773,28 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance)
 
     UpdateTraceDuration(db_instance, track.start_ts, track.end_ts);
     return result;
+}
+
+// Missing indexes between populated buckets keep the previous value and a
+// zero count, the same fill ProfileDatabase applies after its SQL histogram.
+static void
+fill_histogram_gaps(std::map<uint32_t, std::pair<uint32_t, double>>& histogram)
+{
+    if(histogram.size() <= 1) return;
+    auto it   = histogram.begin();
+    auto next = std::next(it);
+    while(next != histogram.end())
+    {
+        const uint32_t x0 = it->first;
+        const uint32_t x1 = next->first;
+        const double   y0 = it->second.second;
+        for(uint32_t x = x0 + 1; x < x1; ++x)
+        {
+            histogram.emplace(x, std::make_pair(static_cast<uint32_t>(0), y0));
+        }
+        it = next;
+        ++next;
+    }
 }
 
 rocprofvis_dm_result_t
@@ -711,13 +820,6 @@ ProfilerHub::BuildHistogram(Future* future)
 
     TraceProperties()->histogram_bucket_size  = histogram.bucket_size;
     TraceProperties()->histogram_bucket_count = histogram.bucket_count;
-    // The hub grid starts at origin_ts for every source, while each source's
-    // track timestamps are relative to its own start.
-    TraceProperties()->histogram_aligned = false;
-    // if(!TraceProperties()->db_inst_start_time.empty() && histogram.bucket_count > 0)
-    //{
-    //     TraceProperties()->db_inst_start_time[0] = histogram.origin_ts;
-    // }
 
     if(histogram.tracks != nullptr)
     {
@@ -739,12 +841,13 @@ ProfilerHub::BuildHistogram(Future* future)
                 ++bucket_index)
             {
                 const ph_histogram_bucket_t& bucket = source.buckets[bucket_index];
-                uint32_t                     count  = bucket.event_count > UINT32_MAX
-                                                          ? UINT32_MAX
-                                                          : static_cast<uint32_t>(bucket.event_count);
+                const uint32_t                count  = bucket.event_count > UINT32_MAX
+                                                           ? UINT32_MAX
+                                                           : static_cast<uint32_t>(bucket.event_count);
                 destination->histogram[bucket.bucket_index] =
                     std::make_pair(count, bucket.value);
             }
+            fill_histogram_gaps(destination->histogram);
         }
     }
 
@@ -826,6 +929,7 @@ ProfilerHub::LoadInformationCatalog(const ph_node_t& node, uint32_t source_index
             const ph_agent_t& agent = node.agents.agents[i];
             const uint64_t    id    = agent.row_id;
             catalog.SetInt("Agent", id, "id", static_cast<int64_t>(id));
+            catalog.SetInt("Agent", id, "nid", static_cast<int64_t>(node_id));
             catalog.SetInt("Agent", id, "type_index", static_cast<int64_t>(agent.id));
             catalog.SetText("Agent", id, "type", agent.agent_type);
             catalog.SetText("Agent", id, "name", agent.name);
@@ -1008,6 +1112,76 @@ ProfilerHub::PopulateStreamToHardwareFlowProperties(uint32_t stream_track_index,
 }
 
 rocprofvis_dm_result_t
+ProfilerHub::PopulateUnusedAgents(uint32_t db_instance)
+{
+    // Agents that never recorded a kernel, copy, allocation, hip event, or
+    // counter have no track. The topology still needs a processor node so the
+    // hardware layout is visible. The node carries no events.
+    rocprofvis_dm_result_t result     = kRocProfVisDmResultSuccess;
+    const char*            table_name = "Agent";
+    CatalogTable*          table =
+        (CatalogTable*) CachedTables(db_instance)->GetTableHandle(table_name);
+    if(table == nullptr) return kRocProfVisDmResultSuccess;
+    for(uint64_t i = 0; i < table->NumRows(); i++)
+    {
+        uint64_t agent_id = std::atoll(table->CellTextByIndex(i, "id"));
+        uint64_t node_id  = std::atoll(table->CellTextByIndex(i, "nid"));
+        bool     agent_in_use = false;
+        for(int track_id = 0; track_id < NumTracks(); track_id++)
+        {
+            DbInstance* instance =
+                (DbInstance*) TrackPropertiesAt(track_id)->track_indentifiers.db_instance;
+            if(instance == nullptr || instance->GuidIndex() != db_instance) continue;
+            rocprofvis_dm_track_identifiers_t& track_indentifiers =
+                TrackPropertiesAt(track_id)->track_indentifiers;
+            if(GpuAndPMCTracks(track_indentifiers.category) &&
+               track_indentifiers.id[TRACK_ID_NODE] == node_id &&
+               track_indentifiers.id[TRACK_ID_AGENT] == agent_id)
+            {
+                agent_in_use = true;
+                break;
+            }
+        }
+        if(agent_in_use) continue;
+
+        rocprofvis_dm_track_identifiers_t track_indentifiers;
+        uint64_t pid = std::atoll(table->CellTextByIndex(i, "pid"));
+        track_indentifiers.category                   = kRocProfVisDmNotATrack;
+        track_indentifiers.id[TRACK_ID_NODE]          = node_id;
+        track_indentifiers.id[TRACK_ID_AGENT]         = agent_id;
+        track_indentifiers.process_id                = static_cast<rocprofvis_dm_track_id_t>(pid);
+        track_indentifiers.is_numeric[TRACK_ID_NODE]  = true;
+        track_indentifiers.is_numeric[TRACK_ID_QUEUE] = true;
+        track_indentifiers.tag[TRACK_ID_NODE]         = Builder::NODE_ID_SERVICE_NAME;
+        track_indentifiers.tag[TRACK_ID_AGENT]        = Builder::AGENT_ID_SERVICE_NAME;
+        track_indentifiers.tag[TRACK_ID_QUEUE]        = "noData";
+        track_indentifiers.db_instance               = DbInstancePtrAt(db_instance);
+        result = BindObject()->FuncAddTopologyNode(BindObject()->trace_object,
+                                                   &track_indentifiers);
+        if(kRocProfVisDmResultSuccess == result ||
+           kRocProfVisDmResultInvalidParameter == result)
+        {
+            if(kRocProfVisDmResultSuccess ==
+               CachedTables(db_instance)
+                   ->PopulateTrackTopologyData(this, &track_indentifiers, db_instance,
+                                               table_name, agent_id))
+            {
+                if(CachedTables(db_instance)
+                       ->PopulateTrackTopologyData(this, &track_indentifiers, db_instance,
+                                                   "Node", node_id) ==
+                   kRocProfVisDmResultSuccess)
+                {
+                    result = CachedTables(db_instance)
+                                 ->PopulateTrackTopologyData(this, &track_indentifiers,
+                                                             db_instance, "Agent", agent_id);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+rocprofvis_dm_result_t
 ProfilerHub::ReadTraceMetadata(Future* future)
 {
     ROCPROFVIS_ASSERT_MSG_RETURN(future, ERROR_FUTURE_CANNOT_BE_NULL,
@@ -1017,11 +1191,7 @@ ProfilerHub::ReadTraceMetadata(Future* future)
         ROCPROFVIS_ASSERT_MSG_BREAK(BindObject()->trace_properties,
                                     ERROR_TRACE_PROPERTIES_CANNOT_BE_NULL);
         TraceProperties()->trace_duration = 0;
-        std::vector<std::string> files;
-        if(!HubYamlFiles(Path(), files))
-        {
-            files.push_back(Path());
-        }
+        const std::vector<std::string>& files = SourceFiles();
         std::vector<const char*> paths;
         paths.reserve(files.size());
         for(const std::string& file : files)
@@ -1109,11 +1279,26 @@ ProfilerHub::ReadTraceMetadata(Future* future)
         bool tracks_added = true;
         if(track_list.tracks != nullptr)
         {
+            // The order id ranks tracks by category. The tracks are still added in hub
+            // order, because the controller and the data model expect a track's index
+            // to equal its id.
+            std::vector<uint32_t> display_order(track_list.list_size);
+            for(uint32_t i = 0; i < track_list.list_size; i++)
+                display_order[i] = i;
+            std::stable_sort(
+                display_order.begin(), display_order.end(),
+                [&](uint32_t left, uint32_t right) {
+                    return track_display_rank(track_list.tracks[left].category) <
+                           track_display_rank(track_list.tracks[right].category);
+                });
+            std::vector<uint32_t> order_ids(track_list.list_size);
+            for(uint32_t position = 0; position < track_list.list_size; position++)
+                order_ids[display_order[position]] = position;
             for(uint32_t i = 0; i < track_list.list_size; i++)
             {
                 ph_track_t& track = track_list.tracks[i];
                 if(track.source_index >= DbInstances().size() ||
-                   AddTrack(track, DbInstancePtrAt(track.source_index)) !=
+                   AddTrack(track, DbInstancePtrAt(track.source_index), order_ids[i]) !=
                        kRocProfVisDmResultSuccess)
                 {
                     tracks_added = false;
@@ -1124,6 +1309,13 @@ ProfilerHub::ReadTraceMetadata(Future* future)
         if(!tracks_added) break;
 
         rocprofvis_dm_result_t result = kRocProfVisDmResultSuccess;
+        for(auto& guid_info : DbInstances())
+        {
+            result = PopulateUnusedAgents(guid_info.first.GuidIndex());
+            if(result != kRocProfVisDmResultSuccess) break;
+        }
+        if(result != kRocProfVisDmResultSuccess) break;
+
         for(int i = 0; i < NumTracks(); i++)
         {
             if(TrackPropertiesAt(i)->track_indentifiers.category ==
@@ -1240,7 +1432,7 @@ ProfilerHub::BuildTableQuery(
             query += ";";
 
             DbInstance* props_db_instance =
-                (DbInstance*) TrackPropertiesAt(tracks[0])->track_indentifiers.db_instance;
+                (DbInstance*) TrackPropertiesAt(tracks[i])->track_indentifiers.db_instance;
             query += std::to_string(props_db_instance->GuidIndex());
             query += "\n";
         }
@@ -1281,7 +1473,6 @@ ProfilerHub::BuildEventSearchQuery(
     rocprofvis_dm_sort_order_t sort_order, uint64_t max_count, uint64_t offset,
     bool count_only, rocprofvis_dm_string_t& query)
 {
-    (void) filter;
     for (int i = 0; i < num; i++)
     {
         std::string semantic_query = BuildSemanticSourceFilter(
@@ -1299,7 +1490,7 @@ ProfilerHub::BuildEventSearchQuery(
     }
 
     return TableProcessor::BuildTableSemanticSubQuery(
-        kRPVDMTableUseCaseEventSearch, nullptr, nullptr, nullptr, sort_column, sort_order,
+        kRPVDMTableUseCaseEventSearch, filter, nullptr, nullptr, sort_column, sort_order,
         max_count, offset, count_only, false, query);
 }
 
@@ -1341,22 +1532,22 @@ ProfilerHub::SaveTrimmedData(rocprofvis_dm_timestamp_t start,
         {
             future->DeleteProfilerHubFuture(ph_future);
             ShowProgress(0, "Failed trimming trace!", kRPVDbError, future);
-            return future->SetPromise(result);
+            return result;
         }
         result = future->WaitAndDeleteProfilerHubFuture(ph_future);
         if(result != kRocProfVisDmResultSuccess)
         {
             ShowProgress(0, "Failed trimming trace!", kRPVDbError, future);
-            return future->SetPromise(result);
+            return result;
         }
         ShowProgress(100 - future->Progress(), "Trace successfully trimmed!",
                      kRPVDbSuccess, future);
-        return future->SetPromise(kRocProfVisDmResultSuccess);
+        return kRocProfVisDmResultSuccess;
     }
 
     ShowProgress(0, "Failed trimming trace!", kRPVDbError, future);
-    return future->SetPromise(future->Interrupted() ? kRocProfVisDmResultDbAbort
-                                                    : kRocProfVisDmResultDbAccessFailed);
+    return future->Interrupted() ? kRocProfVisDmResultDbAbort
+                                 : kRocProfVisDmResultDbAccessFailed;
 }
 
 bool
@@ -1382,6 +1573,260 @@ convert_dm_ph_event_type(rocprofvis_dm_event_operation_t dm_type,
     return true;
 }
 
+namespace
+{
+
+uint64_t
+parse_catalog_id(const char* text)
+{
+    if(text == nullptr || text[0] == '\0') return UINT64_MAX;
+    char*              end   = nullptr;
+    unsigned long long value = std::strtoull(text, &end, 10);
+    if(end == text) return UINT64_MAX;
+    return static_cast<uint64_t>(value);
+}
+
+void
+add_unique_id(std::vector<uint64_t>& ids, uint64_t id)
+{
+    if(std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+}
+
+// Processor, process, and thread ids from the topology carry the source guid
+// in the high bits. Event rows store the local catalog id only.
+bool
+decode_source_id(uint64_t id, uint64_t& local_id, uint32_t& source_index, bool& have_source)
+{
+    const uint32_t encoded = static_cast<uint32_t>(id >> TOPOLOGY_INSTANCE_BIT_POS);
+    local_id               = id & TOPOLOGY_ID_MASK;
+    if(encoded == 0)
+    {
+        return true;
+    }
+    if(have_source && source_index != encoded)
+    {
+        return false;
+    }
+    source_index = encoded;
+    have_source  = true;
+    return true;
+}
+
+// Strips the source guid from the summary agent, process, and thread ids so
+// every trace queries with its local row ids. Node ids are full trace hashes
+// and are not encoded, so they are left as they are.
+void
+strip_summary_ids(uint64_t& agent, bool has_agent, uint64_t& process_id, bool has_process,
+                  uint64_t& thread_id, bool has_thread)
+{
+    uint32_t source_index = 0;
+    bool     have_source  = false;
+    if(has_agent)
+    {
+        decode_source_id(agent, agent, source_index, have_source);
+    }
+    if(has_process)
+    {
+        decode_source_id(process_id, process_id, source_index, have_source);
+    }
+    if(has_thread)
+    {
+        decode_source_id(thread_id, thread_id, source_index, have_source);
+    }
+}
+
+}  // namespace
+
+bool
+ProfilerHub::IdentifierOnSource(DbInstance* instance, trace_identifier_t kind, uint64_t id)
+{
+    if(instance == nullptr) return false;
+    const uint32_t guid = instance->GuidIndex();
+    const char*    table = "Node";
+    switch(kind)
+    {
+        case trace_identifier_t::node: table = "Node"; break;
+        case trace_identifier_t::agent: table = "Agent"; break;
+        case trace_identifier_t::process: table = "Process"; break;
+        case trace_identifier_t::thread: table = "Thread"; break;
+    }
+    const char* text = CachedTables(guid)->Catalog().CellText(table, id, "id");
+    if(text != nullptr && text[0] != '\0') return true;
+
+    for(int index = 0; index < NumTracks(); ++index)
+    {
+        rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+        if(props == nullptr) continue;
+        auto* track_instance =
+            static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+        if(track_instance == nullptr || track_instance->GuidIndex() != guid) continue;
+        const rocprofvis_dm_track_identifiers_t& ids = props->track_indentifiers;
+        switch(kind)
+        {
+            case trace_identifier_t::node:
+                if(ids.id[TRACK_ID_NODE] == id) return true;
+                break;
+            case trace_identifier_t::agent:
+                if(GpuAndPMCTracks(ids.category) && ids.id[TRACK_ID_AGENT] == id) return true;
+                break;
+            case trace_identifier_t::process:
+                if((RegionTracks(ids.category) || ids.category == kRocProfVisDmStreamTrack) &&
+                   ids.id[TRACK_ID_PID] == id)
+                {
+                    return true;
+                }
+                break;
+            case trace_identifier_t::thread:
+                if(RegionTracks(ids.category) && ids.id[TRACK_ID_TID] == id) return true;
+                break;
+        }
+    }
+    return false;
+}
+
+const char*
+ProfilerHub::CatalogTextAnywhere(const char* table, uint64_t row_id, const char* column)
+{
+    for(auto& guid : DbInstances())
+    {
+        const char* text =
+            CachedTables(guid.first.GuidIndex())->Catalog().CellText(table, row_id, column);
+        if(text != nullptr && text[0] != '\0') return text;
+    }
+    return nullptr;
+}
+
+void
+ProfilerHub::RemapFilterIds(DbInstance* instance, source_filter_ids& filter)
+{
+    if(instance == nullptr) return;
+    const uint32_t       guid    = instance->GuidIndex();
+    const InformationCatalog& catalog = CachedTables(guid)->Catalog();
+
+    if(filter.has_agent && filter.agent != 0 &&
+       !IdentifierOnSource(instance, trace_identifier_t::agent, filter.agent))
+    {
+        const char* type       = CatalogTextAnywhere("Agent", filter.agent, "type");
+        const char* type_index = CatalogTextAnywhere("Agent", filter.agent, "type_index");
+        std::vector<uint64_t> matches;
+        const CatalogTable*   agents = catalog.FindTable("Agent");
+        if(type != nullptr && type_index != nullptr && agents != nullptr)
+        {
+            for(size_t row = 0; row < agents->NumRows(); ++row)
+            {
+                const char* row_type  = agents->CellTextByIndex(row, "type");
+                const char* row_index = agents->CellTextByIndex(row, "type_index");
+                if(row_type == nullptr || row_index == nullptr ||
+                   std::strcmp(row_type, type) != 0 || std::strcmp(row_index, type_index) != 0)
+                {
+                    continue;
+                }
+                if(filter.has_node)
+                {
+                    const uint64_t nid = parse_catalog_id(agents->CellTextByIndex(row, "nid"));
+                    if(nid != UINT64_MAX && nid != filter.node) continue;
+                }
+                const uint64_t id = parse_catalog_id(agents->CellTextByIndex(row, "id"));
+                if(id != UINT64_MAX) add_unique_id(matches, id);
+            }
+        }
+        if(matches.size() == 1)
+        {
+            filter.agent = matches[0];
+        }
+        else
+        {
+            filter.has_agent = false;
+        }
+    }
+
+    if(filter.has_process &&
+       !IdentifierOnSource(instance, trace_identifier_t::process, filter.process_id))
+    {
+        const char* os_pid = CatalogTextAnywhere("Process", filter.process_id, "pid");
+        uint64_t    local  = 0;
+        if(os_pid != nullptr && catalog.FindRowId("Process", "pid", os_pid, local))
+        {
+            filter.process_id = local;
+        }
+        else
+        {
+            std::vector<uint64_t> local_ids;
+            for(int index = 0; index < NumTracks(); ++index)
+            {
+                rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+                if(props == nullptr) continue;
+                auto* track_instance =
+                    static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+                if(track_instance == nullptr || track_instance->GuidIndex() != guid) continue;
+                const rocprofvis_dm_track_identifiers_t& ids = props->track_indentifiers;
+                if(filter.has_node && ids.id[TRACK_ID_NODE] != filter.node) continue;
+                if(!RegionTracks(ids.category) && ids.category != kRocProfVisDmStreamTrack) continue;
+                add_unique_id(local_ids, ids.id[TRACK_ID_PID]);
+            }
+            if(local_ids.size() == 1)
+            {
+                filter.process_id = local_ids[0];
+            }
+            else
+            {
+                filter.has_process = false;
+            }
+        }
+    }
+
+    if(filter.has_thread &&
+       !IdentifierOnSource(instance, trace_identifier_t::thread, filter.thread_id))
+    {
+        const char* os_tid = CatalogTextAnywhere("Thread", filter.thread_id, "tid");
+        uint64_t    local  = 0;
+        if(os_tid != nullptr && catalog.FindRowId("Thread", "tid", os_tid, local))
+        {
+            filter.thread_id = local;
+        }
+        else
+        {
+            std::vector<uint64_t> local_ids;
+            for(int index = 0; index < NumTracks(); ++index)
+            {
+                rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+                if(props == nullptr) continue;
+                auto* track_instance =
+                    static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+                if(track_instance == nullptr || track_instance->GuidIndex() != guid) continue;
+                const rocprofvis_dm_track_identifiers_t& ids = props->track_indentifiers;
+                if(!RegionTracks(ids.category)) continue;
+                if(filter.has_node && ids.id[TRACK_ID_NODE] != filter.node) continue;
+                if(filter.has_process && ids.id[TRACK_ID_PID] != filter.process_id) continue;
+                add_unique_id(local_ids, ids.id[TRACK_ID_TID]);
+            }
+            if(local_ids.size() == 1)
+            {
+                filter.thread_id = local_ids[0];
+            }
+            else
+            {
+                filter.has_thread = false;
+            }
+        }
+    }
+}
+
+std::vector<ProfilerHub::source_filter_ids>
+ProfilerHub::FiltersForSource(DbInstance* instance, const source_filter_ids& filter)
+{
+    if(instance == nullptr || DbInstances().size() <= 1)
+    {
+        return { filter };
+    }
+
+    // Every trace runs the query. A node that is not on this trace matches no
+    // rows here, so its rows are not folded into another node's summary.
+    source_filter_ids local = filter;
+    RemapFilterIds(instance, local);
+    return { local };
+}
+
 uint32_t
 ProfilerHub::TrackOnSource(uint32_t source_index)
 {
@@ -1394,6 +1839,79 @@ ProfilerHub::TrackOnSource(uint32_t source_index)
         return props->track_indentifiers.track_id;
     }
     return 0;
+}
+
+// The hub reports an event's depth only as part of a track's event list, and the
+// detail calls do not say which tracks an event is drawn on. So the event is looked
+// up in the tracks it can be on, with a window that holds only the instant it starts.
+// The depth in a windowed list is still the depth on the whole track.
+std::vector<ProfilerHubExtData::placement_t>
+ProfilerHub::EventPlacements(const ph_event_t& event, uint64_t start_ts,
+                             uint32_t db_instance, Future* future)
+{
+    std::vector<ProfilerHubExtData::placement_t> placements;
+
+    // A region is on one host thread track. The other events are on a queue track
+    // of their own type and may also be on a stream track.
+    rocprofvis_dm_track_category_t own_category = kRocProfVisDmRegionMainTrack;
+    switch(event.type)
+    {
+        case PH_EVENT_TYPE_REGION: break;
+        case PH_EVENT_TYPE_KERNEL_DISPATCH:
+            own_category = kRocProfVisDmKernelDispatchTrack;
+            break;
+        case PH_EVENT_TYPE_MEMORY_COPY:
+            own_category = kRocProfVisDmMemoryCopyTrack;
+            break;
+        case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+            own_category = kRocProfVisDmMemoryAllocationTrack;
+            break;
+        case PH_EVENT_TYPE_HIP_EVENT: own_category = kRocProfVisDmHipEventTrack; break;
+        default: return placements;
+    }
+    const bool is_region = event.type == PH_EVENT_TYPE_REGION;
+
+    for(int index = 0; index < NumTracks(); ++index)
+    {
+        if(future->Interrupted()) break;
+        rocprofvis_dm_track_params_t* props = TrackPropertiesAt(index);
+        if(props == nullptr) continue;
+        auto* instance = static_cast<DbInstance*>(props->track_indentifiers.db_instance);
+        if(instance == nullptr || instance->GuidIndex() != db_instance) continue;
+
+        const rocprofvis_dm_track_category_t category =
+            props->track_indentifiers.category;
+        const bool stream = category == kRocProfVisDmStreamTrack;
+        if(category != own_category && (is_region || !stream)) continue;
+
+        struct ph_event_list_hold_t
+        {
+            ph_ctx_t        ctx;
+            ph_event_list_t list{};
+            ~ph_event_list_hold_t()
+            {
+                if(ctx != nullptr) ph_release_track_events(ctx, &list);
+            }
+        } window{ m_ph_trace };
+        const uint32_t track_id = props->track_indentifiers.track_id;
+        if(ph_get_track_events(m_ph_trace, track_id, start_ts, start_ts + 1, &window.list,
+                               nullptr) != PH_RESULT_SUCCESS)
+        {
+            continue;
+        }
+        for(uint32_t slot = 0; slot < window.list.list_size; ++slot)
+        {
+            const ph_event_t& listed = window.list.events[slot];
+            if(listed.id != event.id || listed.type != event.type) continue;
+            placements.push_back(ProfilerHubExtData::placement_t{
+                track_id, listed.nesting_depth > 0 ? listed.nesting_depth - 1 : 0,
+                stream });
+            break;
+        }
+        // A region is drawn on one track only.
+        if(is_region && !placements.empty()) break;
+    }
+    return placements;
 }
 
 bool
@@ -1642,7 +2160,34 @@ ProfilerHub::ReadExtEventInfo(rocprofvis_dm_event_id_t event_id, Future* future)
         ProfilerHubExtData writer(
             this, container, (rocprofvis_dm_event_operation_t) event_id.bitfield.event_op,
             db_instance, TraceProperties()->db_inst_start_time[db_instance]);
-        bool stored = writer.AddTrack(event.track_id, region.event);
+        // Details carry the start time, hub time. An event without details cannot be
+        // looked up and keeps the level the view read from the timeline.
+        uint64_t start_ts = 0;
+        bool     timed    = true;
+        switch(event.type)
+        {
+            case PH_EVENT_TYPE_REGION:
+                start_ts = region.start_timestamp;
+                timed    = region.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_KERNEL_DISPATCH:
+                start_ts = kernel.start_timestamp;
+                timed    = kernel.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_MEMORY_COPY:
+                start_ts = copy.start_timestamp;
+                timed    = copy.is_valid != 0;
+                break;
+            case PH_EVENT_TYPE_MEMORY_ALLOCATE:
+                start_ts = alloc.start_timestamp;
+                timed    = alloc.is_valid != 0;
+                break;
+            default: timed = false; break;
+        }
+        bool stored =
+            writer.AddTrack(timed ? EventPlacements(event, start_ts, db_instance, future)
+                                  : std::vector<ProfilerHubExtData::placement_t>{},
+                            event.track_id, region.event);
         if(stored && event.type == PH_EVENT_TYPE_REGION && region.is_valid != 0)
         {
             stored = writer.AddRegion(region);
@@ -2517,11 +3062,7 @@ ProfilerHub::SummarizeNameDurations(
         }
     }
 
-    std::vector<std::string> sources;
-    if(!HubYamlFiles(Path(), sources))
-    {
-        sources.emplace_back(Path());
-    }
+    const std::vector<std::string>& sources = SourceFiles();
     const rocprofvis_dm_db_bind_struct* binding = BindObject();
     const std::string cache_directory = SummaryCacheDirectory(
         binding != nullptr ? binding->config_path : std::string(), sources);
@@ -2562,6 +3103,8 @@ ProfilerHub::SummarizeNameDurations(
         const bool has_agent   = des.get("agent", agent);
         const bool has_process = des.get("process", process_id);
         const bool has_thread  = des.get("thread", thread_id);
+        // One summary request is repeated for every trace. Use local row ids.
+        strip_summary_ids(agent, has_agent, process_id, has_process, thread_id, has_thread);
         const bool tracks_selected = des.getArray("tracks", tracks);
         const bool search_query    = des.getArray("filters", filters);
         des.get("include_substring", include_substring);
@@ -2641,35 +3184,54 @@ ProfilerHub::SummarizeNameDurations(
         if(result != kRocProfVisDmResultSuccess) break;
         if(event_types.empty()) continue;
 
-        ph_event_query_t event_query = nullptr;
-        const bool has_source = request.db_instance != nullptr && DbInstances().size() > 1;
-        const uint32_t source_index = has_source ? request.db_instance->GuidIndex() : 0;
-        const rocprofvis_dm_result_t opened = open_event_query(
-            m_ph_trace, has_time, start, end, has_node, node, has_agent, agent, has_process,
-            process_id, has_thread, thread_id, has_track ? &hub_track : nullptr,
-            has_track ? 1u : 0u, event_types.data(), (uint32_t) event_types.size(), filters,
-            include_substring, include_category, partial_matching, has_source, source_index,
-            event_query);
-        if(opened != kRocProfVisDmResultSuccess)
-        {
-            result = opened;
-            break;
-        }
-        event_queries.push_back(event_query);
+        // The same node, agent, process, and thread ids are attached to every
+        // trace. Ask this trace for its own nodes, with ids that exist there.
+        source_filter_ids incoming;
+        incoming.has_node    = has_node;
+        incoming.has_agent   = has_agent;
+        incoming.has_process = has_process;
+        incoming.has_thread  = has_thread;
+        incoming.node        = node;
+        incoming.agent       = agent;
+        incoming.process_id  = process_id;
+        incoming.thread_id   = thread_id;
+        const std::vector<source_filter_ids> locals =
+            FiltersForSource(request.db_instance, incoming);
 
         std::unordered_map<std::string, rocprofvis_db_name_duration_t> request_groups;
-        for(uint32_t event_type : event_types)
+        for(const source_filter_ids& local : locals)
         {
-            HubSummarySink sink;
-            sink.groups     = &request_groups;
-            sink.event_type = event_type;
-            const ph_result_t summarized = ph_event_query_summarize_durations(
-                event_query, event_type, rocprofvis_hub_duration_summary_row, &sink, nullptr);
-            if(summarized != PH_RESULT_SUCCESS)
+            ph_event_query_t event_query = nullptr;
+            const bool has_source = request.db_instance != nullptr && DbInstances().size() > 1;
+            const uint32_t source_index = has_source ? request.db_instance->GuidIndex() : 0;
+            const rocprofvis_dm_result_t opened = open_event_query(
+                m_ph_trace, has_time, start, end, local.has_node, local.node, local.has_agent,
+                local.agent, local.has_process, local.process_id, local.has_thread,
+                local.thread_id, has_track ? &hub_track : nullptr, has_track ? 1u : 0u,
+                event_types.data(), (uint32_t) event_types.size(), filters, include_substring,
+                include_category, partial_matching, has_source, source_index, event_query);
+            if(opened != kRocProfVisDmResultSuccess)
             {
-                result = hub_query_result(summarized);
+                result = opened;
                 break;
             }
+            event_queries.push_back(event_query);
+
+            for(uint32_t event_type : event_types)
+            {
+                HubSummarySink sink;
+                sink.groups     = &request_groups;
+                sink.event_type = event_type;
+                const ph_result_t summarized = ph_event_query_summarize_durations(
+                    event_query, event_type, rocprofvis_hub_duration_summary_row, &sink,
+                    nullptr);
+                if(summarized != PH_RESULT_SUCCESS)
+                {
+                    result = hub_query_result(summarized);
+                    break;
+                }
+            }
+            if(result != kRocProfVisDmResultSuccess) break;
         }
         if(result != kRocProfVisDmResultSuccess) break;
         std::vector<rocprofvis_db_name_duration_t> request_rows;
@@ -2726,6 +3288,8 @@ ProfilerHub::GetEventTablesAsync(
         bool has_agent      = des.get("agent", agent);
         bool has_process    = des.get("process", process_id);
         bool has_thread     = des.get("thread", thread_id);
+        // One summary request is repeated for every trace. Use local row ids.
+        strip_summary_ids(agent, has_agent, process_id, has_process, thread_id, has_thread);
         bool tracks_selected = des.getArray("tracks", tracks);
         bool search_query    = des.getArray("filters", filters);
         des.get("include_substring", include_substring);
@@ -2823,54 +3387,73 @@ ProfilerHub::GetEventTablesAsync(
             continue;
         }
 
-        ph_event_query_t event_query = nullptr;
-        const bool     has_source =
-            query.first != nullptr && DbInstances().size() > 1;
-        const uint32_t source_index = has_source ? query.first->GuidIndex() : 0;
-        rocprofvis_dm_result_t opened = open_event_query(
-            m_ph_trace, has_time, start, end, has_node, node, has_agent, agent, has_process,
-            process_id, has_thread, thread_id, has_track ? &hub_track : nullptr,
-            has_track ? 1u : 0u, event_types.data(), (uint32_t) event_types.size(), filters,
-            include_substring, include_category, partial_matching, has_source, source_index,
-            event_query);
-        if(opened != kRocProfVisDmResultSuccess)
+        // The same node, agent, process, and thread ids are attached to every
+        // trace. Ask this trace for its own nodes, with ids that exist there.
+        source_filter_ids incoming;
+        incoming.has_node    = has_node;
+        incoming.has_agent   = has_agent;
+        incoming.has_process = has_process;
+        incoming.has_thread  = has_thread;
+        incoming.node        = node;
+        incoming.agent       = agent;
+        incoming.process_id  = process_id;
+        incoming.thread_id   = thread_id;
+        const std::vector<source_filter_ids> locals = FiltersForSource(query.first, incoming);
+        bool                                  primary_slot = true;
+        for(const source_filter_ids& local : locals)
         {
-            free_event_queries(event_queries);
-            return opened;
-        }
-        event_queries.push_back(event_query);
-
-        hub_table_job job;
-        job.query        = event_query;
-        job.db_instance  = query.first;
-        job.record_count = record_count;
-        job.after_id       = 0;
-        job.last_id        = UINT64_MAX;
-        job.page_size      = kHubTablePage;
-        job.sample_node    = sample_node;
-        job.sample_agent   = sample_agent;
-        job.sample_counter = sample_counter;
-        if(one_type_per_job)
-        {
-            for(size_t index = 0; index < event_types.size(); ++index)
+            ph_event_query_t event_query = nullptr;
+            const bool     has_source =
+                query.first != nullptr && DbInstances().size() > 1;
+            const uint32_t source_index = has_source ? query.first->GuidIndex() : 0;
+            rocprofvis_dm_result_t opened = open_event_query(
+                m_ph_trace, has_time, start, end, local.has_node, local.node, local.has_agent,
+                local.agent, local.has_process, local.process_id, local.has_thread,
+                local.thread_id, has_track ? &hub_track : nullptr, has_track ? 1u : 0u,
+                event_types.data(), (uint32_t) event_types.size(), filters, include_substring,
+                include_category, partial_matching, has_source, source_index, event_query);
+            if(opened != kRocProfVisDmResultSuccess)
             {
-                job.event_types   = { event_types[index] };
-                job.operations    = { operations[index] };
-                job.table_indices = { index == 0 ? (uint32_t) query_index
-                                                 : table_processor->AddPackedTable() };
+                free_event_queries(event_queries);
+                return opened;
+            }
+            event_queries.push_back(event_query);
+
+            hub_table_job job;
+            job.query          = event_query;
+            job.db_instance    = query.first;
+            job.record_count   = record_count;
+            job.after_id       = 0;
+            job.last_id        = UINT64_MAX;
+            job.page_size      = kHubTablePage;
+            job.sample_node    = sample_node;
+            job.sample_agent   = sample_agent;
+            job.sample_counter = sample_counter;
+            if(one_type_per_job)
+            {
+                for(size_t index = 0; index < event_types.size(); ++index)
+                {
+                    job.event_types   = { event_types[index] };
+                    job.operations    = { operations[index] };
+                    job.table_indices = { primary_slot && index == 0
+                                              ? (uint32_t) query_index
+                                              : table_processor->AddPackedTable() };
+                    base_jobs.push_back(job);
+                }
+            }
+            else
+            {
+                job.event_types = event_types;
+                job.operations  = operations;
+                job.table_indices.push_back(primary_slot ? (uint32_t) query_index
+                                                         : table_processor->AddPackedTable());
+                for(size_t index = 1; index < event_types.size(); ++index)
+                {
+                    job.table_indices.push_back(table_processor->AddPackedTable());
+                }
                 base_jobs.push_back(job);
             }
-        }
-        else
-        {
-            job.event_types = event_types;
-            job.operations  = operations;
-            job.table_indices.push_back((uint32_t) query_index);
-            for(size_t index = 1; index < event_types.size(); ++index)
-            {
-                job.table_indices.push_back(table_processor->AddPackedTable());
-            }
-            base_jobs.push_back(job);
+            primary_slot = false;
         }
     }
 

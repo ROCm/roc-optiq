@@ -51,14 +51,11 @@ void LaunchCardHeader(const char* icon, const char* title, const char* help = nu
 // tooltip) used to separate blocks inside a card.
 void LaunchSubHeader(const char* text, const char* help = nullptr);
 
-// iOS-style animated on/off switch. Returns true on the frame it is toggled.
-// Draws the label (and keeps it clickable) to the right of the switch.
-bool ToggleSwitch(const char* label, bool* value);
-
-// Advance width of a ToggleSwitch, for laying out controls beside it.
-float ToggleSwitchWidth();
-
 void HelpTip(const char* tooltip);
+
+// A dimmed "(?)" marker whose tooltip body is drawn by `render_tooltip`,
+// wrapped at the shared launcher tooltip width.
+void HelpMarker(const std::function<void()>& render_tooltip);
 
 void HelpMarker(char const* env_var, char const* desc);
 
@@ -115,11 +112,11 @@ struct TargetPathRow
 
 /**
  * Renders a labelled path input with a Browse button and an optional recents
- * dropdown (local mode only). Browse calls `on_browse`, and is disabled when
- * that is empty. Returns true if the path was edited or picked from the recents
- * this frame; a Browse pick lands later and is reported by the handler.
+ * dropdown. Browse calls `on_browse`, and is disabled when that is empty.
+ * Returns true if the path was edited or picked from the recents this frame; a
+ * Browse pick lands later and is reported by the handler.
  */
-bool RenderTargetPathRow(TargetPathRow const& row, std::string& path, ConnectionType connection,
+bool RenderTargetPathRow(TargetPathRow const& row, std::string& path,
                          TargetBrowseFn const& on_browse, float label_w);
 
 /**
@@ -218,6 +215,7 @@ enum class ConsoleStatusLevel
     kIdle,     // idle / cancelled
     kRunning,  // any in-progress phase
     kSuccess,  // completed
+    kWarning,  // completed with warnings, ex: trace file could not be found
     kError,    // failed
 };
 

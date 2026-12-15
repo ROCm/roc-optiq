@@ -460,21 +460,26 @@ mutation still belongs to `OptiqActions`. Four things it relies on:
   chain as every other UI action, so nothing in `agenticprofiling/`
   keeps a pointer to a view that a closing tab could take away.
 - **The wait is on a person, so it gets its own deadline.**
-  `AssistantToolStartResult::timeout_seconds` overrides the 45s a fetch
-  runs under; the script tool asks for 300. The panel also routes a
-  timed-out `kScript` fetch back through
+  `AssistantToolStartResult::timeout_seconds` overrides the 350s a fetch
+  runs under; the script tool asks for 300. Pressing Run starts that
+  deadline again (`AssistantScriptRunning`), so a run approved late in
+  the reading time is not reported unfinished seconds after it began.
+  The panel also routes a timed-out `kScript` fetch back through
   `FinishAssistantScriptFetch` rather than reporting a generic timeout,
   because only that side knows whether the user never answered or the
   run was abandoned, and it has an outstanding offer to clear.
 - **`ScriptApproval` is the whole state machine.** `kPending` ->
-  `kRunning` -> `kFinished` on approval, `kRejected` on refusal, and
-  `kFailedToStart` when an approved run could not begin - which exists
+  `kRunning` -> `kFinished` on approval, `kRejected` on refusal or when
+  the user stops the approved run (so the model hears it was their
+  decision and is not asked to fix a failure), and `kFailedToStart`
+  when an approved run could not begin - which exists
   so a script that never started still answers the assistant instead of
   waiting out the full five minutes. `AssistantScriptFetchPending` is
   true for `kPending` and `kRunning` only.
-- **An offer is pinned to its trace.** `Run` refuses when the tab in
-  front is not the trace the script was written against, the same
-  mistake `m_turn_project_id` guards elsewhere.
+- **An offer is pinned to its trace.** There is one editor per trace
+  and the tool offers into the turn's own, refusing when that trace is
+  not in front, so `Run` can only start the script on the trace it was
+  written against.
 - **Events are filtered by source id.** Every editor hears every
   `ScriptExecuteCompleteEvent`, and there is one editor per trace, so
   each answers only events carrying the trace it started a run on.
@@ -488,7 +493,10 @@ mutation still belongs to `OptiqActions`. Four things it relies on:
   previous run's text as this one's answer.
 - **One script per trace.** `EXECUTE_SCRIPT_REQUEST_ID` is a single
   slot, and the user's own run owns it just as much as the
-  assistant's. The tool reports that rather than queueing.
+  assistant's. The tool reports that rather than queueing, and
+  `ProposeScript` also refuses while `m_running` is still settling.
+  Async Load/Save file-dialog callbacks guard editor lifetime so closing
+  the trace tab while a dialog is open never touches freed memory.
 
 ---
 
@@ -706,9 +714,10 @@ and a release build does not require a system Python.
   `ShowGeneratedScript`.
 - ~~Vendor embeddable CPython into the package; CI builds against it.~~
   In tree as `ROCPROFVIS_ENABLE_VENDOR_PYTHON` (§7). The MSI and the Windows
-  CI artifact carry it. In CI the per-platform workflows take an `enable_vendor_python`
-  input (default off); the controller's experimental jobs turn it on.
-  With scripting on and `enable_vendor_python` off, each workflow installs
+  CI artifact carry it. It follows the `ROCPROFVIS_ENABLE_EXPERIMENTAL`
+  umbrella (on with scripting), so the controller's experimental jobs build
+  with it. The per-platform workflows take a free-form `cmake_args` input;
+  with `-DROCPROFVIS_ENABLE_VENDOR_PYTHON=OFF` in it, each workflow installs
   the build machine's Python development files instead.
 - Tighten restriction (optional RestrictedPython, scratch-dir `open`).
 - ~~Decide about raw `where` / `group`.~~ **Decided: they stay raw, and
@@ -771,33 +780,6 @@ suspected, so treat this as a work list and not a list of worries.
 Anything fixed should be deleted from here in the same change, with the
 reasoning moved to the section it belongs to.
 
-### Script editor (`src/view/src/widgets/rocprofvis_script_editor.cpp`)
-
-- **`ProposeScript` during a run corrupts approval state.** It resets
-  `m_source`, `m_output` and `m_approval` but leaves
-  `m_running_source_id` set and the request in flight. The old run's
-  completion event still matches that id, so it overwrites the new
-  offer's output while approval stays `kPending` and Ask Optiq waits
-  out its deadline. It also discards an unsaved draft without asking.
-  Cancel or refuse the propose while a run is live, and clear
-  `m_running_source_id` on every path that leaves Running.
-- **File dialogs capture raw `this`.** `LoadFromFile` / `SaveToFile`
-  hand `[this](std::string path)` to `AppWindow::ShowOpenFileDialog` /
-  `ShowSaveFileDialog`, which hold the callback until the user
-  confirms. Closing the trace tab destroys the `ScriptEditor` first,
-  and `UpdateNativeFileDialog` can then call into freed memory; tab
-  close does not clear `m_file_dialog_callback`. Wants a `weak_ptr` or
-  a generation token, or cancelling pending dialogs on teardown. It is
-  the same shape §3's run generation solves on the binding side: a
-  callback outliving the thing it points at.
-- **A cancelled run is reported to the model as a failure.**
-  `GetLastScriptResult` returns false for "never ran", "failed" and
-  "cancelled" alike, and `FinishAssistantScriptFetch` turns that into
-  *"The script failed:"*, so the assistant may try to fix and re-offer
-  a script the user deliberately stopped. It handles `kRejected`,
-  `kFailedToStart`, `kPending` and `kRunning` separately already;
-  cancel needs the same treatment.
-
 ### Sandbox
 
 - **`operator.attrgetter` / `methodcaller` walk past the source
@@ -856,4 +838,4 @@ reasoning moved to the section it belongs to.
 | Source screen | `operator.attrgetter('__globals__')(...)` |
 | Interrupt retry | A bare `except:` — the present test uses `except Exception:`, which does not catch `KeyboardInterrupt`, so the retry path is untested |
 | Session lifetime | The `__del__` / cyclic-GC route. The run-generation test covers a wrapper parked on an allowlisted module, not one freed late by the collector |
-| View | `ProposeScript` during a run; tab close with a file dialog open; `GetLastScriptResult` after cancel versus after an error |
+| View | `GetLastScriptResult` after cancel versus after an error |

@@ -445,7 +445,7 @@ IsaDataBuilder::BuildIssueStateCounts(const PcSamplingData&    data,
         }
     }
     GroupedIssueStateCounts counts_by_instruction;
-    counts_by_instruction.reserve(aggregation.counts_by_instruction.size());
+    counts_by_instruction.reserve(aggregation.counts_by_owner.size());
     for(const auto& [state_uuid, state] : aggregation.sample_state_by_uuid)
     {
         IssueStateCounts& counts = counts_by_state[state_uuid];

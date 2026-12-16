@@ -1541,6 +1541,35 @@ TEST_CASE("Samples without a line number are summed per file and scope",
               .total_count == 40);
 }
 
+TEST_CASE("Source execution-state counts follow the kernel sampling scope",
+          "[isa][source][scope][issue-states]")
+{
+    using Availability = IsaDataBuilder::SamplingAvailability;
+    using Scope        = IsaDataBuilder::SourceSamplingScope;
+
+    PcSamplingData data             = make_source_sampling_data();
+    data.instruction_samples_loaded = true;
+    data.instruction_sample_lookups = { { 1, "VALU" } };
+    data.instruction_samples        = { { 1, 1, 100 }, { 2, 1, 50 } };
+    const WorkloadSourceSamplingData workload_data =
+        make_workload_source_sampling_data(data.source_files);
+    const auto prepared = IsaDataBuilder::PrepareSampling(
+        data, IsaDataBuilder::PrepareWorkloadSampling(workload_data));
+    auto rows = IsaDataBuilder::BuildSourceLines(workload_data.source_files, 11);
+    REQUIRE(rows.size() == 3);
+
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kKernel) == 150);
+    CHECK(rows[0].issue_states.availability == Availability::kValid);
+    CHECK(rows[0].issue_states.total_count == 150);
+    CHECK(rows[1].issue_states.availability == Availability::kMissing);
+
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 400);
+    CHECK(rows[0].issue_states.availability == Availability::kMissing);
+    CHECK(rows[0].issue_states.states.empty());
+}
+
 TEST_CASE("A trace without stored source-line states falls back to the kernel scope",
           "[isa][source][scope]")
 {
@@ -1682,7 +1711,7 @@ TEST_CASE("Incomplete issue distributions never publish partial counts or shares
     }
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     const IsaDataBuilder::SamplingRow* checked_rows[] = { &isa[0], &source[0] };
@@ -1818,7 +1847,7 @@ TEST_CASE("Issue-state distributions ignore invalid progress and reject incomple
     data.pc_sample_states[0].issue_count = 101;
     auto prepared                        = IsaDataBuilder::PrepareSampling(data);
     auto isa                             = IsaDataBuilder::BuildInstructions(data, 1);
-    auto source                          = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto source                          = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     CHECK(IsaDataBuilder::UpdateSampling(isa, prepared) == 50);
     CHECK(isa[0].issue_states.dominant_label == "VALU 80%");
     CHECK(IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared) == 0);
@@ -1936,7 +1965,7 @@ TEST_CASE("Invalid issue contributors and overflow survive instruction and sourc
     }
     const auto prepared = IsaDataBuilder::PrepareSampling(data);
     auto       isa      = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source   = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source   = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     CHECK(isa[0].issue_states.availability ==
@@ -1959,7 +1988,7 @@ TEST_CASE("The largest representable issue count remains valid",
     data.instruction_samples = { { 1, 1, UINT64_MAX }, { 1, 2, 0 } };
     const auto prepared      = IsaDataBuilder::PrepareSampling(data);
     auto       isa           = IsaDataBuilder::BuildInstructions(data, 1);
-    auto       source        = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto       source        = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     const IsaDataBuilder::SamplingRow* checked_rows[] = { &isa[0], &source[0] };
@@ -1984,7 +2013,7 @@ TEST_CASE("Source issue aggregation retains missing contributors and owned snaps
     data.instruction_samples.clear();
     data.instruction_sample_lookups.clear();
     auto isa    = IsaDataBuilder::BuildInstructions(data, 1);
-    auto source = IsaDataBuilder::BuildSourceLines(data, 11);
+    auto source = IsaDataBuilder::BuildSourceLines(data.source_files, 11);
     IsaDataBuilder::UpdateSampling(isa, prepared);
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     CHECK(source[0].issue_states.availability == Availability::kValid);
@@ -1997,7 +2026,7 @@ TEST_CASE("Source issue aggregation retains missing contributors and owned snaps
           Catch::Approx(130.0 / 150.0 * 100.0));
     CHECK(source[1].issue_states.availability == Availability::kMissing);
 
-    data.instruction_source_lines[1].source_line_uuid = 102;
+    data.instruction_source_lines[0].source_line_uuid = 102;
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     CHECK(source[0].issue_states.total_count == 50);
     REQUIRE(source[0].issue_states.states.size() == 1);

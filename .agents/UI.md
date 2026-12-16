@@ -1797,8 +1797,9 @@ The ISA implementation is organized as follows:
   updates source mappings and sampling independently, and prepares count validity,
   percentages, reason identities, formatted legend counts, and reason/bar shares.
   `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
-  normalized reason counts, checked issue-state counts, and lookup names. It holds no pointers into controller
-  result vectors. ISA and source projections consume the same const prepared data.
+  normalized reason counts, checked issue-state counts, and lookup names. It holds
+  no pointers into controller result vectors. ISA and source projections consume
+  the same const prepared data.
   A sample state has one owner. `DataProvider::LoadPcSamplingStates` reads the
   controller's single state list and keeps the owners apart: instruction states go to
   `PcSamplingData::pc_sample_states`, the whole-workload source-line states of schema
@@ -2233,8 +2234,9 @@ shared `SamplingStateRenderer` metric cells and headers.
 and `LoadPcSamplingInstructionSampleLookups` copy completed controller results
 into these vectors. Counts remain optional, preserving unrecorded values and
 measured zero. Fresh rows replace previous records on every load. Prepared issue-state
-data feeds the optional Execution State column in ISA and source sampling rows
-in developer builds. Other builds skip its controller reads and vector copies.
+data feeds the optional Execution State column in developer builds. Source rows
+display Execution State in kernel scope, using each instruction's highest frame.
+Other builds skip the instruction-sample controller reads and vector copies.
 Dispatch UUID remains available only on the controller handle.
 Instruction samples are optional: absent sample/lookup tables or empty results
 must not downgrade the existing sampling columns. Missing instruction-sample

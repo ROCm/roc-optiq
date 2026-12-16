@@ -1531,6 +1531,32 @@ TEST_CASE("Samples without a line number are summed per file and scope",
               .total_count == 40);
 }
 
+TEST_CASE("Source execution-state counts follow the kernel sampling scope",
+          "[isa][source][scope][issue-states]")
+{
+    using Availability = IsaDataBuilder::SamplingAvailability;
+    using Scope        = IsaDataBuilder::SourceSamplingScope;
+
+    PcSamplingData data             = make_source_line_state_data();
+    data.instruction_samples_loaded = true;
+    data.instruction_sample_lookups = { { 1, "VALU" } };
+    data.instruction_samples        = { { 1, 1, 100 }, { 2, 1, 50 } };
+    const auto prepared             = IsaDataBuilder::PrepareSampling(data);
+    auto       rows                 = IsaDataBuilder::BuildSourceLines(data, 11);
+    REQUIRE(rows.size() == 3);
+
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kKernel) == 150);
+    CHECK(rows[0].issue_states.availability == Availability::kValid);
+    CHECK(rows[0].issue_states.total_count == 150);
+    CHECK(rows[1].issue_states.availability == Availability::kMissing);
+
+    CHECK(IsaDataBuilder::UpdateSourceSampling(rows, data, 11, prepared,
+                                               Scope::kWorkload) == 400);
+    CHECK(rows[0].issue_states.availability == Availability::kMissing);
+    CHECK(rows[0].issue_states.states.empty());
+}
+
 TEST_CASE("A trace without stored source-line states falls back to the kernel scope",
           "[isa][source][scope]")
 {
@@ -1987,7 +2013,7 @@ TEST_CASE("Source issue aggregation retains missing contributors and owned snaps
           Catch::Approx(130.0 / 150.0 * 100.0));
     CHECK(source[1].issue_states.availability == Availability::kMissing);
 
-    data.instruction_source_lines[1].source_line_uuid = 102;
+    data.instruction_source_lines[0].source_line_uuid = 102;
     IsaDataBuilder::UpdateSourceSampling(source, data, 11, prepared);
     CHECK(source[0].issue_states.total_count == 50);
     REQUIRE(source[0].issue_states.states.size() == 1);

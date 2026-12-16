@@ -806,7 +806,7 @@ ComputeIsaView::RenderSourceScopeToggle()
     }
 
     // Until sampling arrives the stored states are unknown: keep the user's choice.
-    const bool sampling_pending = !m_sample_counts_loaded &&
+    const bool sampling_pending = !m_sampling_status.sample_states_loaded &&
                                   m_stalls.status == CodeLoadState::kLoading;
     const bool stored_states    = m_sampling_data.has_source_line_states;
     const SourceSamplingScope shown_scope =

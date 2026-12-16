@@ -1749,7 +1749,7 @@ The ISA implementation is organized as follows:
   for readability in both themes. The default width fits the padded label, without
   reserving a separate bar area. Narrow columns elide the label while retaining the
   background distribution. Segments use cumulative
-  counts in stable SDK category order, with NO_INST first and branch outcomes
+  counts in stable legend order, with NO_INST first and branch outcomes
   consistent across rows. Colors reuse ISA category hues, with a dedicated
   `kPcSamplingBranchNotTaken` color in both themes. NO_INST and unknown states use
   neutral gray. Single nonzero-state bars use subdued alpha, including when other
@@ -1758,7 +1758,8 @@ The ISA implementation is organized as follows:
   percentages, and matching color swatches. It also shows the row total, separately
   validated Issued/Stalled counts and shares, and the main available stall reason.
   An unavailable issue activity summary does not hide a complete SDK distribution.
-  The header explains per-row normalization and shows a compact state legend.
+  The header explains per-row normalization and lists the supported SDK
+  execution states with their swatches and meanings, independent of capture data.
   Tooltip sizing, wrapping, and bounded scrolling are shared with stall reasons.
   Separate table layout IDs prevent old saved column indices from applying to
   the expanded ISA/source tables.
@@ -1830,12 +1831,13 @@ The ISA implementation is organized as follows:
   identity. Entries sort by descending count, then label and lookup UUID. The
   summary also caches `bar_order` indices sorted by category, label and UUID,
   plus a `dominant_label` with a compact percentage and readable branch outcome.
-  `ISSUE_STATES` is the shared catalog of canonical SDK names and display labels.
-  `IssueStateInfo::GetLabel()` falls back to the SDK name; branch overrides are
-  defined only in that catalog. Entries explicitly initialize every field so the
-  nested `constexpr` table compiles in C++17 across GCC, Clang, and MSVC.
-  Row labels, the header legend, and column sizing all consume `GetLabel()`.
-  Parsing uses canonical SDK names, while tooltip rows retain captured lookup text.
+  `ISSUE_STATES` is the shared catalog of the 16 SDK execution-state types,
+  including their canonical names, display labels, and descriptions. Row labels
+  and column sizing use `IssueStateInfo::GetLabel()`, which falls back to the SDK
+  name. The header legend uses canonical names and descriptions. Entries explicitly
+  initialize every field so the nested `constexpr` table compiles in C++17 across
+  GCC, Clang, and MSVC. Parsing accepts canonical names, `TYPE_` names, and full
+  SDK names. Cell tooltips retain captured lookup text.
   A rounded dominant share below 100% uses `>99.9%` rather than implying no other
   state was recorded. Each entry also caches an `IssueStateKind` from its captured label, independently of
   lookup IDs, including case-insensitive and SDK-prefixed names. Unrecognized

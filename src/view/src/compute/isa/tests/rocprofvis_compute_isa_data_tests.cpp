@@ -1800,16 +1800,18 @@ TEST_CASE("Issue-state labels retain captured names and deterministic unknown id
 TEST_CASE("Issue-state bar categories use captured names independently of lookup IDs",
           "[isa][issue-states]")
 {
-    PcSamplingData data   = make_issue_sampling_data();
-    data.pc_sample_states = { { 1, 10, 80, 40, 40 } };
+    constexpr size_t state_count = std::size(IsaDataBuilder::ISSUE_STATES);
+    PcSamplingData   data        = make_issue_sampling_data();
+    data.pc_sample_states        = { { 1, 10, state_count, state_count, 0 } };
     data.instruction_samples.clear();
     data.instruction_sample_lookups.clear();
-    bool lowercase  = false;
-    bool sdk_prefix = false;
+    bool        lowercase = false;
+    const char* prefix    = "";
     SECTION("Canonical names") {}
     SECTION("Lowercase names") { lowercase = true; }
-    SECTION("SDK-prefixed names") { sdk_prefix = true; }
-    for(size_t i = 0; i < std::size(IsaDataBuilder::ISSUE_STATES); ++i)
+    SECTION("SDK-prefixed names") { prefix = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"; }
+    SECTION("Compute header names") { prefix = "TYPE_"; }
+    for(size_t i = 0; i < state_count; ++i)
     {
         std::string text = IsaDataBuilder::ISSUE_STATES[i].name;
         if(lowercase)
@@ -1818,25 +1820,20 @@ TEST_CASE("Issue-state bar categories use captured names independently of lookup
                 return static_cast<char>(std::tolower(ch));
             });
         }
-        if(sdk_prefix)
-        {
-            text = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_" + text;
-        }
         const uint64_t lookup_uuid = 100 + i;
-        data.instruction_sample_lookups.push_back({ lookup_uuid, text });
-        data.instruction_samples.push_back({ 1, lookup_uuid, 10 });
+        data.instruction_sample_lookups.push_back({ lookup_uuid, prefix + text });
+        data.instruction_samples.push_back({ 1, lookup_uuid, 1 });
     }
     auto rows = IsaDataBuilder::BuildInstructions(data, 1);
     IsaDataBuilder::UpdateSampling(rows, IsaDataBuilder::PrepareSampling(data));
-    REQUIRE(rows[0].issue_states.states.size() ==
-            std::size(IsaDataBuilder::ISSUE_STATES));
+    REQUIRE(rows[0].issue_states.states.size() == state_count);
     for(const IsaDataBuilder::IssueState& state : rows[0].issue_states.states)
     {
         const size_t index = static_cast<size_t>(state.lookup_uuid - 100);
-        REQUIRE(index < std::size(IsaDataBuilder::ISSUE_STATES));
+        REQUIRE(index < state_count);
         CHECK(state.kind == IsaDataBuilder::ISSUE_STATES[index].kind);
         CHECK(state.text == data.instruction_sample_lookups[index].text);
-        CHECK(state.percent == 12.5);
+        CHECK(state.percent == Catch::Approx(100.0 / state_count));
     }
 }
 

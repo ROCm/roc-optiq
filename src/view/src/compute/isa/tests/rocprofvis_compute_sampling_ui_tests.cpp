@@ -57,6 +57,7 @@ struct SamplingWidgetTestVars
     bool                              issue_visible  = false;
     bool                              issue_disabled = false;
     ImVec2                            header_point;
+    ImVec2                            issue_header_point;
     ImVec2                            issue_point;
     ImVec2                            stall_point;
     std::string                       text;
@@ -72,13 +73,13 @@ struct SamplingWidgetTestVars
         const IsaDataBuilder::PreparedSamplingData prepared =
             IsaDataBuilder::PrepareSampling(data);
         isa->Load(data, 1, prepared);
-        source->Load(data, 11, prepared);
+        source->Load(data, data.source_files, 11, prepared);
     }
 
     void Initialize()
     {
         isa                              = std::make_unique<IsaCodeWidget>(selection);
-        source                           = std::make_unique<SourceCodeWidget>(selection);
+        source                           = std::make_unique<SourceCodeWidget>(selection, [] {});
         data.code_objects                = { { 1,
                                                { { 1,
                                                    1,
@@ -161,6 +162,8 @@ RegisterIsaSamplingTests(ImGuiTestEngine* engine)
             vars.header_point =
                 ImVec2(table->Columns[1].WorkMinX + 8.0f,
                        table->OuterRect.Min.y + ImGui::GetTextLineHeight() * 0.5f);
+            vars.issue_header_point =
+                ImVec2(table->Columns[4].WorkMinX + 8.0f, vars.header_point.y);
             const ImDrawList& draw_list   = *table->InnerWindow->DrawList;
             const float       line_height = ImGui::GetTextLineHeight();
             const ImRect      first_row(
@@ -225,6 +228,13 @@ RegisterIsaSamplingTests(ImGuiTestEngine* engine)
             IM_CHECK(std::abs(vars.branch_taken_width / branch_total - 40.0f / 501.0f) <
                      0.001f);
             ctx->SetRef("ISA sampling test");
+            ctx->MouseMoveToPos(vars.issue_header_point);
+            ctx->Yield(20);
+            for(const IsaDataBuilder::IssueStateInfo& state : IsaDataBuilder::ISSUE_STATES)
+            {
+                IM_CHECK(vars.text.find(state.name) != std::string::npos);
+                IM_CHECK(vars.text.find(state.description) != std::string::npos);
+            }
             ctx->MouseMoveToPos(vars.issue_point);
             ctx->Yield(3);
             IM_CHECK(vars.text.find("86.7%") != std::string::npos);

@@ -171,12 +171,20 @@ public:
     {
         kNoInstruction,
         kValu,
+        kDualValu,
+        kMatrix,
         kScalar,
+        kTex,
         kFlat,
         kLds,
+        kLdsDirect,
+        kExport,
+        kMessage,
         kBarrier,
         kBranchTaken,
         kBranchNotTaken,
+        kJump,
+        kOther,
         kUnknown
     };
 
@@ -185,6 +193,7 @@ public:
         IssueStateKind kind;
         const char*    name;
         const char*    label;
+        const char*    description;
 
         [[nodiscard]] constexpr const char* GetLabel() const
         {
@@ -192,16 +201,28 @@ public:
         }
     };
 
-    // Shared SDK names and display labels for parsing, rows, sizing, and legends.
+    // SDK execution states used to interpret samples and describe the column.
     inline static constexpr IssueStateInfo ISSUE_STATES[] = {
-        { IssueStateKind::kNoInstruction, "NO_INST", nullptr },
-        { IssueStateKind::kValu, "VALU", nullptr },
-        { IssueStateKind::kScalar, "SCALAR", nullptr },
-        { IssueStateKind::kFlat, "FLAT", nullptr },
-        { IssueStateKind::kLds, "LDS", nullptr },
-        { IssueStateKind::kBarrier, "BARRIER", nullptr },
-        { IssueStateKind::kBranchTaken, "BRANCH_TAKEN", "TAKEN" },
-        { IssueStateKind::kBranchNotTaken, "BRANCH_NOT_TAKEN", "NOT_TAKEN" }
+        { IssueStateKind::kNoInstruction, "NO_INST", nullptr, "No instruction issued" },
+        { IssueStateKind::kValu, "VALU", nullptr, "Vector arithmetic or logic" },
+        { IssueStateKind::kDualValu, "DUAL_VALU", nullptr,
+          "Two vector ALU operations issued together" },
+        { IssueStateKind::kMatrix, "MATRIX", nullptr, "Matrix operation" },
+        { IssueStateKind::kScalar, "SCALAR", nullptr, "Scalar ALU or memory operation" },
+        { IssueStateKind::kTex, "TEX", nullptr, "Texture memory operation" },
+        { IssueStateKind::kFlat, "FLAT", nullptr, "Flat-address memory operation" },
+        { IssueStateKind::kLds, "LDS", nullptr, "Local data share access" },
+        { IssueStateKind::kLdsDirect, "LDS_DIRECT", nullptr,
+          "Direct local data share access" },
+        { IssueStateKind::kExport, "EXPORT", nullptr, "Data export operation" },
+        { IssueStateKind::kMessage, "MESSAGE", nullptr, "Hardware message operation" },
+        { IssueStateKind::kBarrier, "BARRIER", nullptr, "Barrier synchronization" },
+        { IssueStateKind::kBranchTaken, "BRANCH_TAKEN", "TAKEN",
+          "Branch followed its target" },
+        { IssueStateKind::kBranchNotTaken, "BRANCH_NOT_TAKEN", "NOT_TAKEN",
+          "Branch fell through" },
+        { IssueStateKind::kJump, "JUMP", nullptr, "Jump to a new instruction address" },
+        { IssueStateKind::kOther, "OTHER", nullptr, "Other SDK-classified instruction" }
     };
 
     struct IssueState

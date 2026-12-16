@@ -170,12 +170,20 @@ struct IssueStatePresentation
 constexpr IssueStatePresentation ISSUE_STATE_PRESENTATIONS[] = {
     { IsaDataBuilder::IssueStateKind::kNoInstruction, Colors::kTextDim },
     { IsaDataBuilder::IssueStateKind::kValu, Colors::kIsaValu },
+    { IsaDataBuilder::IssueStateKind::kDualValu, Colors::kIsaValu },
+    { IsaDataBuilder::IssueStateKind::kMatrix, Colors::kIsaMatrix },
     { IsaDataBuilder::IssueStateKind::kScalar, Colors::kIsaScalar },
+    { IsaDataBuilder::IssueStateKind::kTex, Colors::kIsaFlat },
     { IsaDataBuilder::IssueStateKind::kFlat, Colors::kIsaFlat },
     { IsaDataBuilder::IssueStateKind::kLds, Colors::kIsaLds },
+    { IsaDataBuilder::IssueStateKind::kLdsDirect, Colors::kIsaLds },
+    { IsaDataBuilder::IssueStateKind::kExport, Colors::kIsaInternal },
+    { IsaDataBuilder::IssueStateKind::kMessage, Colors::kIsaInternal },
     { IsaDataBuilder::IssueStateKind::kBarrier, Colors::kIsaBarrier },
     { IsaDataBuilder::IssueStateKind::kBranchTaken, Colors::kIsaBranch },
-    { IsaDataBuilder::IssueStateKind::kBranchNotTaken, Colors::kPcSamplingBranchNotTaken }
+    { IsaDataBuilder::IssueStateKind::kBranchNotTaken, Colors::kPcSamplingBranchNotTaken },
+    { IsaDataBuilder::IssueStateKind::kJump, Colors::kIsaBranch },
+    { IsaDataBuilder::IssueStateKind::kOther, Colors::kTextDim }
 };
 static_assert(std::size(ISSUE_STATE_PRESENTATIONS) ==
               static_cast<size_t>(IsaDataBuilder::IssueStateKind::kUnknown));
@@ -206,12 +214,12 @@ render_issue_state_color_legend()
     std::array<ColorLegendEntry, std::size(ISSUE_STATE_PRESENTATIONS) + 1> entries;
     for(size_t i = 0; i < std::size(ISSUE_STATE_PRESENTATIONS); ++i)
     {
-        entries[i] = { IsaDataBuilder::ISSUE_STATES[i].GetLabel(),
-                       ISSUE_STATE_PRESENTATIONS[i].color };
+        const IsaDataBuilder::IssueStateInfo& state = IsaDataBuilder::ISSUE_STATES[i];
+        entries[i] = { state.name, ISSUE_STATE_PRESENTATIONS[i].color, state.description };
     }
-    entries.back() = { "Other / unknown", Colors::kTextDim };
+    entries.back() = { "Unknown", Colors::kTextDim, "Unrecognized or missing state label" };
     SamplingStateRenderer::RenderColorLegend("##IssueStateLegend", entries.data(),
-                                             entries.size());
+                                             entries.size(), true);
 }
 
 constexpr StallReasonPresentation STALL_REASON_PRESENTATIONS[] = {
@@ -437,7 +445,7 @@ render_sampling_state_color_legend()
 
 void
 SamplingStateRenderer::RenderColorLegend(const char* id, const ColorLegendEntry* entries,
-                                         size_t count)
+                                         size_t count, bool show_descriptions)
 {
     SettingsManager& settings                   = SettingsManager::GetInstance();
     constexpr float  SWATCH_SIZE_FRACTION       = 0.7f;
@@ -448,7 +456,7 @@ SamplingStateRenderer::RenderColorLegend(const char* id, const ColorLegendEntry*
     const ImGuiTableFlags flags =
         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX |
         ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_NoSavedSettings;
-    if(ImGui::BeginTable(id, 2, flags))
+    if(ImGui::BeginTable(id, show_descriptions ? 3 : 2, flags))
     {
         for(size_t i = 0; i < count; ++i)
         {
@@ -459,6 +467,11 @@ SamplingStateRenderer::RenderColorLegend(const char* id, const ColorLegendEntry*
                                          SWATCH_SIZE_FRACTION);
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(entries[i].name);
+            if(show_descriptions)
+            {
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextUnformatted(entries[i].description);
+            }
         }
         ImGui::EndTable();
     }
@@ -1312,7 +1325,8 @@ SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
                   "Hover for exact counts and issued/stalled activity. Sample hotness "
                   "is in Sampling State.",
             "DB: compute_instruction_sample, joined by pc_sample_state_uuid;\n"
-            "labels: compute_instruction_sample_lookup.text via lookup UUID.\n"
+            "Labels: compute_instruction_sample_lookup.text via lookup UUID.\n"
+            "The legend lists the SDK execution-state types across captures.\n"
             "Sum by instruction_uuid; source uses the highest frame_index per "
             "instruction.\n"
             "SDK state is independent of static instruction type, issued/stalled "
@@ -1320,8 +1334,8 @@ SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
             "Percentages use all PC samples in this row. Missing/NULL/incomplete data "
             "is unavailable;\n"
             "excess counts and overflow are invalid. Recorded zero remains available.\n"
-            "Bar width is constant; segments = state count / row samples, in SDK "
-            "category order.\n"
+            "Bar width is constant; segments = state count / row samples, in legend "
+            "order.\n"
             "Single-state bars are subdued. Tooltip rows remain sorted by count."
         };
         if(pane == CodePane::kSourceWorkload)
@@ -1356,12 +1370,13 @@ SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
         ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextDim));
     }
     void (*render_legend)() = nullptr;
-    if(!disabled)
+    if(metric == Metric::kIssueStateCounts)
     {
-        render_legend =
-            metric == Metric::kIssueStateCounts ? render_issue_state_color_legend
-            : metric == Metric::kSamplingState  ? render_sampling_state_color_legend
-                                                : nullptr;
+        render_legend = render_issue_state_color_legend;
+    }
+    else if(!disabled && metric == Metric::kSamplingState)
+    {
+        render_legend = render_sampling_state_color_legend;
     }
     RenderHeaderWithTooltip(column, get_sampling_column_label(metric), tooltip,
                             render_legend);

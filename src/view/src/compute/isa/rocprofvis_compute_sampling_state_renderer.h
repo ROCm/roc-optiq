@@ -27,6 +27,7 @@ struct ColorLegendEntry
 {
     const char* name;
     Colors      color;
+    const char* description = "";
 };
 
 // Renders sampling-state, sampled-state, and percentage columns for code lines.
@@ -57,7 +58,7 @@ public:
                                         const HeaderTooltipText& tooltip,
                                         void (*render_user_content)() = nullptr);
     static void RenderColorLegend(const char* id, const ColorLegendEntry* entries,
-                                  size_t count);
+                                  size_t count, bool show_descriptions = false);
 
     void SetupColumns();
     void SetLoadStates(const SamplingLoadStates& states) { m_load_states = states; }

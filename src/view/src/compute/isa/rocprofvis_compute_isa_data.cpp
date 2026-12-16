@@ -661,13 +661,19 @@ IsaDataBuilder::ResolveIssueStateKind(std::string_view text)
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
     constexpr std::string_view SDK_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_";
-    if(name.compare(0, SDK_PREFIX.size(), SDK_PREFIX) == 0)
+    constexpr std::string_view TYPE_PREFIX = "TYPE_";
+    std::string_view           canonical_name(name);
+    if(canonical_name.substr(0, SDK_PREFIX.size()) == SDK_PREFIX)
     {
-        name.erase(0, SDK_PREFIX.size());
+        canonical_name.remove_prefix(SDK_PREFIX.size());
+    }
+    else if(canonical_name.substr(0, TYPE_PREFIX.size()) == TYPE_PREFIX)
+    {
+        canonical_name.remove_prefix(TYPE_PREFIX.size());
     }
     for(const IssueStateInfo& state : ISSUE_STATES)
     {
-        if(name == state.name)
+        if(canonical_name == state.name)
         {
             return state.kind;
         }

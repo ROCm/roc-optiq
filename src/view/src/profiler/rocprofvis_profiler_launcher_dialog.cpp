@@ -45,6 +45,16 @@ constexpr ImGuiWindowFlags WINDOW_FLAGS =
     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
+// The ROCm profilers only run on Linux, so other hosts can only launch over SSH.
+#ifdef __linux__
+constexpr bool LOCAL_PROFILING_SUPPORTED = true;
+#else
+constexpr bool LOCAL_PROFILING_SUPPORTED = false;
+#endif
+constexpr const char* LOCAL_PROFILING_UNSUPPORTED_REASON =
+    "Profiling on this machine requires Linux. Use Remote (SSH) to profile on a "
+    "Linux host.";
+
 // One dim line cut to `width`, with the full text on hover when it was cut.
 void FittedDimText(std::string const& text, float width)
 {
@@ -1187,11 +1197,19 @@ void ProfilerLauncherDialog::RenderRemoteSection()
     ImGui::TableSetColumnIndex(1);
     bool is_local = (m_config.connection == ConnectionType::kLocal);
 
+    ImGui::BeginDisabled(!LOCAL_PROFILING_SUPPORTED);
     if (ImGui::RadioButton("This machine", is_local))
     {
         m_config.connection     = ConnectionType::kLocal;
         m_execution_cache_dirty = true;
         ApplyLaunchEnvironment();
+    }
+    ImGui::EndDisabled();
+    if (!LOCAL_PROFILING_SUPPORTED &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip |
+                             ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        SetTooltipStyled("%s", LOCAL_PROFILING_UNSUPPORTED_REASON);
     }
     ImGui::SameLine();
     if (ImGui::RadioButton("Remote (SSH)", !is_local))
@@ -1308,6 +1326,15 @@ ProfilerLauncherDialog::Update()
 {
     if (m_show_window)
     {
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+        // The default config, and profiles saved or imported on Linux, can
+        // still target this machine.
+        if (!LOCAL_PROFILING_SUPPORTED && !IsSshMode())
+        {
+            m_config.connection = ConnectionType::kSsh;
+            ApplyLaunchEnvironment();
+        }
+#endif
         // Rebuild the (allocation-heavy) execution cache / command preview only
         // when a control reported an actual change - every widget, including the
         // backend-owned settings tabs, ORs its ImGui return value into the dirty
@@ -1442,6 +1469,12 @@ void ProfilerLauncherDialog::OnLaunchClicked()
     }
 
     const bool is_remote = IsSshMode();
+
+    if (!is_remote && !LOCAL_PROFILING_SUPPORTED)
+    {
+        m_error_message = std::string("Error: ") + LOCAL_PROFILING_UNSUPPORTED_REASON;
+        return;
+    }
 
 #ifndef ROCPROFVIS_ENABLE_REMOTE
     // A config/preset can carry connection == kSsh even in a build without

@@ -1,6 +1,8 @@
 ARG VERSION=24.04
 FROM ubuntu:${VERSION}
 
+# Re-declare so VERSION is visible to RUN steps (ARGs before FROM are not)
+ARG VERSION
 ARG VULKAN_SDK_VERSION=1.4.328.1
 
 WORKDIR /tmp
@@ -11,6 +13,15 @@ RUN apt update -y && \
     apt install -y apt-utils build-essential cmake curl git git-lfs libncurses-dev libwayland-dev \
     libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxkbcommon-dev \
     libxrandr-dev pkg-config wget xorg-dev libdbus-1-dev unzip libssl-dev xvfb mesa-vulkan-drivers
+
+# Ubuntu 22.04 ships CMake 3.22, but profiler-hub requires 3.25+.
+# Install a newer CMake from Kitware over the apt one on 22.04 only.
+ARG CMAKE_VERSION=3.31.6
+RUN if [ "${VERSION}" = "22.04" ]; then \
+        wget -q https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.sh -O /tmp/cmake.sh && \
+        sh /tmp/cmake.sh --skip-license --prefix=/usr/local && \
+        rm /tmp/cmake.sh; \
+    fi
 
 # Install Vulkan SDK
 RUN mkdir -p /opt/vulkan && \
@@ -23,6 +34,10 @@ RUN curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2
     && unzip awscliv2.zip \
     && ./aws/install \
     && rm -rf awscliv2.zip ./aws
+
+# Build/development image that runs as root by design.
+# trivy:ignore:DS-0002
+USER root
 
 WORKDIR /home
 SHELL [ "/bin/bash", "--login", "-c" ]

@@ -98,6 +98,9 @@ protected:
     void                          SelectedCellToClipboard(bool use_formatted_data) const;
     void                          SelectedRowNavigateEvent(size_t track_id_column_index,
                                                            size_t stream_id_column_index) const;
+    // Makes the selected row's event the timeline's selected event, which opens
+    // it in Event Details. Rows without a uuid, such as grouped rows, are ignored.
+    void                          SelectedRowSelectEvent() const;
     void                          SelectedRowContextMenu();
 
     // Signal for data fetch, caller should prepare to recieve UpdateFetchParams. 

@@ -136,7 +136,7 @@ jobs:
       id-token: write
       contents: read
     container:
-      image: ghcr.io/rocm/optiq-ci-manylinux@sha256:175e095371332ddc54a0c318605810d82f17e0881629c1fa4804039268e842d7
+      image: ghcr.io/rocm/optiq-ci-manylinux@sha256:a4b3d0ddf2a292feb97a4ce78c652d8a9f99d839dca1e698cc1115358c207c49
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

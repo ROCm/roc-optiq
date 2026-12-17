@@ -971,7 +971,7 @@ Install
 
       .. code-block:: shell
 
-         wget https://stable.repo.amd.com/rocm/extras/rocoptiq/tarball/amdrocm10-roc-optiq-1.2.0.2-Linux.tar.gz
+         wget https://stable.repo.amd.com/rocm/extras/rocoptiq/tarball/amdrocm10-roc-optiq-1.3.0.0-Linux.tar.gz
 
 
    3. Extract the tarball:
@@ -983,7 +983,7 @@ Install
 
          # Extract to the set installation path
          mkdir -p $OPTIQ_INSTALL_PATH
-         tar -xzf amdrocm10-roc-optiq-1.2.0.2-Linux.tar.gz -C $OPTIQ_INSTALL_PATH
+         tar -xzf amdrocm10-roc-optiq-1.3.0.0-Linux.tar.gz -C $OPTIQ_INSTALL_PATH
 
       .. note::
 
@@ -1044,7 +1044,7 @@ Install
 
       .. code-block:: shell
 
-         wget https://stable.repo.amd.com/rocm/extras/rocoptiq/tarball/amdrocm10-roc-optiq-1.2.0.2-Linux.tar.gz
+         wget https://stable.repo.amd.com/rocm/extras/rocoptiq/tarball/amdrocm10-roc-optiq-1.3.0.0-Linux.tar.gz
 
 
    3. Extract the tarball:
@@ -1056,7 +1056,7 @@ Install
 
          # Extract to the set installation path
          mkdir -p $OPTIQ_INSTALL_PATH
-         tar -xzf amdrocm10-roc-optiq-1.2.0.2-Linux.tar.gz -C $OPTIQ_INSTALL_PATH
+         tar -xzf amdrocm10-roc-optiq-1.3.0.0-Linux.tar.gz -C $OPTIQ_INSTALL_PATH
 
       .. note::
 
@@ -1117,7 +1117,7 @@ Install
 
       .. code-block:: shell
 
-         wget https://stable.repo.amd.com/rocm/extras/rocoptiq/tarball/amdrocm10-roc-optiq-1.2.0.2-Linux.tar.gz
+         wget https://stable.repo.amd.com/rocm/extras/rocoptiq/tarball/amdrocm10-roc-optiq-1.3.0.0-Linux.tar.gz
 
 
    3. Extract the tarball:
@@ -1129,7 +1129,7 @@ Install
 
          # Extract to the set installation path
          mkdir -p $OPTIQ_INSTALL_PATH
-         tar -xzf amdrocm10-roc-optiq-1.2.0.2-Linux.tar.gz -C $OPTIQ_INSTALL_PATH
+         tar -xzf amdrocm10-roc-optiq-1.3.0.0-Linux.tar.gz -C $OPTIQ_INSTALL_PATH
 
       .. note::
 

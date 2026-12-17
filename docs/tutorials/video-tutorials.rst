@@ -23,7 +23,7 @@ instructions, see :doc:`../how-to/view-trace`.
 .. raw:: html
 
    <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
-     src="https://www.youtube-nocookie.com/embed/rUmwUbFtMco"
+     src="https://www.youtube-nocookie.com/embed/ufI-3YXHgv4"
      title="ROCm Optiq video tutorial: Getting started"
      allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
      allowfullscreen></iframe>
@@ -40,7 +40,7 @@ instructions, see :doc:`../how-to/view-trace`.
 .. raw:: html
 
    <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
-     src="https://www.youtube-nocookie.com/embed/TyOR-RHeXn4"
+     src="https://www.youtube-nocookie.com/embed/zMmsMlERms4"
      title="ROCm Optiq video tutorial: Tracks, events, and time ranges"
      allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
      allowfullscreen></iframe>
@@ -57,7 +57,7 @@ Minimap, Summary View, annotations, bookmarks, projects, and preferences
 .. raw:: html
 
    <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
-     src="https://www.youtube-nocookie.com/embed/vzrfSeQNeZI"
+     src="https://www.youtube-nocookie.com/embed/H4S0Lx4rT7c"
      title="ROCm Optiq video tutorial: Tables, search, annotations, and settings"
      allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
      allowfullscreen></iframe>
@@ -74,7 +74,7 @@ For written instructions, see :doc:`../how-to/view-analysis`.
 .. raw:: html
 
    <iframe style="display:block; width:100%; max-width:720px; aspect-ratio:16/9; border:0;"
-     src="https://www.youtube-nocookie.com/embed/qaqyOgW-y4Q"
+     src="https://www.youtube-nocookie.com/embed/Fd8HHVMIrfE"
      title="ROCm Optiq video tutorial: Analyzing ROCm Compute Profiler data"
      allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
      allowfullscreen></iframe>

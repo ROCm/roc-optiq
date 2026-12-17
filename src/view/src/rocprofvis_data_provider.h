@@ -305,6 +305,11 @@ public:
     bool LastMetricsFetchSucceeded(uint64_t client_id) const;
     bool FetchMetricPivotTable(const ComputeTableRequestParams& params);
     bool FetchPcSampling(const PcSamplingRequestParams& params);
+    // Returns true for a pending or newly started fetch, or when the workload
+    // already has data or cannot provide it on this trace schema.
+    bool FetchWorkloadSourceSampling(uint32_t workload_id);
+    static uint64_t WorkloadSourceSamplingRequestId(uint32_t workload_id);
+    void SetWorkloadSourceSamplingReadyCallback(const std::function<void(uint32_t)>& callback);
 
     void SetFetchMetricsCallback(
         const std::function<void(const std::string&, uint64_t, bool)>& callback);
@@ -496,9 +501,12 @@ private:
     inline void LoadPcSamplingKernelSymbol(KernelSymbol&        kernel_symbol,
                                            rocprofvis_handle_t* pc_handle,
                                            uint64_t             index);
-    inline void LoadPcSamplingSourceFiles(KernelInfo&          kernel,
-                                          rocprofvis_handle_t* pc_handle,
-                                          uint64_t refreshed_source_file_uuid);
+    rocprofvis_handle_t* GetWorkloadSourceSamplingHandle(uint32_t workload_id) const;
+    inline bool LoadPcSamplingSourceFiles(std::vector<SourceFile>& files,
+                                           rocprofvis_handle_t* pc_handle);
+    uint64_t LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
+                                  rocprofvis_handle_t* pc_handle, uint64_t source_file_uuid);
+    inline void LoadPcSamplingSourceLines(SourceFile& file, rocprofvis_handle_t* pc_handle);
     inline void LoadPcSamplingInstructionLine(
         InstructionLine&                          instruction_line,
         std::unordered_map<uint64_t, std::string>& instruction_type_lookup_map,
@@ -509,12 +517,12 @@ private:
                                          uint64_t             index);
     inline void LoadPcSamplingInstructionSourceLines(
         KernelInfo& kernel, rocprofvis_handle_t* pc_handle);
-    inline void LoadPcSamplingStates(KernelInfo&          kernel,
+    inline void LoadPcSamplingStates(std::vector<PcSampleState>& states,
                                      rocprofvis_handle_t* pc_handle);
-    inline void LoadPcSamplingStallReasons(KernelInfo&          kernel,
+    inline void LoadPcSamplingStallReasons(std::vector<PcSampleStallReason>& reasons,
                                            rocprofvis_handle_t* pc_handle);
-    inline void LoadPcSamplingStallReasonLookups(KernelInfo&          kernel,
-                                                 rocprofvis_handle_t* pc_handle);
+    inline void LoadPcSamplingStallReasonLookups(
+        std::vector<PcSampleStallReasonLookup>& lookups, rocprofvis_handle_t* pc_handle);
     inline void LoadRoofLine(WorkloadInfo& workload, rocprofvis_handle_t* workload_handle);
 
     using compute_ridge_map = std::unordered_map<
@@ -546,6 +554,7 @@ private:
     void ProcessMetricsRequest(RequestInfo& req);
     void ProcessMetricPivotTable(RequestInfo& req);
     void ProcessPcSamplingRequest(RequestInfo& req);
+    void ProcessWorkloadSourceSamplingRequest(RequestInfo& req);
 
     ComputeDataModel m_compute_model;
 
@@ -560,6 +569,7 @@ private:
     std::function<void(const std::string&, PcSamplingLayer, uint32_t, uint64_t,
                        uint32_t, uint64_t, rocprofvis_result_t)>
         m_pc_sampling_fetch_callback;
+    std::function<void(uint32_t)> m_workload_source_sampling_ready_callback;
 };
 
 }  // namespace View

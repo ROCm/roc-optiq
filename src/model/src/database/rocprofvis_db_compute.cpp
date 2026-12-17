@@ -34,6 +34,10 @@ namespace DataModel
 		{kRPVComputeFetchKernelInstructionTypeLookups, "Fetch instruction types for a kernel"},
 		{kRPVComputeFetchKernelInstructionSamples, "Fetch instruction samples for a kernel"},
 		{kRPVComputeFetchKernelInstructionSampleLookups, "Fetch instruction sample types for a kernel"},
+		{kRPVComputeFetchWorkloadSourceFiles, "Fetch source files for a workload"},
+		{kRPVComputeFetchWorkloadSourceLinePcSampleStates, "Fetch source-line PC sampling states for a workload"},
+		{kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons, "Fetch source-line PC sampling stall reasons for a workload"},
+		{kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups, "Fetch source-line PC sampling stall reason lookups for a workload"},
 		{kRPVComputeFetchMetadata, "Fetch compute profiler metadata"}
 	};
 
@@ -319,15 +323,28 @@ namespace DataModel
 		return result;
 	}
 
+	static bool read_compute_id(const char* text, uint64_t& id)
+	{
+		if (text == nullptr)
+		{
+			return false;
+		}
+		const char* end = text + std::strlen(text);
+		const std::from_chars_result conversion = std::from_chars(text, end, id);
+		return conversion.ec == std::errc() && conversion.ptr == end;
+	}
+
 	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelRooflineIntensities(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
 		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
 		if (IsVersionGreaterOrEqual("1.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out = "WITH AVG_D AS (SELECT AVG(end_timestamp - start_timestamp), kernel_uuid FROM compute_dispatch WHERE kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " GROUP BY kernel_uuid)";
 				query_out += " SELECT ";
 				query_out += " K.kernel_uuid, ";
@@ -366,14 +383,8 @@ namespace DataModel
 		for (uint32_t i = 0; valid && i < num; i++)
 		{
 			uint64_t kernel_id = 0;
-			valid = params[i].param_type == kRPVComputeParamKernelId && params[i].param_str != nullptr;
-			if (valid)
-			{
-				const char* end = params[i].param_str + std::strlen(params[i].param_str);
-				const std::from_chars_result conversion =
-					std::from_chars(params[i].param_str, end, kernel_id);
-				valid = params[i].param_str != end && conversion.ec == std::errc() && conversion.ptr == end;
-			}
+			valid = params[i].param_type == kRPVComputeParamKernelId &&
+			        read_compute_id(params[i].param_str, kernel_id);
 			if (valid)
 			{
 				if (i > 0) ids_out += ",";
@@ -382,6 +393,19 @@ namespace DataModel
 		}
 		return valid;
 	}
+
+	static bool read_workload_id(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params,
+	                             uint64_t& workload_id)
+	{
+		return num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamWorkloadId &&
+		       read_compute_id(params[0].param_str, workload_id);
+	}
+
+	static constexpr char SOURCE_FILE_COLUMNS[] =
+		"sf.source_file_uuid AS source_file_uuid, "
+		"sf.workload_id AS source_file_workload_id, "
+		"COALESCE(sf.file_path, '') AS source_file_path, "
+		"COALESCE(sf.md5_checksum, '') AS source_file_md5_checksum ";
 
 	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelSourceFiles(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
 		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
@@ -392,38 +416,40 @@ namespace DataModel
 			if (JoinKernelIds(num, params, kernel_ids))
 			{
 				// Files a kernel's instructions reach through any inline frame.
-				const std::string kernel_files =
+				query_out = "SELECT DISTINCT ks.kernel_uuid AS kernel_uuid, ";
+				query_out += SOURCE_FILE_COLUMNS;
+				query_out +=
 					"FROM compute_source_file sf "
 					"JOIN compute_source_line sl ON sl.source_file_uuid = sf.source_file_uuid "
 					"JOIN compute_instruction_source_line isl ON isl.source_line_uuid = sl.source_line_uuid "
 					"JOIN compute_instruction_line il ON il.instruction_uuid = isl.instruction_uuid "
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
-					"WHERE ks.kernel_uuid IN (" + kernel_ids + ")";
-				// The kernel's own files come first, then the remaining files of its
-				// workload with kernel_uuid 0. The consumer decides how to present them.
-				query_out =
-					"SELECT * FROM ("
-					"SELECT DISTINCT ks.kernel_uuid AS kernel_uuid, sf.source_file_uuid AS source_file_uuid, "
-					"sf.workload_id AS source_file_workload_id, "
-					"COALESCE(sf.file_path, '') AS source_file_path, "
-					"COALESCE(sf.md5_checksum, '') AS source_file_md5_checksum ";
-				query_out += kernel_files;
-				query_out +=
-					" UNION ALL "
-					"SELECT 0 AS kernel_uuid, wf.source_file_uuid AS source_file_uuid, "
-					"wf.workload_id AS source_file_workload_id, "
-					"COALESCE(wf.file_path, '') AS source_file_path, "
-					"COALESCE(wf.md5_checksum, '') AS source_file_md5_checksum "
-					"FROM compute_source_file wf "
-					"WHERE wf.workload_id IN (SELECT k.workload_id FROM compute_kernel k "
-					"WHERE k.kernel_uuid IN (" + kernel_ids + ")) "
-					"AND wf.source_file_uuid NOT IN (SELECT sf.source_file_uuid ";
-				query_out += kernel_files;
-				query_out += ")) ORDER BY kernel_uuid = 0, kernel_uuid, source_file_uuid";
+					"WHERE ks.kernel_uuid IN (" + kernel_ids + ") ORDER BY kernel_uuid, source_file_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}
 		return result;
+	}
+
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeWorkloadSourceFiles(
+		rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params,
+		rocprofvis_dm_string_t& query_out)
+	{
+		if (!IsVersionGreaterOrEqual("2.2.0"))
+		{
+			return kRocProfVisDmResultNotSupported;
+		}
+		uint64_t workload_id = 0;
+		if (!read_workload_id(num, params, workload_id))
+		{
+			return kRocProfVisDmResultInvalidParameter;
+		}
+
+		query_out = "SELECT ";
+		query_out += SOURCE_FILE_COLUMNS;
+		query_out += "FROM compute_source_file sf WHERE sf.workload_id = " +
+			std::to_string(workload_id) + " ORDER BY source_file_uuid";
+		return kRocProfVisDmResultSuccess;
 	}
 
 	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelSymbols(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
@@ -431,7 +457,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT kernel_symbol_uuid, "
@@ -439,7 +467,7 @@ namespace DataModel
 					"kernel_uuid AS kernel_symbol_kernel_uuid, "
 					"COALESCE(code_object_offset, 0) AS kernel_symbol_code_object_offset "
 					"FROM compute_kernel_symbol WHERE kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY code_object_offset, kernel_symbol_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -475,7 +503,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT DISTINCT co.code_object_uuid, "
@@ -486,7 +516,7 @@ namespace DataModel
 					"FROM compute_code_object_store co "
 					"JOIN compute_kernel_symbol ks ON ks.code_object_uuid = co.code_object_uuid "
 					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY co.code_object_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -499,7 +529,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT il.instruction_uuid AS instruction_line_uuid, "
@@ -513,7 +545,7 @@ namespace DataModel
 					"LEFT JOIN compute_instruction_type_lookup it ON "
 					"it.instruction_type_lookup_uuid = il.instruction_type_uuid "
 					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY il.kernel_symbol_uuid, il.code_object_offset, il.instruction_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -526,7 +558,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT isl.instruction_source_line_uuid, "
@@ -542,7 +576,7 @@ namespace DataModel
 					"JOIN compute_source_line sl ON sl.source_line_uuid = isl.source_line_uuid "
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY isl.instruction_uuid, isl.frame_index";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -555,16 +589,50 @@ namespace DataModel
 			(m_db == nullptr || m_db->m_has_pc_source_line_uuid);
 	}
 
-	std::string ComputeQueryFactory::WorkloadSourceLineStatesClause(const char* kernel_id) const {
-		std::string clause =
-			"FROM compute_pc_sample_state s "
+	static constexpr char KERNEL_SAMPLE_STATE_JOINS[] =
+		"JOIN compute_instruction_line il ON il.instruction_uuid = s.instruction_uuid "
+		"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
+		"WHERE ks.kernel_uuid = ";
+
+	static constexpr char STALL_REASONS_SELECT[] =
+		"SELECT r.pc_sample_stall_reason_uuid, "
+		"r.pc_sample_state_uuid AS pc_sample_stall_reason_state_uuid, "
+		"r.pc_sample_stall_reason_lookup_uuid, "
+		"COALESCE(r.count, 0) AS pc_sample_stall_reason_count "
+		"FROM compute_pc_sample_stall_reason r ";
+
+	static constexpr char STALL_REASON_LOOKUPS_SELECT[] =
+		"SELECT DISTINCT l.pc_sample_stall_reason_lookup_uuid "
+		"AS pc_sample_stall_reason_lookup_record_uuid, "
+		"COALESCE(l.text, '') AS pc_sample_stall_reason_lookup_text "
+		"FROM compute_pc_sample_stall_reason_lookup l "
+		"JOIN compute_pc_sample_stall_reason r ON "
+		"r.pc_sample_stall_reason_lookup_uuid = l.pc_sample_stall_reason_lookup_uuid ";
+
+	static std::string workload_source_line_states_clause(uint64_t workload_id)
+	{
+		return "FROM compute_pc_sample_state s "
 			"JOIN compute_source_line sl ON sl.source_line_uuid = s.source_line_uuid "
 			"JOIN compute_source_file sf ON sf.source_file_uuid = sl.source_file_uuid "
-			"WHERE sf.workload_id IN ("
-			"SELECT k.workload_id FROM compute_kernel k WHERE k.kernel_uuid = ";
-		clause += kernel_id;
-		clause += ")";
-		return clause;
+			"WHERE sf.workload_id = " + std::to_string(workload_id);
+	}
+
+	std::string ComputeQueryFactory::PcSampleStateCountColumns() const
+	{
+		std::string columns =
+			"COALESCE(s.total_count, 0) AS pc_sample_state_total_count, "
+			"s.issue_count AS pc_sample_state_issue_count, "
+			"s.stall_count AS pc_sample_state_stall_count, ";
+		columns += m_db == nullptr || m_db->m_has_pc_active_thread_percent
+			? "s.active_thread_percent"
+			: "NULL";
+		columns += " AS pc_sample_state_active_thread_percent, ";
+		columns += m_db == nullptr || m_db->m_has_pc_wave_occupancy_percent
+			? "s.wave_occupancy_percent"
+			: "NULL";
+		columns += " AS pc_sample_state_wave_occupancy_percent, "
+			"COALESCE(s.dispatch_uuid, 0) AS pc_sample_state_dispatch_uuid, ";
+		return columns;
 	}
 
 	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelPcSampleStates(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
@@ -572,44 +640,16 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
-                // A state is owned by an instruction or by a source line, never both;
-                // the owner a row does not have is reported as 0.
-                std::string columns =
-                    "COALESCE(s.total_count, 0) AS pc_sample_state_total_count, "
-                    "s.issue_count AS pc_sample_state_issue_count, "
-                    "s.stall_count AS pc_sample_state_stall_count, ";
-                columns += m_db == nullptr || m_db->m_has_pc_active_thread_percent
-                               ? "s.active_thread_percent"
-                               : "NULL";
-                columns += " AS pc_sample_state_active_thread_percent, ";
-                columns += m_db == nullptr || m_db->m_has_pc_wave_occupancy_percent
-                               ? "s.wave_occupancy_percent"
-                               : "NULL";
-                columns += " AS pc_sample_state_wave_occupancy_percent, "
-                           "COALESCE(s.dispatch_uuid, 0) AS pc_sample_state_dispatch_uuid, ";
-
-                query_out = "SELECT s.pc_sample_state_uuid, "
-                            "s.instruction_uuid AS pc_sample_state_instruction_uuid, ";
-                query_out += columns;
-                query_out +=
-                    "0 AS pc_sample_state_source_line_uuid "
-                    "FROM compute_pc_sample_state s "
-                    "JOIN compute_instruction_line il ON il.instruction_uuid = "
-                    "s.instruction_uuid "
-                    "JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = "
-                    "il.kernel_symbol_uuid "
-                    "WHERE ks.kernel_uuid = ";
-                query_out += params[0].param_str;
-                if (HasPcSourceLineOwner())
-                {
-                    query_out += " UNION ALL SELECT s.pc_sample_state_uuid, "
-                                 "0 AS pc_sample_state_instruction_uuid, ";
-                    query_out += columns;
-                    query_out += "s.source_line_uuid AS pc_sample_state_source_line_uuid ";
-                    query_out += WorkloadSourceLineStatesClause(params[0].param_str);
-                }
+				query_out = "SELECT s.pc_sample_state_uuid, "
+					"s.instruction_uuid AS pc_sample_state_instruction_uuid, ";
+				query_out += PcSampleStateCountColumns();
+				query_out += "0 AS pc_sample_state_source_line_uuid FROM compute_pc_sample_state s ";
+				query_out += KERNEL_SAMPLE_STATE_JOINS;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY pc_sample_state_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -622,32 +662,14 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
-				query_out =
-					"SELECT r.pc_sample_stall_reason_uuid, "
-					"r.pc_sample_state_uuid AS pc_sample_stall_reason_state_uuid, "
-					"r.pc_sample_stall_reason_lookup_uuid, "
-					"COALESCE(r.count, 0) AS pc_sample_stall_reason_count "
-					"FROM compute_pc_sample_stall_reason r "
-					"JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid "
-					"JOIN compute_instruction_line il ON il.instruction_uuid = s.instruction_uuid "
-					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
-					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
-				if (HasPcSourceLineOwner())
-				{
-					query_out +=
-						" UNION ALL SELECT r.pc_sample_stall_reason_uuid, "
-						"r.pc_sample_state_uuid AS pc_sample_stall_reason_state_uuid, "
-						"r.pc_sample_stall_reason_lookup_uuid, "
-						"COALESCE(r.count, 0) AS pc_sample_stall_reason_count "
-						"FROM compute_pc_sample_stall_reason r "
-						"JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid "
-						"WHERE s.pc_sample_state_uuid IN (SELECT s.pc_sample_state_uuid ";
-					query_out += WorkloadSourceLineStatesClause(params[0].param_str);
-					query_out += ")";
-				}
+				query_out = STALL_REASONS_SELECT;
+				query_out += "JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid ";
+				query_out += KERNEL_SAMPLE_STATE_JOINS;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY pc_sample_stall_reason_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -660,34 +682,14 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
-				query_out =
-					"SELECT DISTINCT l.pc_sample_stall_reason_lookup_uuid "
-					"AS pc_sample_stall_reason_lookup_record_uuid, "
-					"COALESCE(l.text, '') AS pc_sample_stall_reason_lookup_text "
-					"FROM compute_pc_sample_stall_reason_lookup l "
-					"JOIN compute_pc_sample_stall_reason r ON "
-					"r.pc_sample_stall_reason_lookup_uuid = l.pc_sample_stall_reason_lookup_uuid "
-					"JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid "
-					"JOIN compute_instruction_line il ON il.instruction_uuid = s.instruction_uuid "
-					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
-					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
-				if (HasPcSourceLineOwner())
-				{
-					// UNION, not UNION ALL: a reason used by both owners is listed once.
-					query_out +=
-						" UNION SELECT l.pc_sample_stall_reason_lookup_uuid "
-						"AS pc_sample_stall_reason_lookup_record_uuid, "
-						"COALESCE(l.text, '') AS pc_sample_stall_reason_lookup_text "
-						"FROM compute_pc_sample_stall_reason_lookup l "
-						"JOIN compute_pc_sample_stall_reason r ON "
-						"r.pc_sample_stall_reason_lookup_uuid = l.pc_sample_stall_reason_lookup_uuid "
-						"WHERE r.pc_sample_state_uuid IN (SELECT s.pc_sample_state_uuid ";
-					query_out += WorkloadSourceLineStatesClause(params[0].param_str);
-					query_out += ")";
-				}
+				query_out = STALL_REASON_LOOKUPS_SELECT;
+				query_out += "JOIN compute_pc_sample_state s ON s.pc_sample_state_uuid = r.pc_sample_state_uuid ";
+				query_out += KERNEL_SAMPLE_STATE_JOINS;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY pc_sample_stall_reason_lookup_record_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -695,12 +697,78 @@ namespace DataModel
 		return result;
 	}
 
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeWorkloadSourceLinePcSampleStates(
+		rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params,
+		rocprofvis_dm_string_t& query_out)
+	{
+		if (!HasPcSourceLineOwner())
+		{
+			return kRocProfVisDmResultNotSupported;
+		}
+		uint64_t workload_id = 0;
+		if (!read_workload_id(num, params, workload_id))
+		{
+			return kRocProfVisDmResultInvalidParameter;
+		}
+
+		query_out = "SELECT s.pc_sample_state_uuid, 0 AS pc_sample_state_instruction_uuid, ";
+		query_out += PcSampleStateCountColumns();
+		query_out += "s.source_line_uuid AS pc_sample_state_source_line_uuid ";
+		query_out += workload_source_line_states_clause(workload_id);
+		query_out += " ORDER BY pc_sample_state_uuid";
+		return kRocProfVisDmResultSuccess;
+	}
+
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeWorkloadSourceLinePcSampleStallReasons(
+		rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params,
+		rocprofvis_dm_string_t& query_out)
+	{
+		if (!HasPcSourceLineOwner())
+		{
+			return kRocProfVisDmResultNotSupported;
+		}
+		uint64_t workload_id = 0;
+		if (!read_workload_id(num, params, workload_id))
+		{
+			return kRocProfVisDmResultInvalidParameter;
+		}
+
+		query_out = STALL_REASONS_SELECT;
+		query_out += "WHERE r.pc_sample_state_uuid IN (SELECT s.pc_sample_state_uuid ";
+		query_out += workload_source_line_states_clause(workload_id);
+		query_out += ") ORDER BY pc_sample_stall_reason_uuid";
+		return kRocProfVisDmResultSuccess;
+	}
+
+	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeWorkloadSourceLinePcSampleStallReasonLookups(
+		rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params,
+		rocprofvis_dm_string_t& query_out)
+	{
+		if (!HasPcSourceLineOwner())
+		{
+			return kRocProfVisDmResultNotSupported;
+		}
+		uint64_t workload_id = 0;
+		if (!read_workload_id(num, params, workload_id))
+		{
+			return kRocProfVisDmResultInvalidParameter;
+		}
+
+		query_out = STALL_REASON_LOOKUPS_SELECT;
+		query_out += "WHERE r.pc_sample_state_uuid IN (SELECT s.pc_sample_state_uuid ";
+		query_out += workload_source_line_states_clause(workload_id);
+		query_out += ") ORDER BY pc_sample_stall_reason_lookup_record_uuid";
+		return kRocProfVisDmResultSuccess;
+	}
+
 	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelInstructionTypeLookups(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
 		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT DISTINCT l.instruction_type_lookup_uuid, "
@@ -709,7 +777,7 @@ namespace DataModel
 					"JOIN compute_instruction_line il ON il.instruction_type_uuid = l.instruction_type_lookup_uuid "
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY l.instruction_type_lookup_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -722,7 +790,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT sm.instruction_sample_uuid, "
@@ -734,7 +804,7 @@ namespace DataModel
 					"JOIN compute_instruction_line il ON il.instruction_uuid = s.instruction_uuid "
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY sm.instruction_sample_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -747,7 +817,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("2.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out =
 					"SELECT DISTINCT l.instruction_sample_lookup_uuid "
@@ -759,7 +831,7 @@ namespace DataModel
 					"JOIN compute_instruction_line il ON il.instruction_uuid = s.instruction_uuid "
 					"JOIN compute_kernel_symbol ks ON ks.kernel_symbol_uuid = il.kernel_symbol_uuid "
 					"WHERE ks.kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " ORDER BY l.instruction_sample_lookup_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -785,7 +857,9 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("1.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId)
+			uint64_t kernel_id = 0;
+			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out = "SELECT ";
 				query_out += "substr(metric_id, 0, instr(metric_id, '.')) as table_id, ";
@@ -799,7 +873,7 @@ namespace DataModel
 					query_out += " FROM compute_metric_view ";
 				}
 				query_out += "WHERE kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " GROUP BY table_name";
 				result = kRocProfVisDmResultSuccess;
 			}
@@ -812,7 +886,10 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("1.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 2 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId && params[1].param_type == kRPVComputeParamMetricId)
+			uint64_t kernel_id = 0;
+			if (num == 2 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
+			    params[1].param_type == kRPVComputeParamMetricId &&
+			    read_compute_id(params[0].param_str, kernel_id))
 			{
 				query_out = "SELECT ";
 				query_out += "metric_id as sub_table_id, "; //parsed in callback method
@@ -826,7 +903,7 @@ namespace DataModel
 					query_out += " FROM compute_metric_view ";
 				}
 				query_out += "WHERE kernel_uuid = ";
-				query_out += params[0].param_str;
+				query_out += std::to_string(kernel_id);
 				query_out += " AND metric_id LIKE '";
 				query_out += params[1].param_str;
 				query_out += "%' GROUP BY table_name";
@@ -1083,18 +1160,27 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			uint32_t workload_id = 0;
 			bool workload_detected = false;
 			bool metric_requested = false;
+			if (num != 0 && params == nullptr)
+			{
+				return kRocProfVisDmResultInvalidParameter;
+			}
 			for (uint32_t i = 0; i < num; i++)
 			{
 				if (params[i].param_type == kRPVComputeParamKernelId)
 				{
+					uint64_t kernel_id = 0;
+					if (!read_compute_id(params[i].param_str, kernel_id) || kernel_id > UINT32_MAX)
+					{
+						return kRocProfVisDmResultInvalidParameter;
+					}
 					auto kernel_it = m_db->m_kernel_workload_lookup.find(
-						std::atol(params[i].param_str));
+						static_cast<uint32_t>(kernel_id));
 					if (kernel_it == m_db->m_kernel_workload_lookup.end()) continue;
 					uint32_t w_id = kernel_it->second;
 					// accept kernels from single workload only
 					if (w_id == workload_id || !workload_detected)
 					{
-						kernel_ids.insert(params[i].param_str);
+						kernel_ids.insert(std::to_string(kernel_id));
 						workload_id = w_id;
 						workload_detected = true;
 					}
@@ -1383,6 +1469,18 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		case kRPVComputeFetchKernelPcSampleStallReasonLookups:
 			result = m_query_factory.GetComputeKernelPcSampleStallReasonLookups(num, params, query);
 			break;
+		case kRPVComputeFetchWorkloadSourceFiles:
+			result = m_query_factory.GetComputeWorkloadSourceFiles(num, params, query);
+			break;
+		case kRPVComputeFetchWorkloadSourceLinePcSampleStates:
+			result = m_query_factory.GetComputeWorkloadSourceLinePcSampleStates(num, params, query);
+			break;
+		case kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons:
+			result = m_query_factory.GetComputeWorkloadSourceLinePcSampleStallReasons(num, params, query);
+			break;
+		case kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups:
+			result = m_query_factory.GetComputeWorkloadSourceLinePcSampleStallReasonLookups(num, params, query);
+			break;
 		default:
 			break;
 		}
@@ -1466,6 +1564,10 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 				case kRPVComputeFetchKernelPcSampleStates:
 				case kRPVComputeFetchKernelPcSampleStallReasons:
 				case kRPVComputeFetchKernelPcSampleStallReasonLookups:
+				case kRPVComputeFetchWorkloadSourceFiles:
+				case kRPVComputeFetchWorkloadSourceLinePcSampleStates:
+				case kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons:
+				case kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups:
 				case kRPVComputeFetchMetadata:
 					callback = CallbackGetComputeGeneric;
 					break;

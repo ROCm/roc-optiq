@@ -643,7 +643,8 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     # against imgui_te (not the clean imgui). Uses test_main.cpp (the engine-wired copy of
     # main.cpp) so production main.cpp stays pristine and free of any test references.
     set(TEST_TARGET ${TARGET_NAME}-tests)
-    add_executable(${TEST_TARGET} ${APP_FILES} src/app/test/test_main.cpp ${VIEW_FILES} src/app/test/app_tests.cpp)
+    add_executable(${TEST_TARGET} ${APP_FILES} src/app/test/test_main.cpp ${VIEW_FILES}
+        src/app/test/app_tests.cpp src/app/test/rocprofvis_workload_source_sampling_tests.cpp)
     add_dependencies(${TEST_TARGET} generate_icon_header)
     add_dependencies(${TEST_TARGET} generate_memory_chart_layouts)
     target_compile_options(${TEST_TARGET} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
@@ -660,6 +661,7 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/icons
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/test
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/controller/tests
         ${Vulkan_INCLUDE_DIRS}
         ${Vulkan_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src/model/inc
@@ -672,6 +674,7 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     target_link_libraries(${TEST_TARGET} PRIVATE
         imgui_te
         imgui_test_engine
+        Catch2::Catch2
         implot
         glfw
         ${TARGET_NAME}-controller
@@ -697,6 +700,12 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     add_test(NAME roc-optiq-ui-tests-trace COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocpd-transpose.db")
     set_tests_properties(roc-optiq-ui-tests-trace PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-trace PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    # Drive compute selection and data loading without a window or graphics backend.
+    add_test(NAME roc-optiq-workload-source-sampling-tests
+        COMMAND ${TEST_TARGET} --run-workload-source-sampling-test)
+    set_tests_properties(roc-optiq-workload-source-sampling-tests PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "LOCALAPPDATA=${CMAKE_CURRENT_BINARY_DIR}/test-config;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config;HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config")
     add_test(NAME roc-optiq-ui-tests-compute COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocprof_compute_23ed6f36.db")
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

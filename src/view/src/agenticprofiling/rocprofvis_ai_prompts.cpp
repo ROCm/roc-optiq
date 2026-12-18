@@ -334,6 +334,52 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "that before you write the answer, not instead of writing it.\n";
 
 /*
+ * Sent after the system body only when the trace holds more than one process,
+ * so a trace of one process gets the prompt it always had.
+ *
+ * Several processes are usually the ranks of one job, and the data model reads
+ * them in a way that misleads a model trained on single-process timelines:
+ * every file is placed from its own first event, so cross-process timestamps
+ * are not instants, and each process spends its opening in start-up, which
+ * the histogram shows as idle. Kernel and copy time is summed per GPU, not per
+ * process. The diagnosis is mostly in how the ranks differ, which is what the
+ * side-by-side get_summary exists to show.
+ */
+constexpr const char* ASSISTANT_MULTI_PROCESS_PROMPT =
+    "SEVERAL PROCESSES. This trace holds more than one process - usually the "
+    "ranks of one job, often spread over several nodes - and trace_overview "
+    "lists every one under processes: its node, the GPUs it dispatched to, and "
+    "when it ran. Read that before the histogram, because three things change.\n"
+    "Clocks. When the processes come from several files, each file's timeline "
+    "starts at its own first event, so the same timestamp in two processes is "
+    "not the same instant, even on one node; the processes block says when this "
+    "applies. Compare processes by durations, call counts and time per call. "
+    "Never call something skew, a stagger or a wait because one process started "
+    "or finished before another, and never pair a gap in one process with work "
+    "in another by timestamp. Durations can still show who waits for whom: a "
+    "process that spends far longer than its peers in a shared phase - an "
+    "exchange, a collective, a barrier - while a peer spends about as long on "
+    "work the first one skips is waiting for that peer.\n"
+    "Start-up. Before its first recorded dispatch a process was starting up, "
+    "setting up, or not being recorded at all - captures are often paused until "
+    "a warm-up ends - so the quiet opening of the histogram is not a GPU waiting "
+    "on the host, and the trace span is not how long any GPU was busy. Judge how "
+    "busy a GPU was inside its process's dispatch window - track_statistics on a "
+    "queue measures exactly that when given no window - and never report that "
+    "opening as idle time.\n"
+    "Ranks should look alike. Processes running the same program normally do "
+    "the same work, so the differences between them are the findings: one "
+    "process doing more GPU or host work than its peers while they wait for it "
+    "in an exchange or collective, an operation only some processes perform, "
+    "processes sharing one GPU, or one process's time per call far from the "
+    "rest. Before reading any single process, call get_summary with "
+    "level=process and no id - it brings the GPUs they used as well - and say "
+    "which processes differ and by how much; on an overview that call belongs "
+    "to the first pass. When they all match, say so, and judge one typical "
+    "process on its own, where nothing pathological is as real an answer as on "
+    "any other trace.\n";
+
+/*
  * The compute body.
  *
  * A compute workload is a different instrument from a system trace, and the
@@ -643,9 +689,11 @@ constexpr const char* ASSISTANT_SCRIPT_PROMPT =
 // Shared opening, the body for this kind of trace, then the shared close. The
 // scripting paragraph is appended here rather than at the call site so that
 // everything the model is told lives in one file, and neither a build without
-// scripting nor a compute turn ever names a tool it cannot run.
+// scripting nor a compute turn ever names a tool it cannot run. The same goes
+// for the paragraph about several processes, which a compute workload never
+// gets.
 std::string
-AssistantSystemPrompt(bool is_compute)
+AssistantSystemPrompt(bool is_compute, bool multi_process)
 {
     std::string prompt = ASSISTANT_SHARED_OPENING;
     if(is_compute)
@@ -661,6 +709,10 @@ AssistantSystemPrompt(bool is_compute)
         prompt += ASSISTANT_SCRIPT_PROMPT;
         prompt += "\n";
 #endif
+        if(multi_process)
+        {
+            prompt += ASSISTANT_MULTI_PROCESS_PROMPT;
+        }
         prompt += ASSISTANT_SHARED_FINISHING;
     }
     prompt += ASSISTANT_SHARED_NEXT_STEPS;

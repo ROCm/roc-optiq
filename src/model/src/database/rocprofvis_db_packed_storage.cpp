@@ -413,11 +413,14 @@ namespace DataModel
         }
 
         // Locate an existing bucket for this group key; create one if absent below.
-        auto it = m_aggregation.aggregation_maps[map_index].find(value);
+        // The key carries the row's file, since a string id names different things
+        // in different files; buckets that resolve to one name merge when finalized.
+        const std::pair<uint32_t, double> key(db_instance->GuidIndex(), value);
+        auto it = m_aggregation.aggregation_maps[map_index].find(key);
         if (it == m_aggregation.aggregation_maps[map_index].end())
         {
-            m_aggregation.aggregation_maps[map_index].insert({ value, {} });
-            it = m_aggregation.aggregation_maps[map_index].find(value);
+            m_aggregation.aggregation_maps[map_index].insert({ key, {} });
+            it = m_aggregation.aggregation_maps[map_index].find(key);
             bool numeric_string = false;
             const char* str =  PackedTable::ConvertSqlStringReference(db, group_by_column_info.m_schema_index[op], static_cast<uint64_t>(value), db_instance->GuidIndex(), numeric_string);
             if (str == nullptr){

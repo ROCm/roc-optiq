@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "json.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -54,6 +56,9 @@ struct AssistantChatRequest
     // Which of the two disjoint tool sets to send. Carried here so the client
     // chooses a schema without knowing anything about traces.
     bool compute_tools = false;
+    // A schema to send instead of the one compute_tools picks, set for a trace
+    // of several processes. Null sends the usual one.
+    jt::Json tools;
 };
 
 // What came back, or why nothing did. A call that was cancelled says neither,

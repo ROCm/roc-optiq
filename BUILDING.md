@@ -240,6 +240,23 @@ cmake -B build/macos-release --preset "macos-release" -DROCPROFVIS_ENABLE_INTERN
 cmake --build build/macos-release --preset "macOS Release Build" --parallel 4
 ```
 
+### Build the drag-to-Applications DMG
+
+The `PACKAGE_DMG` target packages the built `.app` with a branded Finder window
+and an `Applications` shortcut. The packaging tools need Python 3, but the
+regular app build does not.
+
+```bash
+python3 -m venv build/dmgbuild-tools
+build/dmgbuild-tools/bin/python -m pip install -r resources/mac/dmg/requirements.txt
+cmake --preset "macos-release" -DDMGBUILD_EXECUTABLE="$PWD/build/dmgbuild-tools/bin/dmgbuild"
+cmake --build --preset "macOS Release Build" --target PACKAGE_DMG --parallel 4
+```
+
+Open `build/macos-release/roc-optiq-<version>.dmg` and drag the app onto
+`Applications`. CI uses the `amdrocm10-roc-optiq` package name. To edit the
+installer artwork or icon positions, see `resources/mac/dmg/`.
+
 ---
 
 ## Experimental features
@@ -406,7 +423,7 @@ cmake --build build/linux-release --preset "Linux Release Build" --parallel 4 --
 
 - Linux: packages are emitted into the build directory (e.g., `.deb`, `.rpm`, `.gz`).
 - Windows: the executable is in `build/<preset>/<config>/roc-optiq.exe`; the MSI (when built via `PACKAGE_WIX`) is in `build/<preset>/roc-optiq-<version>-win64.msi`.
-- macOS: the executable is in `build/<preset>/`.
+- macOS: the app bundle is in `build/<preset>/roc-optiq.app`; `PACKAGE_DMG` also produces `build/<preset>/roc-optiq-<version>.dmg`.
 
 If you need symbol builds, use the `*-release-symbols` presets.
 

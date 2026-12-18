@@ -170,6 +170,7 @@ namespace DataModel
         bool                                      m_has_pc_wave_occupancy_percent = false;
         bool                                      m_has_pc_active_thread_percent  = false;
         bool                                      m_has_pc_source_line_uuid       = false;
+        bool                                      m_has_roofline_device_memory_data = false;
         std::unordered_map<uint32_t, KernelStats> m_kernel_stats;
         std::vector<MetricRow> m_metric_rows;
         std::mutex m_mutex;
@@ -187,6 +188,7 @@ namespace DataModel
         static int CallbackGetComputeKernelMetricsMatrix(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackParseMetadata(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackDetectMemoryChartColumn(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
+        static int CallbackDetectRooflineDeviceMemoryColumn(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackDetectPcSampleStateColumns(void* data, int argc,
                                                       sqlite3_stmt* stmt,
                                                       char**        azColName);

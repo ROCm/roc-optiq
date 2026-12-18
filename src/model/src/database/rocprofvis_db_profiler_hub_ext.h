@@ -66,6 +66,8 @@ private:
     bool AddPlacement(const placement_t& placement);
     bool AddTrackRecord(const char* name, uint64_t value,
                         rocprofvis_event_data_category_enum_t category_enum);
+    bool AddRecord(const char* category, const char* name, const char* data,
+                   rocprofvis_db_data_type_t type);
     bool AddInt(const char* category, const char* name, uint64_t value);
     bool AddText(const char* category, const char* name, const char* value);
     bool AddOptional(const char* category, const char* name, ph_optional_uint64_t value);

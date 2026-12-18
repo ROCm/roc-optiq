@@ -33,10 +33,10 @@ static const category_name_t CATEGORY_NAMES[] = {
     { "thread_id", kRocProfVisEventEssentialDataThread },
     { "agent_type", kRocProfVisEventEssentialDataAgentType },
     { "type_index", kRocProfVisEventEssentialDataAgentIndex },
-    { "absolute_index", kRocProfVisEventEssentialDataAgentIndex },
-    { "logical_index", kRocProfVisEventEssentialDataAgentIndex },
-    { "queue_id", kRocProfVisEventEssentialDataQueue },
-    { "stream_id", kRocProfVisEventEssentialDataStream },
+    // Join keys. A dispatch's agent index is type_index. queue_id is tagged per
+    // record below, and no record writes stream_id.
+    { "absolute_index", kRocProfVisEventEssentialDataInternal },
+    { "logical_index", kRocProfVisEventEssentialDataInternal },
     { "track_id", kRocProfVisEventEssentialDataTrack },
     { "trackId", kRocProfVisEventEssentialDataTrack },
     { "stack_id", kRocProfVisEventEssentialDataInternal },
@@ -77,6 +77,104 @@ category_enum_for_member(const char* category, const char* name)
     return kRocProfVisEventEssentialDataUncategorized;
 }
 
+// A field whose meaning depends on the record it comes from. category is the string
+// the Add functions pass, which is what separates a dispatch's group_segment_size
+// from the same member on the kernel symbol.
+struct record_field_t
+{
+    const char*                           record;
+    const char*                           member;
+    rocprofvis_event_data_category_enum_t category;
+    // The name the SQLite readers give the same field, so both read alike on the
+    // card. nullptr keeps the prefixed name.
+    const char*                           name;
+};
+
+static const record_field_t RECORD_FIELDS[] = {
+    { "kernel_dispatch_", "grid_size_x", kRocProfVisEventWorkloadData, "grid_x" },
+    { "kernel_dispatch_", "grid_size_y", kRocProfVisEventWorkloadData, "grid_y" },
+    { "kernel_dispatch_", "grid_size_z", kRocProfVisEventWorkloadData, "grid_z" },
+    { "kernel_dispatch_", "workgroup_size_x", kRocProfVisEventWorkloadData,
+      "workgroup_x" },
+    { "kernel_dispatch_", "workgroup_size_y", kRocProfVisEventWorkloadData,
+      "workgroup_y" },
+    { "kernel_dispatch_", "workgroup_size_z", kRocProfVisEventWorkloadData,
+      "workgroup_z" },
+    { "kernel_dispatch_", "group_segment_size", kRocProfVisEventWorkloadData,
+      "lds_size" },
+    { "kernel_dispatch_", "private_segment_size", kRocProfVisEventWorkloadData,
+      "scratch_size" },
+    // The symbol repeats the dispatch's segment sizes.
+    { "kernel_", "group_segment_size", kRocProfVisEventEssentialDataInternal, nullptr },
+    { "kernel_", "private_segment_size", kRocProfVisEventEssentialDataInternal, nullptr },
+
+    { "memory_copy_", "size", kRocProfVisEventWorkloadData, "size" },
+    { "memory_copy_", "src_address", kRocProfVisEventWorkloadData, "src_address" },
+    { "memory_copy_", "dst_address", kRocProfVisEventWorkloadData, "dst_address" },
+    // A copy's agents describe the transfer; neither is the event's agent.
+    { "src_agent_id", "agent_type", kRocProfVisEventWorkloadData, "src_agent_type" },
+    { "src_agent_id", "type_index", kRocProfVisEventWorkloadData,
+      "src_agent_type_index" },
+    { "dst_agent_id", "agent_type", kRocProfVisEventWorkloadData, "dst_agent_type" },
+    { "dst_agent_id", "type_index", kRocProfVisEventWorkloadData,
+      "dst_agent_type_index" },
+
+    { "memory_alloc_", "size", kRocProfVisEventWorkloadData, "size" },
+    { "memory_alloc_", "address", kRocProfVisEventWorkloadData, "address" },
+    { "memory_alloc_", "level", kRocProfVisEventWorkloadData, "level" },
+
+    { "queue_", "name", kRocProfVisEventEssentialDataQueue, "queue_name" },
+    { "queue_", "queue_id", kRocProfVisEventEssentialDataInternal, nullptr },
+    { "queue_", "nid", kRocProfVisEventEssentialDataInternal, nullptr },
+    { "queue_", "pid", kRocProfVisEventEssentialDataInternal, nullptr },
+    { "stream_", "name", kRocProfVisEventEssentialDataStream, "stream_name" },
+    { "stream_", "nid", kRocProfVisEventEssentialDataInternal, nullptr },
+    { "stream_", "pid", kRocProfVisEventEssentialDataInternal, nullptr },
+
+    { "process_", "environment", kRocProfVisEventEssentialDataInternal, nullptr },
+};
+
+// Every extdata member is a JSON blob, which the SQLite readers hide as well.
+constexpr const char* EXTDATA_SUFFIX = "extdata";
+
+struct member_tag_t
+{
+    rocprofvis_event_data_category_enum_t category;
+    const char*                           name;
+};
+
+static bool
+ends_with(const char* text, const char* suffix)
+{
+    const size_t text_length   = std::strlen(text);
+    const size_t suffix_length = std::strlen(suffix);
+    return text_length >= suffix_length &&
+           std::strcmp(text + text_length - suffix_length, suffix) == 0;
+}
+
+// No RECORD_FIELDS entry is an event-name member, so checking this table first
+// does not change which field becomes the event name.
+static member_tag_t
+tag_member(const char* category, const char* name)
+{
+    if(category != nullptr && name != nullptr)
+    {
+        for(const record_field_t& field : RECORD_FIELDS)
+        {
+            if(std::strcmp(category, field.record) == 0 &&
+               std::strcmp(name, field.member) == 0)
+            {
+                return { field.category, field.name };
+            }
+        }
+    }
+    if(name != nullptr && ends_with(name, EXTDATA_SUFFIX))
+    {
+        return { kRocProfVisEventEssentialDataInternal, nullptr };
+    }
+    return { category_enum_for_member(category, name), nullptr };
+}
+
 // The category string is the name prefix. Most callers already end it with '_'.
 // Track records keep the field name, matching the existing trackId label.
 static std::string
@@ -105,39 +203,47 @@ ProfilerHubExtData::ProfilerHubExtData(ProfilerHub*                    hub,
 , m_operation(operation)
 , m_db_instance(db_instance)
 , m_origin(origin_timestamp)
-{}
+{
+    // Fields are tagged from the record they belong to, not from the operation.
+    (void) m_operation;
+}
 
 bool
-ProfilerHubExtData::AddInt(const char* category, const char* name, uint64_t value)
+ProfilerHubExtData::AddRecord(const char* category, const char* name, const char* data,
+                              rocprofvis_db_data_type_t type)
 {
     rocprofvis_db_ext_data_t record{};
-    const std::string        text       = std::to_string(value);
-    const std::string        field_name = prefixed_name(category, name);
-    record.category                     = category;
-    record.name                         = field_name.c_str();
-    record.data                         = text.c_str();
-    record.type                         = kRPVDataTypeInt;
-    record.db_instance                  = m_db_instance;
-    record.category_enum                = category_enum_for_member(category, name);
-    (void) m_operation;
+    const member_tag_t       tag = tag_member(category, name);
+    std::string              field_name;
+    if(tag.name != nullptr)
+    {
+        field_name = tag.name;
+    }
+    else
+    {
+        field_name = prefixed_name(category, name);
+    }
+    record.category      = category;
+    record.name          = field_name.c_str();
+    record.data          = data != nullptr ? data : "";
+    record.type          = type;
+    record.db_instance   = m_db_instance;
+    record.category_enum = tag.category;
     return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
            kRocProfVisDmResultSuccess;
 }
 
 bool
+ProfilerHubExtData::AddInt(const char* category, const char* name, uint64_t value)
+{
+    const std::string text = std::to_string(value);
+    return AddRecord(category, name, text.c_str(), kRPVDataTypeInt);
+}
+
+bool
 ProfilerHubExtData::AddText(const char* category, const char* name, const char* value)
 {
-    rocprofvis_db_ext_data_t record{};
-    const std::string        field_name = prefixed_name(category, name);
-    record.category                     = category;
-    record.name                         = field_name.c_str();
-    record.data                         = value != nullptr ? value : "";
-    record.type                         = kRPVDataTypeString;
-    record.db_instance                  = m_db_instance;
-    record.category_enum                = category_enum_for_member(category, name);
-    (void) m_operation;
-    return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
-           kRocProfVisDmResultSuccess;
+    return AddRecord(category, name, value, kRPVDataTypeString);
 }
 
 bool
@@ -146,17 +252,7 @@ ProfilerHubExtData::AddOptional(const char* category, const char* name,
 {
     if(value.is_valid == 0)
     {
-        rocprofvis_db_ext_data_t record{};
-        const std::string        field_name = prefixed_name(category, name);
-        record.category                     = category;
-        record.name                         = field_name.c_str();
-        record.data                         = "";
-        record.type                         = kRPVDataTypeNull;
-        record.db_instance                  = m_db_instance;
-        record.category_enum                = category_enum_for_member(category, name);
-        (void) m_operation;
-        return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
-               kRocProfVisDmResultSuccess;
+        return AddRecord(category, name, "", kRPVDataTypeNull);
     }
     return AddInt(category, name, value.value);
 }

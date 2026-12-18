@@ -134,21 +134,22 @@ The following sections describe how to navigate, select, and customize tracks in
 Navigate the Timeline
 ^^^^^^^^^^^^^^^^^^^^^
 
-You can pan and scroll through the **Timeline View** using the scrollbars or by dragging your mouse across the **Graph** area of the **Timeline View**.
+You can pan and scroll through the **Timeline View** using the scrollbars, or by holding **Shift** while dragging your mouse across the **Graph** area of the **Timeline View**. A drag without **Shift** selects a time range instead; see :ref:`time-range-filter`.
 
 The shortcut keys (**WASD** and arrow keys) can also be used to zoom and pan the view:
 
-- **W** / **S**: Zoom in and out, respectively.
+- **W** / **S**: Zoom in and out at the mouse pointer, respectively.
 - **A** or **Left Arrow** / **D** or **Right Arrow**: Pan left and right, respectively.
 - **Up Arrow** / **Down Arrow**: Scroll the track list up and down.
 
   .. note::
 
-    See :ref:`change-settings` to customize these hotkeys.
+    See :ref:`change-settings` to customize these hotkeys. Press **?** or **F1** to see every keyboard and mouse control.
 
 - The upper-left region of the **Timeline View** displays a track summary showing the total number of tracks and a per-type breakdown (for example, event, counter, queue, and thread tracks).
-- Hold the mouse pointer over the **Description** area, and the scroll wheel will scroll through the track list. 
-- Hold the mouse pointer over the **Graph** area, and the scroll wheel zooms the view in and out.
+- The scroll wheel scrolls through the track list, over both the **Description** and **Graph** areas.
+- Hold **Ctrl** while turning the scroll wheel over the **Graph** area to zoom in and out at the mouse pointer.
+- Hold **Shift** while turning the scroll wheel, or swipe sideways on a trackpad, to pan left and right.
 - Hover the track name label in the **Description** area to view a tooltip with the full track name, track ID, and event or sample count.  
 - Right-click the track to **Copy track name**, **Copy track ID**, **Reveal in Topology** or open **Track Options**. Choose **Reveal in Topology** to jump to and highlight the track in the sidebar **System Topology View**.
 
@@ -174,12 +175,16 @@ Additionally, depending on the track type, the **Event Table** or **Sample Table
 Select an event
 ^^^^^^^^^^^^^^^
 
-Clicking on an event in the **Graph** area selects or deselects an event. 
+Clicking on an event in the **Graph** area selects it.
 
-- Click on an event to select a single event.
-- Press and hold **Ctrl** while clicking events to select multiple events. If you click only one event, any previously selected events will be deselected.
+- Click on an event to select only that event.
+- Press and hold **Ctrl** while clicking events to add them to the selection or remove them from it.
+- Double-click an event to select it and zoom the view to it.
+- Press **F** to zoom so the selected events fill most of the view, which helps with events too short to see at the current zoom.
+- Press **.** or **,** to select the next or previous event on the same track. Only events loaded for the current view are considered; zoom in to step through events that are drawn combined.
+- Click an empty part of the tracks, or press **Esc**, to clear the selected events, tracks, and time range.
 
-When an event is selected, its event details are displayed in the **Event Details** tab of the **Advanced Details** section.
+When an event is selected, the **Event Details** tab of the **Advanced Details** section comes forward and shows its details.
 
 .. tip::
 
@@ -273,7 +278,9 @@ Set a time-range filter
 
 Set a time-range filter in the :ref:`timeline` to limit the data displayed to a specific period. 
 
-To set a time-range filter, press and hold **Ctrl** while dragging your mouse in the **Timeline View** to select a range.
+To set a time-range filter, drag your mouse across the tracks in the **Timeline View**. The drag selects the time range and the tracks it covers. Hold **Ctrl** while dragging to add the covered tracks to the tracks already selected. To select a time range without changing the selected tracks, drag across the time ruler at the bottom of the **Timeline View**.
+
+Press **Ctrl** + **A** to widen the time range to the whole trace while keeping the selected tracks. Press it again, or press it with no time range set, to also select every displayed track.
 
 .. image:: ../images/time-range-filter.gif
    :width: 800
@@ -286,15 +293,15 @@ If one or more events are selected, the **Make Time Range Selection** option dis
 
 |make|
 
-Selecting this sets a time-range filter with boundaries at the event's start and end times, or at the first start time and last end time if multiple events are selected.
+Selecting this sets a time-range filter with boundaries at the event's start and end times, or at the first start time and last end time if multiple events are selected, and selects the tracks of those events.
 Right-click an active time range selection to choose **Zoom to Time Range Selection** with the same fit-to-width behavior.
 
 .. tip::
 
-   - Press **M** for a shortcut to **Make Time Range Selection** when one or more events are selected.
-   - Press **Z** for a shortcut to **Zoom to Time Range Selection** when an active time-range selection exists.
+   - Press **R** (or **M**) for a shortcut to **Make Time Range Selection** when one or more events are selected.
+   - Press **F** (or **Z**) to zoom to the selected events, or to the time range when no event is selected. A small margin is left on each side.
 
-To clear the time range selection, press **Esc** or right-click and select **Remove Selection**:
+To clear the time range selection, press **Esc**, click an empty part of the tracks, or right-click and select **Remove Selection**. **Esc** and clicking empty space also clear the selected events and tracks.
 
 |remove|
 

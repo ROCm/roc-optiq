@@ -69,6 +69,7 @@ FlameTrackItem::FlameTrackItem(DataProvider& dp, uint64_t track_id,
 , m_min_level(0.0f)
 , m_max_level(0.0f)
 , m_deferred_click_handled(false)
+, m_double_click_handled(false)
 , m_has_drawn_tool_tip(false)
 , m_selected_chart_items({})
 , m_tooltip_size(0.0f, 0.0f)
@@ -682,20 +683,42 @@ FlameTrackItem::DrawBox(ImVec2 start_position, ChartItem& chart_item, float dura
             }
             else if(!measure.IsMeasurementMode())
             {
-                chart_item.selected = !chart_item.selected;
-
-                if(!HotkeyManager::GetInstance().IsActionHeld(
+                // A plain click selects just this event; the multi-select
+                // modifier toggles it in the current selection.
+                if(HotkeyManager::GetInstance().IsActionHeld(
                        HotkeyActionId::kMultiSelect))
                 {
-                    m_timeline_selection->UnselectAllEvents();
+                    chart_item.selected = !chart_item.selected;
+                    chart_item.selected ? m_timeline_selection->SelectTrackEvent(
+                                              m_track_id, chart_item.event.m_id.uuid)
+                                        : m_timeline_selection->UnselectTrackEvent(
+                                              m_track_id, chart_item.event.m_id.uuid);
                 }
-
-                chart_item.selected ? m_timeline_selection->SelectTrackEvent(
-                                          m_track_id, chart_item.event.m_id.uuid)
-                                    : m_timeline_selection->UnselectTrackEvent(
-                                          m_track_id, chart_item.event.m_id.uuid);
+                else
+                {
+                    SelectOnly(chart_item);
+                }
+                if(chart_item.selected)
+                {
+                    RevealEventDetails();
+                }
             }
             TimelineFocusManager::GetInstance().RequestLayerFocus(Layer::kNone);
+        }
+
+        if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+           !m_double_click_handled && !m_measurement->IsMeasurementMode() &&
+           TimelineFocusManager::GetInstance().GetFocusedLayer() !=
+               Layer::kInteractiveLayer)
+        {
+            m_double_click_handled = true;
+            SelectOnly(chart_item);
+            RevealEventDetails();
+            EventManager::GetInstance()->AddEvent(std::make_shared<RangeEvent>(
+                static_cast<int>(RocEvents::kFocusTimelineRange),
+                chart_item.event.m_start_ts,
+                chart_item.event.m_start_ts + chart_item.event.m_duration,
+                m_data_provider.GetTraceFilePath()));
         }
 
         // only show one tooltip per render cycle and if no other layer has focus
@@ -1067,8 +1090,32 @@ FlameTrackItem::RenderChart(float graph_width)
 
     m_selected_chart_items.clear();
     m_deferred_click_handled = false;
+    m_double_click_handled   = false;
 
     ImGui::EndChild();
+}
+
+void
+FlameTrackItem::SelectOnly(ChartItem& chart_item)
+{
+    const uint64_t        event_id = chart_item.event.m_id.uuid;
+    std::vector<uint64_t> selected;
+    m_timeline_selection->GetSelectedEvents(selected);
+    // Reselecting the only selected event would clear and refetch its details.
+    if(selected.size() != 1 || selected.front() != event_id)
+    {
+        m_timeline_selection->UnselectAllEvents();
+        m_timeline_selection->SelectTrackEvent(m_track_id, event_id);
+    }
+    chart_item.selected = true;
+}
+
+void
+FlameTrackItem::RevealEventDetails()
+{
+    EventManager::GetInstance()->AddEvent(
+        std::make_shared<RocEvent>(static_cast<int>(RocEvents::kRevealEventDetails),
+                                   m_data_provider.GetTraceFilePath()));
 }
 
 }  // namespace View

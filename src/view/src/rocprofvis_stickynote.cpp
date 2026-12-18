@@ -774,11 +774,13 @@ StickyNote::HandleDrag(const ImVec2&                       window_position,
 
     // Drag-start uses the marker's own hover (last frame), which respects z-order
     // and popups; an anchor overhanging onto a neighbour track still grabs. A
-    // locked note ignores drags so it can't be nudged out of position.
+    // locked note ignores drags so it can't be nudged out of position. A modified
+    // drag (pan, or add to the selection) is left to the timeline.
+    const HotkeyManager& hk = HotkeyManager::GetInstance();
     if(!m_locked && (dragged_id == INVALID_STICKY_ID || dragged_id == m_id) &&
-       !m_dragging && m_marker_hovered &&
-       ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-       !HotkeyManager::GetInstance().IsActionHeld(HotkeyActionId::kRegionSelect))
+       !m_dragging && m_marker_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+       !hk.IsActionHeld(HotkeyActionId::kMultiSelect) &&
+       !hk.IsActionHeld(HotkeyActionId::kDragPan))
     {
         m_dragging    = true;
         m_drag_offset = ImVec2(mouse_pos.x - icon_pos.x, mouse_pos.y - icon_pos.y);

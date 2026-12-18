@@ -17,8 +17,15 @@ static const HotkeyActionInfo kActionTable[kHotkeyActionCount] = {
     {"Scroll Up",         "Timeline",  "scroll_up",          {ImGuiKey_UpArrow,   ImGuiKey_None},       ActionType::kPress, true,  false},
     {"Scroll Down",       "Timeline",  "scroll_down",        {ImGuiKey_DownArrow, ImGuiKey_None},       ActionType::kPress, true,  false},
     {"Clear Selection",   "Timeline",  "clear_selection",    {ImGuiKey_Escape,    ImGuiKey_None},       ActionType::kPress, true,  false},
-    {"Toggle Mark",       "Timeline",  "toggle_mark",        {ImGuiKey_M,         ImGuiKey_None},       ActionType::kPress, true,  false},
-    {"Zoom to Selection", "Timeline",  "zoom_to_selection",  {ImGuiKey_Z,         ImGuiKey_None},       ActionType::kPress, false, false},
+    // The keys of these two predate their current names; renaming the key would drop saved bindings.
+    {"Make Time Range Selection", "Timeline", "toggle_mark",  {ImGuiKey_R,         ImGuiKey_M},          ActionType::kPress, false, false},
+    {"Focus Selection",   "Timeline",  "zoom_to_selection",  {ImGuiKey_F,         ImGuiKey_Z},          ActionType::kPress, false, false},
+    {"Select All",        "Timeline",  "select_all",         {ImGuiKey_A | ImGuiMod_Ctrl, ImGuiKey_None}, ActionType::kPress, false, false},
+    {"Next Event on Track",     "Timeline", "next_event",     {ImGuiKey_Period,    ImGuiKey_None},       ActionType::kPress, true,  false},
+    {"Previous Event on Track", "Timeline", "previous_event", {ImGuiKey_Comma,     ImGuiKey_None},       ActionType::kPress, true,  false},
+
+    {"Toggle Details Panel", "View",   "toggle_details_panel", {ImGuiKey_Q,        ImGuiKey_None},       ActionType::kPress, false, false},
+    {"Show Keyboard and Mouse Controls", "View", "show_help", {ImGuiKey_Slash | ImGuiMod_Shift, ImGuiKey_F1}, ActionType::kPress, false, false},
 
     {"Save Bookmark 0",  "Bookmarks", "bookmark_save_0",    {ImGuiKey_0 | ImGuiMod_Ctrl, ImGuiKey_None}, ActionType::kPress, false, false},
     {"Save Bookmark 1",  "Bookmarks", "bookmark_save_1",    {ImGuiKey_1 | ImGuiMod_Ctrl, ImGuiKey_None}, ActionType::kPress, false, false},
@@ -43,7 +50,7 @@ static const HotkeyActionInfo kActionTable[kHotkeyActionCount] = {
     {"Restore Bookmark 9", "Bookmarks", "bookmark_restore_9", {ImGuiKey_9, ImGuiKey_None}, ActionType::kPress, false, false},
 
     {"Multi-Select",   "Modifiers", "multi_select",  {ImGuiMod_Ctrl,  ImGuiKey_None}, ActionType::kHold, true, true},
-    {"Region Select",  "Modifiers", "region_select", {ImGuiMod_Ctrl,  ImGuiKey_None}, ActionType::kHold, true, true},
+    {"Drag to Pan",    "Modifiers", "drag_pan",      {ImGuiMod_Shift, ImGuiKey_None}, ActionType::kHold, true, true},
     {"Speed Boost",    "Modifiers", "speed_boost",   {ImGuiMod_Shift, ImGuiKey_None}, ActionType::kHold, true, true},
 };
 // clang-format on
@@ -142,8 +149,8 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
     if((mod_flags & ImGuiMod_Shift) && !io.KeyShift) return false;
     if((mod_flags & ImGuiMod_Alt) && !io.KeyAlt)     return false;
 
-    // Ctrl is reserved as a click-modifier (Multi-Select, Region Select);
-    // never let a bare-key chord fire while Ctrl is held.
+    // Ctrl is reserved as a click-modifier (Multi-Select); never let a
+    // bare-key chord fire while Ctrl is held.
     if(key != ImGuiKey_None && io.KeyCtrl && !(mod_flags & ImGuiMod_Ctrl))
         return false;
 
@@ -318,6 +325,13 @@ HotkeyBinding
 HotkeyManager::GetBinding(HotkeyActionId action) const
 {
     return m_bindings[static_cast<size_t>(action)];
+}
+
+std::string
+HotkeyManager::GetShortcutLabel(HotkeyActionId action) const
+{
+    const ImGuiKeyChord chord = m_bindings[static_cast<size_t>(action)].primary;
+    return chord == ImGuiKey_None ? std::string() : KeyChordToString(chord);
 }
 
 HotkeyActionId

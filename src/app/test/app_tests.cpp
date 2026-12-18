@@ -181,6 +181,76 @@ bool TwoStackedEventScreenCenters(ImGuiTestContext* ctx, unsigned int flame_wind
     return false;
 }
 
+// What the Reset View button does. TimelineView::ResetView also forgets the
+// trace bounds, which only reloading the trace restores.
+void ResetTimelineView(TraceView* tv)
+{
+    TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+    if(tlv == nullptr) return;
+    const TimelineModel& timeline = tv->GetDataProvider()->DataModel().GetTimeline();
+    tlv->MoveToPosition(timeline.GetStartTime(), timeline.GetEndTime(), 0.0, false);
+}
+
+// A point on the flame track's chart that no bar covers, so a click there lands on
+// empty space. Samples a grid over the top three quarters of the chart, clear of
+// the track's resize bar. Returns false when bars cover every sampled point.
+bool EmptyFlamePoint(ImGuiTestContext* ctx, unsigned int flame_window_id, ImVec2& out_point)
+{
+    ImGuiWindow* fv = flame_window_id != 0 ? ImGui::FindWindowByID(flame_window_id) : nullptr;
+    if(fv == nullptr) return false;
+    ImGuiTestItemList bars;
+    ctx->GatherItems(&bars, ImGuiTestRef(flame_window_id));
+
+    const int   kColumns = 24;
+    const int   kRows    = 4;
+    const float kPadding = 4.0f;
+    for(int row = 1; row < kRows; row++)
+    {
+        for(int col = 1; col < kColumns; col++)
+        {
+            const ImVec2 p(fv->Pos.x + fv->Size.x * col / kColumns,
+                           fv->Pos.y + fv->Size.y * row / kRows);
+            bool covered = false;
+            for(const ImGuiTestItemInfo& bar : bars)
+            {
+                ImRect r = bar.RectFull;
+                r.Expand(kPadding);
+                if(r.Contains(p)) { covered = true; break; }
+            }
+            if(!covered)
+            {
+                out_point = p;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Center of a bar narrow enough that focusing it zooms in, yet wide enough to
+// click reliably.
+bool FocusableFlameBarCenter(ImGuiTestContext* ctx, unsigned int flame_window_id,
+                             ImVec2& out_center)
+{
+    ImGuiWindow* fv = flame_window_id != 0 ? ImGui::FindWindowByID(flame_window_id) : nullptr;
+    if(fv == nullptr) return false;
+    ImGuiTestItemList bars;
+    ctx->GatherItems(&bars, ImGuiTestRef(flame_window_id));
+
+    const float kMinWidth = 8.0f;
+    const float kMaxWidth = fv->Size.x * 0.4f;
+    for(const ImGuiTestItemInfo& bar : bars)
+    {
+        const float width = bar.RectFull.GetWidth();
+        if(width >= kMinWidth && width <= kMaxWidth)
+        {
+            out_center = bar.RectFull.GetCenter();
+            return true;
+        }
+    }
+    return false;
+}
+
 // Opens the "Track Options" gear menu for the flame track whose FV child window
 // is fv_id and returns the submenu window (nullptr on failure). Pass the fv_id
 // of the track the caller asserts on, so the menu and the assertion target the
@@ -460,6 +530,25 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(ctx->ItemExists("//Menu_00/Open"));
         // Close the menu so its popup doesn't intercept clicks in later tests.
         ctx->PopupCloseAll();
+    };
+
+    // The help hotkey opens Preferences on the keyboard and mouse controls page.
+    t = IM_REGISTER_TEST(e, "app", "common_help_hotkey_opens_controls");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ctx->WindowFocus("Main Window");
+        ctx->KeyPress(ImGuiKey_F1);
+        ctx->Yield(3);
+        ctx->SetRef("//Settings");
+        // Only the controls page has a button showing the Zoom In binding.
+        const bool on_controls_page = ctx->ItemExists("**/W");
+        if (ctx->ItemExists("**/Cancel"))
+        {
+            ctx->ItemClick("**/Cancel");
+        }
+        ctx->SetRef("Main Window");
+        ctx->Yield(2);
+        IM_CHECK(on_controls_page);
     };
     t = IM_REGISTER_TEST(e, "app", "sys_events_view_populates");
     t->TestFunc = [](ImGuiTestContext* ctx)
@@ -1631,43 +1720,70 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(sel != nullptr);
         if (sel == nullptr) return;
 
-        // Start from no event selection and no marked range.
+        // Start from no event, track, or time range selection.
         TraceViewTestPeer{*tv}.ClearEventSelection();
+        sel->UnselectAllTracks();
         sel->ClearTimeRange();
         ctx->Yield(3);
         IM_CHECK(!sel->HasValidTimeRangeSelection());
 
-        // The M (Toggle Mark) hotkey builds a time-range from the selected
-        // events, so select one first. The hotkey shares the timeline's
-        // pseudo-focus gate (set by a mouse-down in the graph), same as W/S/A/D.
+        // R builds a time range from the selected events, so select one first.
+        // HandleHotKeys only runs while "Main Window" holds focus.
         ImVec2 event_center(0.0f, 0.0f);
         bool   have_center = FirstEventScreenCenter(
             ctx, TimelineViewTestPeer{*tlv}.FirstFlameWindowId(), event_center);
         IM_CHECK(have_center);
         if (!have_center) return;
 
+        ctx->WindowFocus("Main Window");
         ctx->MouseMoveToPos(event_center);
         ctx->MouseClick(0);
         ctx->Yield(3);
         std::vector<uint64_t> ids;
         sel->GetSelectedEvents(ids);
-        IM_CHECK(ids.size() >= 1);
+        IM_CHECK(ids.size() == 1);
 
-        // M marks the selected events' time range.
-        ctx->MouseMoveToPos(event_center);
+        // The span comes from the event's details, which load asynchronously.
+        double span_start = 0.0;
+        double span_end   = 0.0;
+        for (int i = 0; i < 60 && !sel->GetSelectedEventsTimeRange(span_start, span_end); i++)
+            ctx->Yield(2);
+        IM_CHECK(sel->GetSelectedEventsTimeRange(span_start, span_end));
+
+        // R makes the time range and selects the event's track.
+        ctx->KeyPress(ImGuiKey_R);
+        ctx->Yield(3);
+        std::vector<uint64_t> event_tracks;
+        sel->GetSelectedEventTracks(event_tracks);
+        std::vector<uint64_t> selected_tracks;
+        sel->GetSelectedTracks(selected_tracks);
+        double range_start = 0.0;
+        double range_end   = 0.0;
+        const bool has_range = sel->GetSelectedTimeRange(range_start, range_end);
+
+        // M, the alternate binding, does the same and no longer toggles it off.
         ctx->KeyPress(ImGuiKey_M);
         ctx->Yield(3);
-        IM_CHECK(sel->HasValidTimeRangeSelection());
+        const bool range_after_m = sel->HasValidTimeRangeSelection();
 
-        // M again clears the marked range (toggle).
-        ctx->MouseMoveToPos(event_center);
-        ctx->KeyPress(ImGuiKey_M);
+        // Esc clears the events, tracks, and time range together.
+        ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
-        IM_CHECK(!sel->HasValidTimeRangeSelection());
+        const bool cleared = !sel->HasValidTimeRangeSelection() &&
+                             !sel->HasSelectedEvents() && !sel->HasSelectedTracks();
 
         // Leave a clean selection state for following tests.
         TraceViewTestPeer{*tv}.ClearEventSelection();
+        sel->UnselectAllTracks();
+        sel->ClearTimeRange();
         ctx->Yield(2);
+
+        IM_CHECK(has_range);
+        IM_CHECK(range_start == span_start && range_end == span_end);
+        IM_CHECK(event_tracks.size() == 1);
+        IM_CHECK(selected_tracks == event_tracks);
+        IM_CHECK(range_after_m);
+        IM_CHECK(cleared);
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_timeline_event_color_mode");
@@ -2737,6 +2853,445 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(ids.empty());
     };
 
+    // A plain drag on the track lanes selects a time range and the tracks it covers.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_drag_selects_area");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        ShowSummaryGuard summary_guard;
+        SettingsManager::GetInstance().GetAppWindowSettings().show_summary = false;
+        ctx->Yield(3);
+
+        FlameTrackItem* flame = TimelineViewTestPeer{*tlv}.FirstFlameTrack();
+        IM_CHECK(flame != nullptr);
+        if (flame == nullptr) return;
+        ImGuiWindow* fv = ImGui::FindWindowByID(FlameTrackItemTestPeer{*flame}.FlameWindowId());
+        IM_CHECK(fv != nullptr);
+        if (fv == nullptr) return;
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        sel->UnselectAllTracks();
+        sel->ClearTimeRange();
+        ctx->Yield(3);
+
+        // A level drag through the middle of one track, clear of the view edges
+        // that would auto-pan.
+        ctx->MouseMoveToPos(ImVec2(fv->Pos.x + fv->Size.x * 0.3f, fv->Pos.y + fv->Size.y * 0.5f));
+        ctx->MouseDragWithDelta(ImVec2(fv->Size.x * 0.3f, 0.0f));
+        ctx->Yield(3);
+
+        double range_start = 0.0;
+        double range_end   = 0.0;
+        const bool has_range = sel->GetSelectedTimeRange(range_start, range_end);
+        std::vector<uint64_t> tracks;
+        sel->GetSelectedTracks(tracks);
+        const bool flame_selected = sel->IsTrackSelected(*flame);
+        const bool no_events      = !sel->HasSelectedEvents();
+
+        sel->UnselectAllTracks();
+        sel->ClearTimeRange();
+        ctx->Yield(2);
+
+        IM_CHECK(has_range);
+        IM_CHECK(range_end > range_start);
+        IM_CHECK(flame_selected);
+        IM_CHECK(tracks.size() == 1);
+        IM_CHECK(no_events);
+    };
+
+    // The wheel scrolls tracks, Ctrl+wheel zooms, and Shift+drag pans without
+    // starting a selection.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_wheel_and_pan_drag");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        ShowSummaryGuard summary_guard;
+        SettingsManager::GetInstance().GetAppWindowSettings().show_summary = false;
+        ctx->Yield(3);
+
+        FlameTrackItem* flame = TimelineViewTestPeer{*tlv}.FirstFlameTrack();
+        IM_CHECK(flame != nullptr);
+        if (flame == nullptr) return;
+        ImGuiWindow* fv = ImGui::FindWindowByID(FlameTrackItemTestPeer{*flame}.FlameWindowId());
+        IM_CHECK(fv != nullptr);
+        if (fv == nullptr) return;
+
+        sel->ClearTimeRange();
+        ResetTimelineView(tv);
+        ctx->Yield(3);
+        const ImVec2 center(fv->Pos.x + fv->Size.x * 0.5f, fv->Pos.y + fv->Size.y * 0.5f);
+        ctx->MouseMoveToPos(center);
+
+        // Ctrl+wheel zooms at the cursor, which also leaves room to pan.
+        const float zoom_before = tlv->GetViewCoords().z;
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        ctx->MouseWheelY(1.0f);
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        ctx->Yield(3);
+        const float zoom_after_ctrl_wheel = tlv->GetViewCoords().z;
+
+        // A plain wheel leaves the zoom alone.
+        ctx->MouseWheelY(-1.0f);
+        ctx->Yield(3);
+        const float zoom_after_wheel = tlv->GetViewCoords().z;
+
+        // Shift+drag pans; it must not select a time range.
+        const double v_min_before = tlv->GetViewCoords().v_min_x;
+        ctx->MouseMoveToPos(center);
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->MouseDragWithDelta(ImVec2(fv->Size.x * 0.2f, 0.0f));
+        ctx->KeyUp(ImGuiMod_Shift);
+        ctx->Yield(3);
+        const double v_min_after = tlv->GetViewCoords().v_min_x;
+        const bool   range_made  = sel->HasValidTimeRangeSelection();
+
+        sel->ClearTimeRange();
+        ResetTimelineView(tv);
+        ctx->Yield(2);
+
+        IM_CHECK(zoom_after_ctrl_wheel > zoom_before);
+        IM_CHECK(zoom_after_wheel == zoom_after_ctrl_wheel);
+        IM_CHECK(v_min_after < v_min_before);
+        IM_CHECK(!range_made);
+    };
+
+    // A click on empty lane space clears the events, tracks, and time range.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_click_empty_clears_selection");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        ShowSummaryGuard summary_guard;
+        SettingsManager::GetInstance().GetAppWindowSettings().show_summary = false;
+        ResetTimelineView(tv);
+        ctx->Yield(3);
+
+        FlameTrackItem* flame = TimelineViewTestPeer{*tlv}.FirstFlameTrack();
+        IM_CHECK(flame != nullptr);
+        if (flame == nullptr) return;
+        const unsigned int fv_id = FlameTrackItemTestPeer{*flame}.FlameWindowId();
+        uint64_t uuid     = 0;
+        double   start_ts = 0.0;
+        uint32_t level    = 0;
+        if (!FlameTrackItemTestPeer{*flame}.EarliestSingleEvent(uuid, start_ts, level))
+        {
+            ctx->LogWarning("SKIP: first flame track has no event to select");
+            return;
+        }
+
+        // Keep the range's edge handles off the sampled points, which start a few
+        // percent in from the left.
+        auto tpt = tlv->GetTransform();
+        sel->SelectTrack(*flame);
+        sel->SelectTrackEvent(flame->GetID(), uuid);
+        sel->SelectTimeRange(tpt->GetMinX(), tpt->GetMinX() + tpt->GetRangeX() * 0.01);
+        ctx->Yield(3);
+
+        ImVec2 empty(0.0f, 0.0f);
+        if (!EmptyFlamePoint(ctx, fv_id, empty))
+        {
+            TraceViewTestPeer{*tv}.ClearEventSelection();
+            sel->UnselectAllTracks();
+            sel->ClearTimeRange();
+            ctx->LogWarning("SKIP: no empty spot on the first flame track");
+            return;
+        }
+        ctx->MouseMoveToPos(empty);
+        ctx->MouseClick(0);
+        ctx->Yield(4);
+
+        const bool cleared = !sel->HasSelectedEvents() && !sel->HasSelectedTracks() &&
+                             !sel->HasValidTimeRangeSelection();
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        sel->UnselectAllTracks();
+        sel->ClearTimeRange();
+        ctx->Yield(2);
+
+        IM_CHECK(cleared);
+    };
+
+    // Double-clicking an event selects only it and zooms the view onto it.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_double_click_focuses_event");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        ShowSummaryGuard summary_guard;
+        SettingsManager::GetInstance().GetAppWindowSettings().show_summary = false;
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        ResetTimelineView(tv);
+        ctx->Yield(3);
+
+        ImVec2 center(0.0f, 0.0f);
+        bool   have_bar = false;
+        for (FlameTrackItem* flame : TimelineViewTestPeer{*tlv}.DisplayedFlameTracks())
+        {
+            if (FocusableFlameBarCenter(ctx, FlameTrackItemTestPeer{*flame}.FlameWindowId(),
+                                        center))
+            {
+                have_bar = true;
+                break;
+            }
+        }
+        if (!have_bar)
+        {
+            ctx->LogWarning("SKIP: no bar narrow enough for focusing to zoom in");
+            return;
+        }
+
+        const float zoom_before = tlv->GetViewCoords().z;
+        ctx->MouseMoveToPos(center);
+        ctx->MouseDoubleClick(0);
+        ctx->Yield(4);
+
+        std::vector<uint64_t> ids;
+        sel->GetSelectedEvents(ids);
+        const float zoom_after = tlv->GetViewCoords().z;
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        ResetTimelineView(tv);
+        ctx->Yield(2);
+
+        IM_CHECK(ids.size() == 1);
+        IM_CHECK(zoom_after > zoom_before);
+    };
+
+    // F zooms so the selected event fills most of the view.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_focus_selection_hotkey");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        FlameTrackItem* flame = TimelineViewTestPeer{*tlv}.FirstFlameTrack();
+        IM_CHECK(flame != nullptr);
+        if (flame == nullptr) return;
+        uint64_t uuid     = 0;
+        double   start_ts = 0.0;
+        uint32_t level    = 0;
+        if (!FlameTrackItemTestPeer{*flame}.EarliestSingleEvent(uuid, start_ts, level))
+        {
+            ctx->LogWarning("SKIP: first flame track has no event to focus");
+            return;
+        }
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        sel->ClearTimeRange();
+        ResetTimelineView(tv);
+        ctx->Yield(3);
+        sel->SelectTrackEvent(flame->GetID(), uuid);
+
+        // Focus uses the event's span from its details, which load asynchronously.
+        double span_start = 0.0;
+        double span_end   = 0.0;
+        for (int i = 0; i < 60 && !sel->GetSelectedEventsTimeRange(span_start, span_end); i++)
+            ctx->Yield(2);
+        const bool have_span = sel->GetSelectedEventsTimeRange(span_start, span_end);
+
+        ctx->WindowFocus("Main Window");
+        ctx->KeyPress(ImGuiKey_F);
+        ctx->Yield(3);
+        const ViewCoords view = tlv->GetViewCoords();
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        ResetTimelineView(tv);
+        ctx->Yield(2);
+
+        IM_CHECK(have_span);
+        IM_CHECK(view.v_min_x <= span_start && view.v_max_x >= span_end);
+        // Unless the event already spans most of the trace, focusing zooms in.
+        const double trace_range = tlv->GetTransform()->GetRangeX();
+        if (span_end - span_start < trace_range * 0.5)
+        {
+            IM_CHECK(view.z > 1.0f);
+        }
+    };
+
+    // Period and comma step to the next and previous event on the same track.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_next_prev_event_hotkeys");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        ResetTimelineView(tv);
+        ctx->Yield(3);
+        FlameTrackItem* flame = nullptr;
+        for (FlameTrackItem* candidate : TimelineViewTestPeer{*tlv}.DisplayedFlameTracks())
+        {
+            if (FlameTrackItemTestPeer{*candidate}.SingleEventCount() >= 2)
+            {
+                flame = candidate;
+                break;
+            }
+        }
+        if (flame == nullptr)
+        {
+            ctx->LogWarning("SKIP: no flame track with two events to step between");
+            return;
+        }
+        uint64_t first_uuid = 0;
+        double   start_ts   = 0.0;
+        uint32_t level      = 0;
+        IM_CHECK(FlameTrackItemTestPeer{*flame}.EarliestSingleEvent(first_uuid, start_ts, level));
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        ctx->Yield(2);
+        sel->SelectTrackEvent(flame->GetID(), first_uuid);
+        ctx->Yield(2);
+
+        ctx->WindowFocus("Main Window");
+        ctx->KeyPress(ImGuiKey_Period);
+        ctx->Yield(3);
+        std::vector<uint64_t> after_next;
+        sel->GetSelectedEvents(after_next);
+
+        ctx->KeyPress(ImGuiKey_Comma);
+        ctx->Yield(3);
+        std::vector<uint64_t> after_prev;
+        sel->GetSelectedEvents(after_prev);
+
+        TraceViewTestPeer{*tv}.ClearEventSelection();
+        ResetTimelineView(tv);
+        ctx->Yield(2);
+
+        IM_CHECK(after_next.size() == 1 && after_next.front() != first_uuid);
+        IM_CHECK(after_prev.size() == 1 && after_prev.front() == first_uuid);
+    };
+
+    // Ctrl+A first selects every displayed track over the whole trace; with a
+    // partial range it widens the range and keeps the tracks.
+    t = IM_REGISTER_TEST(e, "app", "sys_timeline_select_all_hotkey");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        TimelineView* tlv = TraceViewTestPeer{*tv}.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        if (tlv == nullptr) return;
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+
+        const std::vector<TrackItem*> displayed = TimelineViewTestPeer{*tlv}.DisplayedTracks();
+        if (displayed.size() < 2)
+        {
+            ctx->LogWarning("SKIP: need two displayed tracks to tell all from one");
+            return;
+        }
+        auto         tpt         = tlv->GetTransform();
+        const double trace_start = tpt->GetMinX();
+        const double trace_end   = tpt->GetMaxX();
+        auto selected_count = [&]() {
+            std::vector<uint64_t> ids;
+            sel->GetSelectedTracks(ids);
+            return ids.size();
+        };
+
+        sel->UnselectAllTracks();
+        sel->ClearTimeRange();
+        ctx->Yield(3);
+        ctx->WindowFocus("Main Window");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->Yield(3);
+        double first_start = 0.0;
+        double first_end   = 0.0;
+        const bool   first_range = sel->GetSelectedTimeRange(first_start, first_end);
+        const size_t first_count = selected_count();
+
+        sel->SetSelectedTracks({ displayed.front()->GetID() });
+        sel->SelectTimeRange(trace_start + (trace_end - trace_start) * 0.25,
+                             trace_start + (trace_end - trace_start) * 0.5);
+        ctx->Yield(3);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->Yield(3);
+        double second_start = 0.0;
+        double second_end   = 0.0;
+        const bool   second_range = sel->GetSelectedTimeRange(second_start, second_end);
+        const size_t second_count = selected_count();
+        const bool   kept_track   = sel->IsTrackSelected(*displayed.front());
+
+        sel->UnselectAllTracks();
+        sel->ClearTimeRange();
+        ctx->Yield(2);
+
+        IM_CHECK(first_range && first_start == trace_start && first_end == trace_end);
+        IM_CHECK(first_count == displayed.size());
+        IM_CHECK(second_range && second_start == trace_start && second_end == trace_end);
+        IM_CHECK(second_count == 1 && kept_track);
+    };
+
+    // Q shows and hides the details panel.
+    t = IM_REGISTER_TEST(e, "app", "sys_details_panel_toggle_hotkey");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if (!tv) return;
+        AppWindowSettings& settings = SettingsManager::GetInstance().GetAppWindowSettings();
+        const bool before = settings.show_details_panel;
+
+        ctx->WindowFocus("Main Window");
+        ctx->KeyPress(ImGuiKey_Q);
+        ctx->Yield(2);
+        const bool toggled = settings.show_details_panel;
+        ctx->KeyPress(ImGuiKey_Q);
+        ctx->Yield(2);
+        const bool restored = settings.show_details_panel;
+
+        if (restored != before)
+        {
+            settings.show_details_panel = before;
+            AppWindow::GetInstance()->ApplyPanelVisibilitySettings();
+            ctx->Yield(2);
+        }
+
+        IM_CHECK(toggled != before);
+        IM_CHECK(restored == before);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "sys_shared_db_open_dedups_and_switches");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -3064,6 +3619,13 @@ void RegisterAppTests(ImGuiTestEngine* e)
         const bool details_visible =
             SettingsManager::GetInstance().GetAppWindowSettings().show_details_panel;
         tv->SetAnalysisViewVisibility(true);
+        // Clicking a timeline event switches the panel to Event Details, so an
+        // earlier test can leave another tab in front.
+        AnalysisView* av = TraceViewTestPeer{*tv}.AnalysisViewPtr();
+        IM_CHECK(av != nullptr);
+        if (av == nullptr) return;
+        std::string event_table_label;
+        av->SelectTab("Event Table", event_table_label);
 
         // The table is filled by clicking sidebar rows, so that panel has to stay up.
         const bool sidebar_visible =

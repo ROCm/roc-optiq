@@ -42,6 +42,10 @@ enum class RocEvents
     kComputeMetricsFetched,
     kComputeShowMetricInKernelDetails,
     kThemeChanged,
+    // RangeEvent: zoom the timeline so [start, end] fills most of the view.
+    kFocusTimelineRange,
+    // Base RocEvent: the user picked an event on the timeline; show its details.
+    kRevealEventDetails,
 };
 
 enum class RocEventType

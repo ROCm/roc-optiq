@@ -495,12 +495,39 @@ TraceView::HandleHotKeys()
         }
     }
 
-    if(hk.WasActionTriggered(HotkeyActionId::kZoomToSelection))
+    if(m_timeline_view)
     {
-        if(m_timeline_view)
+        if(hk.WasActionTriggered(HotkeyActionId::kFocusSelection))
         {
-            m_timeline_view->ZoomToTimeRangeSelection();
+            m_timeline_view->FocusSelection();
         }
+        if(hk.WasActionTriggered(HotkeyActionId::kSelectionToArea))
+        {
+            m_timeline_view->ConvertSelectionToArea();
+        }
+        if(hk.WasActionTriggered(HotkeyActionId::kSelectAll))
+        {
+            m_timeline_view->SelectAll();
+        }
+        if(hk.WasActionTriggered(HotkeyActionId::kNextEvent))
+        {
+            m_timeline_view->SelectAdjacentEvent(true);
+        }
+        if(hk.WasActionTriggered(HotkeyActionId::kPreviousEvent))
+        {
+            m_timeline_view->SelectAdjacentEvent(false);
+        }
+        if(hk.WasActionTriggered(HotkeyActionId::kClearSelection))
+        {
+            m_timeline_view->ClearSelection();
+        }
+    }
+
+    if(hk.WasActionTriggered(HotkeyActionId::kToggleDetailsPanel))
+    {
+        AppWindowSettings& settings = m_settings_manager.GetAppWindowSettings();
+        settings.show_details_panel = !settings.show_details_panel;
+        AppWindow::GetInstance()->ApplyPanelVisibilitySettings();
     }
 }
 

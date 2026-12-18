@@ -430,7 +430,7 @@ AssistantPanel::PinTurnTrace()
     m_turn_is_compute = MakeToolContext().is_compute;
 #endif
     m_turn_multi_process =
-        !m_turn_is_compute && AssistantTraceIsMultiProcess(MakeToolContext());
+        !m_turn_is_compute && assistant_trace_is_multi_process(MakeToolContext());
 }
 
 std::string
@@ -713,7 +713,7 @@ AssistantPanel::StartHttpRequest()
     request.compute_tools = m_turn_is_compute;
     if(m_turn_multi_process)
     {
-        request.tools = BuildAssistantMultiProcessToolsJson();
+        request.tools = build_assistant_multi_process_tools_json();
     }
 
     TrimConversation();
@@ -956,7 +956,7 @@ TokensFromChars(size_t chars)
 constexpr size_t STANDING_SHAPES = 3;
 
 size_t
-StandingShape(bool is_compute, bool multi_process)
+standing_shape(bool is_compute, bool multi_process)
 {
     return is_compute ? 2 : (multi_process ? 1 : 0);
 }
@@ -966,7 +966,7 @@ StandingPromptChars(bool is_compute, bool multi_process)
 {
     static size_t chars[STANDING_SHAPES] = { 0, 0, 0 };
     static bool   ready[STANDING_SHAPES] = { false, false, false };
-    const size_t  index = StandingShape(is_compute, multi_process);
+    const size_t  index                  = standing_shape(is_compute, multi_process);
     if(!ready[index])
     {
         chars[index] = AssistantSystemPrompt(is_compute, multi_process).size();
@@ -980,10 +980,10 @@ ToolSchemaChars(bool is_compute, bool multi_process)
 {
     static size_t chars[STANDING_SHAPES] = { 0, 0, 0 };
     static bool   ready[STANDING_SHAPES] = { false, false, false };
-    const size_t  index = StandingShape(is_compute, multi_process);
+    const size_t  index                  = standing_shape(is_compute, multi_process);
     if(!ready[index])
     {
-        chars[index] = (multi_process ? BuildAssistantMultiProcessToolsJson()
+        chars[index] = (multi_process ? build_assistant_multi_process_tools_json()
                                       : BuildAssistantToolsJson(is_compute))
                            .toString()
                            .size();
@@ -1004,8 +1004,9 @@ AssistantPanel::MeasureContext() const
     const AssistantToolContext view_context = MakeAssistantToolContext(m_view_project_id);
     const bool                 is_compute =
         viewing_turn ? m_turn_is_compute : view_context.is_compute;
-    const bool multi_process =
-        viewing_turn ? m_turn_multi_process : AssistantTraceIsMultiProcess(view_context);
+    const bool multi_process = viewing_turn
+                                   ? m_turn_multi_process
+                                   : assistant_trace_is_multi_process(view_context);
     // The write-up round goes out with the schema omitted. Every other round,
     // including the one a new question is about to start, carries it.
     const bool   include_tools  = !viewing_turn || !m_force_final;

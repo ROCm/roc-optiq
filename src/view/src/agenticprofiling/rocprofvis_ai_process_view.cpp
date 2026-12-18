@@ -6,10 +6,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -27,7 +28,7 @@ constexpr size_t SCOPE_FAMILY_LISTED_SCOPES = 8;
 
 // Whole nanoseconds, the way every other tool result prints time.
 std::string
-FormatNs(double value)
+format_ns(double value)
 {
     const double clamped = value > 0.0 ? value : 0.0;
     return std::to_string(static_cast<uint64_t>(std::llround(clamped)));
@@ -35,7 +36,7 @@ FormatNs(double value)
 
 // The factor between two figures, as "3.02x".
 std::string
-FormatRatio(double ratio)
+format_ratio(double ratio)
 {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.2fx", ratio);
@@ -43,22 +44,7 @@ FormatRatio(double ratio)
 }
 
 std::string
-JoinPids(const std::vector<uint64_t>& pids)
-{
-    std::string text;
-    for(size_t i = 0; i < pids.size(); ++i)
-    {
-        if(i > 0)
-        {
-            text += ", ";
-        }
-        text += "pid " + std::to_string(pids[i]);
-    }
-    return text;
-}
-
-std::string
-JoinTags(const std::vector<std::string>& tags)
+join_tags(const std::vector<std::string>& tags)
 {
     std::string text;
     for(size_t i = 0; i < tags.size(); ++i)
@@ -72,19 +58,27 @@ JoinTags(const std::vector<std::string>& tags)
     return text;
 }
 
-// One name across the scopes: its figures where a scope listed it, nullptr
-// where it did not.
+// Keep only the scopes that list a name. With disjoint top lists a dense
+// name-by-scope grid otherwise grows quadratically with the number of ranks.
+struct ScopeReading
+{
+    size_t   scope;
+    uint64_t calls;
+    uint64_t total_ns;
+};
+
 struct ScopeNameRow
 {
-    std::string                         name;
-    std::vector<const RunEventFigures*> cells;
-    uint64_t                            busiest_ns = 0;
+    std::string_view          name;
+    size_t                    first_seen;
+    uint64_t                  busiest_ns;
+    std::vector<ScopeReading> present;
 };
 
 // What a scope's Others row holds: the family's total less every listed name.
 // A name a cut-short list leaves out can total no more than this.
 uint64_t
-RemainderNs(const RunCategoryFigures& family)
+remainder_ns(const RunCategoryFigures& family)
 {
     uint64_t listed = 0;
     for(const RunEventFigures& event : family.events)
@@ -95,68 +89,52 @@ RemainderNs(const RunCategoryFigures& family)
 }
 
 std::string
-CellText(const RunEventFigures* cell, const RunCategoryFigures& family)
-{
-    std::string text = "-";
-    if(cell != nullptr)
-    {
-        text = std::to_string(cell->calls) + "/" + std::to_string(cell->total_ns);
-    }
-    else if(family.truncated)
-    {
-        text = "<=" + std::to_string(RemainderNs(family));
-    }
-    return text;
-}
-
-std::string
-CellText(const RunEventFigures& cell)
+cell_text(const ScopeReading& cell)
 {
     return std::to_string(cell.calls) + "/" + std::to_string(cell.total_ns);
 }
 
 // " max/min=3.02x" for totals that are all known and above zero, else nothing.
 std::string
-SpreadText(const std::vector<uint64_t>& totals)
+spread_text(const std::vector<uint64_t>& totals)
 {
     std::string text;
     if(totals.size() > 1)
     {
-        const uint64_t smallest = *std::min_element(totals.begin(), totals.end());
-        const uint64_t largest  = *std::max_element(totals.begin(), totals.end());
-        if(smallest > 0)
+        const auto bounds = std::minmax_element(totals.begin(), totals.end());
+        if(*bounds.first > 0)
         {
-            text = " max/min=" +
-                   FormatRatio(static_cast<double>(largest) / static_cast<double>(smallest));
+            text = " max/min=" + format_ratio(static_cast<double>(*bounds.second) /
+                                              static_cast<double>(*bounds.first));
         }
     }
     return text;
 }
 
-// The smallest, median and largest of figures named by tags, with who holds the
-// two ends: what stands in for a full listing once there are too many scopes.
+// minmax_element picks the first minimum and last maximum, as a stable sort
+// would. Save them before partitioning the scratch rows for the upper median.
 std::string
-RangeText(const std::vector<std::pair<RunEventFigures, std::string>>& figures)
+range_text(std::vector<ScopeReading>& figures, const std::vector<std::string>& tags)
 {
-    std::vector<std::pair<RunEventFigures, std::string>> sorted = figures;
-    std::stable_sort(sorted.begin(), sorted.end(),
-                     [](const std::pair<RunEventFigures, std::string>& a,
-                        const std::pair<RunEventFigures, std::string>& b) {
-                         return a.first.total_ns < b.first.total_ns;
-                     });
-    std::string text;
-    if(!sorted.empty())
+    if(figures.empty())
     {
-        const std::pair<RunEventFigures, std::string>& smallest = sorted.front();
-        const std::pair<RunEventFigures, std::string>& largest  = sorted.back();
-        text = " min=" + CellText(smallest.first) + " (" + smallest.second + ")" +
-               " median_total_ns=" + std::to_string(sorted[sorted.size() / 2].first.total_ns) +
-               " max=" + CellText(largest.first) + " (" + largest.second + ")";
-        if(sorted.size() > 1 && smallest.first.total_ns > 0)
-        {
-            text += " max/min=" + FormatRatio(static_cast<double>(largest.first.total_ns) /
-                                              static_cast<double>(smallest.first.total_ns));
-        }
+        return {};
+    }
+    const auto by_total = [](const ScopeReading& a, const ScopeReading& b) {
+        return a.total_ns < b.total_ns;
+    };
+    const auto bounds = std::minmax_element(figures.begin(), figures.end(), by_total);
+    const ScopeReading smallest = *bounds.first;
+    const ScopeReading largest  = *bounds.second;
+    const auto median = figures.begin() + static_cast<ptrdiff_t>(figures.size() / 2);
+    std::nth_element(figures.begin(), median, figures.end(), by_total);
+    std::string text = " min=" + cell_text(smallest) + " (" + tags[smallest.scope] +
+                       ") median_total_ns=" + std::to_string(median->total_ns) +
+                       " max=" + cell_text(largest) + " (" + tags[largest.scope] + ")";
+    if(figures.size() > 1 && smallest.total_ns > 0)
+    {
+        text += " max/min=" + format_ratio(static_cast<double>(largest.total_ns) /
+                                           static_cast<double>(smallest.total_ns));
     }
     return text;
 }
@@ -167,195 +145,138 @@ RangeText(const std::vector<std::pair<RunEventFigures, std::string>>& figures)
 // lists were complete. Time per call is added when the call counts differ,
 // because a total grows both with more calls and with slower ones.
 std::string
-ListedRowText(const ScopeNameRow& row, const std::vector<std::string>& tags,
-              const std::vector<RunCategoryFigures>& families)
+listed_row_text(const ScopeNameRow& row, const std::vector<std::string>& tags,
+                const std::vector<std::optional<uint64_t>>& remainders)
 {
     std::string              text;
     std::vector<uint64_t>    totals;
     std::vector<double>      per_call;
     std::vector<std::string> missing;
-    const RunEventFigures*   first       = nullptr;
-    bool                     unknown     = false;
-    uint64_t                 lowest_bound = 0;
+    std::optional<uint64_t>  lowest_bound;
     bool                     calls_match = true;
-    for(size_t s = 0; s < row.cells.size(); ++s)
+    size_t                   next        = 0;
+    totals.reserve(row.present.size());
+    per_call.reserve(row.present.size());
+    for(size_t s = 0; s < remainders.size(); ++s)
     {
-        const RunEventFigures* cell = row.cells[s];
-        text += " " + tags[s] + "=" + CellText(cell, families[s]);
-        if(cell != nullptr)
+        text += " " + tags[s] + "=";
+        if(next < row.present.size() && row.present[next].scope == s)
         {
-            if(first == nullptr)
+            const ScopeReading& cell = row.present[next++];
+            text += cell_text(cell);
+            calls_match = calls_match && cell.calls == row.present.front().calls;
+            totals.push_back(cell.total_ns);
+            if(cell.calls > 0)
             {
-                first = cell;
-            }
-            calls_match = calls_match && cell->calls == first->calls;
-            totals.push_back(cell->total_ns);
-            if(cell->calls > 0)
-            {
-                per_call.push_back(static_cast<double>(cell->total_ns) /
-                                   static_cast<double>(cell->calls));
+                per_call.push_back(static_cast<double>(cell.total_ns) /
+                                   static_cast<double>(cell.calls));
             }
         }
-        else if(families[s].truncated)
+        else if(remainders[s])
         {
-            const uint64_t bound = RemainderNs(families[s]);
-            lowest_bound         = unknown ? std::min(lowest_bound, bound) : bound;
-            unknown              = true;
+            const uint64_t bound = *remainders[s];
+            text += "<=" + std::to_string(bound);
+            lowest_bound = std::min(lowest_bound.value_or(bound), bound);
         }
         else
         {
+            text += "-";
             missing.push_back(tags[s]);
         }
     }
 
     if(!missing.empty())
     {
-        text += "  none in " + JoinTags(missing);
+        text += "  none in " + join_tags(missing);
     }
-    else if(unknown)
+    else if(lowest_bound)
     {
         // The smallest true total is at most the tightest bound, so the spread
         // is at least the largest listed total over it.
-        const uint64_t largest = totals.empty()
-                                     ? 0
-                                     : *std::max_element(totals.begin(), totals.end());
-        if(lowest_bound > 0 && largest > lowest_bound)
+        const uint64_t largest =
+            totals.empty() ? 0 : *std::max_element(totals.begin(), totals.end());
+        if(*lowest_bound > 0 && largest > *lowest_bound)
         {
-            text += " max/min>=" + FormatRatio(static_cast<double>(largest) /
-                                               static_cast<double>(lowest_bound));
+            text += " max/min>=" + format_ratio(static_cast<double>(largest) /
+                                                static_cast<double>(*lowest_bound));
         }
     }
     else
     {
-        text += SpreadText(totals);
+        text += spread_text(totals);
         if(!calls_match && per_call.size() == totals.size() && per_call.size() > 1)
         {
-            const double smallest = *std::min_element(per_call.begin(), per_call.end());
-            const double largest  = *std::max_element(per_call.begin(), per_call.end());
-            if(smallest > 0.0)
+            const auto bounds = std::minmax_element(per_call.begin(), per_call.end());
+            if(*bounds.first > 0.0)
             {
-                text += " per_call max/min=" + FormatRatio(largest / smallest);
+                text +=
+                    " per_call max/min=" + format_ratio(*bounds.second / *bounds.first);
             }
         }
     }
     return text;
 }
 
-}  // namespace
-
-size_t
-CountProcessFiles(const std::vector<ProcessPlacement>& processes)
+// Formats one process's line: host, GPUs (noting any shared by other PIDs),
+// dispatch count, event span, and pre-dispatch start-up time.
+void
+append_process_placement_row(
+    std::ostringstream& out, size_t index, const ProcessPlacement& process,
+    const std::unordered_map<uint64_t, std::vector<uint64_t>>& pids_by_gpu)
 {
-    std::set<uint64_t> files;
-    for(const ProcessPlacement& process : processes)
+    out << "  " << (index + 1) << ". pid=" << process.pid << " node=" << process.node
+        << " gpus=";
+    if(process.gpus.empty())
     {
-        files.insert(process.files.begin(), process.files.end());
+        out << "none";
     }
-    return files.size();
-}
-
-std::string
-FormatProcessPlacements(const std::vector<ProcessPlacement>& processes, size_t limit)
-{
-    std::vector<std::string>                  nodes;
-    std::map<uint64_t, std::vector<uint64_t>> pids_by_gpu;
-    bool                                      any_dispatches = false;
-    for(const ProcessPlacement& process : processes)
+    for(size_t g = 0; g < process.gpus.size(); ++g)
     {
-        if(std::find(nodes.begin(), nodes.end(), process.node) == nodes.end())
+        const ProcessGpu& gpu = process.gpus[g];
+        out << (g == 0 ? "" : ",") << gpu.label;
+        const auto found = pids_by_gpu.find(gpu.id);
+        if(found == pids_by_gpu.end())
         {
-            nodes.push_back(process.node);
+            continue;
         }
-        for(const ProcessGpu& gpu : process.gpus)
+        bool shared = false;
+        for(uint64_t pid : found->second)
         {
-            pids_by_gpu[gpu.id].push_back(process.pid);
-        }
-        any_dispatches = any_dispatches || process.has_dispatches;
-    }
-    const size_t files = CountProcessFiles(processes);
-
-    std::ostringstream out;
-    out << "processes: " << processes.size() << " on " << nodes.size()
-        << (nodes.size() == 1 ? " node" : " nodes");
-    if(files > 0)
-    {
-        out << ", from " << files << (files == 1 ? " file" : " files");
-    }
-    out << "\n";
-
-    const size_t shown = std::min(processes.size(), limit);
-    for(size_t i = 0; i < shown; ++i)
-    {
-        const ProcessPlacement& process = processes[i];
-        out << "  " << (i + 1) << ". pid=" << process.pid << " node=" << process.node
-            << " gpus=";
-        if(process.gpus.empty())
-        {
-            out << "none";
-        }
-        for(size_t g = 0; g < process.gpus.size(); ++g)
-        {
-            const ProcessGpu&     gpu = process.gpus[g];
-            std::vector<uint64_t> others;
-            for(uint64_t pid : pids_by_gpu[gpu.id])
+            if(pid != process.pid)
             {
-                if(pid != process.pid)
-                {
-                    others.push_back(pid);
-                }
-            }
-            out << (g == 0 ? "" : ",") << gpu.label;
-            if(!others.empty())
-            {
-                out << " (shared with " << JoinPids(others) << ")";
+                out << (shared ? ", pid " : " (shared with pid ") << pid;
+                shared = true;
             }
         }
-        out << " dispatches=" << process.dispatches;
+        if(shared)
+        {
+            out << ")";
+        }
+    }
+    out << " dispatches=" << process.dispatches;
+    if(process.has_events)
+    {
+        out << " events_ns=" << format_ns(process.events_start_ns) << ".."
+            << format_ns(process.events_end_ns);
+    }
+    if(process.has_dispatches)
+    {
+        out << " dispatch_window_ns=" << format_ns(process.dispatch_start_ns) << ".."
+            << format_ns(process.dispatch_end_ns);
         if(process.has_events)
         {
-            out << " events_ns=" << FormatNs(process.events_start_ns) << ".."
-                << FormatNs(process.events_end_ns);
+            out << " before_first_dispatch_ns="
+                << format_ns(process.dispatch_start_ns - process.events_start_ns);
         }
-        if(process.has_dispatches)
-        {
-            out << " dispatch_window_ns=" << FormatNs(process.dispatch_start_ns) << ".."
-                << FormatNs(process.dispatch_end_ns);
-            if(process.has_events)
-            {
-                out << " before_first_dispatch_ns="
-                    << FormatNs(process.dispatch_start_ns - process.events_start_ns);
-            }
-        }
-        out << "\n";
-    }
-    if(processes.size() > shown)
-    {
-        out << "  ... " << (processes.size() - shown) << " more processes not listed\n";
-    }
-
-    out << "gpus_per_node:";
-    for(size_t n = 0; n < nodes.size(); ++n)
-    {
-        size_t             on_node = 0;
-        std::set<uint64_t> gpus;
-        for(const ProcessPlacement& process : processes)
-        {
-            if(process.node != nodes[n])
-            {
-                continue;
-            }
-            ++on_node;
-            for(const ProcessGpu& gpu : process.gpus)
-            {
-                gpus.insert(gpu.id);
-            }
-        }
-        out << (n == 0 ? " " : "; ") << nodes[n] << " " << gpus.size()
-            << (gpus.size() == 1 ? " GPU" : " GPUs") << " for " << on_node
-            << (on_node == 1 ? " process" : " processes");
     }
     out << "\n";
+}
 
+// Appends the caveats that keep per-file clocks, start-up windows, and
+// GPU-level kernel roll-ups from being misread as skew or idle time.
+void
+append_process_placement_notes(std::ostringstream& out, size_t files, bool any_dispatches)
+{
     if(files > 1)
     {
         out << "note: each file's timeline starts at that file's own first event, so the "
@@ -368,7 +289,8 @@ FormatProcessPlacements(const std::vector<ProcessPlacement>& processes, size_t l
     }
     if(any_dispatches)
     {
-        out << "note: before_first_dispatch_ns is how long a process's record runs before "
+        out << "note: before_first_dispatch_ns is how long a process's record runs "
+               "before "
                "its first recorded kernel: start-up, setup, or time the profiler was not "
                "recording, as when a capture is paused until a warm-up ends. Quiet "
                "histogram bins there are not evidence that a GPU was idle or waiting; "
@@ -378,124 +300,222 @@ FormatProcessPlacements(const std::vector<ProcessPlacement>& processes, size_t l
            "with level=processor and no id puts every GPU side by side, and "
            "level=process every process's CPU-side operations; a GPU that processes "
            "share holds their work combined.\n";
+}
+
+// Formats one name's compact summary row when too many scopes exist to list
+// every scope inline: counts of listed, missing, and Others-bounded scopes.
+void
+append_compact_scope_row(std::ostringstream& out, ScopeNameRow& row,
+                         const std::vector<std::string>&        tags,
+                         const std::vector<RunCategoryFigures>& families, size_t scopes,
+                         size_t truncated)
+{
+    // Only truncated scopes that did not list this name are unknown.
+    size_t unknown = truncated;
+    for(const ScopeReading& reading : row.present)
+    {
+        if(families[reading.scope].truncated)
+        {
+            --unknown;
+        }
+    }
+    const size_t missing = scopes - row.present.size() - unknown;
+    out << " listed by " << row.present.size() << " of " << scopes << " scopes;"
+        << range_text(row.present, tags);
+    if(missing > 0)
+    {
+        out << "  none in " << missing << " scopes";
+    }
+    if(unknown > 0)
+    {
+        out << "  unknown in " << unknown << " (inside Others)";
+    }
+}
+
+}  // namespace
+
+size_t
+count_process_files(const std::vector<ProcessPlacement>& processes)
+{
+    std::set<uint64_t> files;
+    for(const ProcessPlacement& process : processes)
+    {
+        files.insert(process.files.begin(), process.files.end());
+    }
+    return files.size();
+}
+
+std::string
+format_process_placements(const std::vector<ProcessPlacement>& processes, size_t limit)
+{
+    struct NodeUsage
+    {
+        size_t             processes = 0;
+        std::set<uint64_t> gpus;
+    };
+    // The display limit applies to the process list, not to the node counts
+    // or the list of processes sharing a GPU. Preserve first-seen node order.
+    std::vector<std::string_view>                       nodes;
+    std::unordered_map<std::string_view, NodeUsage>     usage;
+    std::unordered_map<uint64_t, std::vector<uint64_t>> pids_by_gpu;
+    bool                                                any_dispatches = false;
+    for(const ProcessPlacement& process : processes)
+    {
+        NodeUsage& node = usage[process.node];
+        if(node.processes == 0)
+        {
+            nodes.push_back(process.node);
+        }
+        ++node.processes;
+        for(const ProcessGpu& gpu : process.gpus)
+        {
+            node.gpus.insert(gpu.id);
+            pids_by_gpu[gpu.id].push_back(process.pid);
+        }
+        any_dispatches = any_dispatches || process.has_dispatches;
+    }
+    const size_t files = count_process_files(processes);
+
+    // Header summary and capped per-process lines.
+    std::ostringstream out;
+    out << "processes: " << processes.size() << " on " << nodes.size()
+        << (nodes.size() == 1 ? " node" : " nodes");
+    if(files > 0)
+    {
+        out << ", from " << files << (files == 1 ? " file" : " files");
+    }
+    out << "\n";
+
+    const size_t shown = std::min(processes.size(), limit);
+    for(size_t i = 0; i < shown; ++i)
+    {
+        append_process_placement_row(out, i, processes[i], pids_by_gpu);
+    }
+    if(processes.size() > shown)
+    {
+        out << "  ... " << (processes.size() - shown) << " more processes not listed\n";
+    }
+
+    // Per-node GPU-to-process roll-up and multi-file interpretation notes.
+    out << "gpus_per_node:";
+    for(size_t n = 0; n < nodes.size(); ++n)
+    {
+        const NodeUsage& node = usage[nodes[n]];
+        out << (n == 0 ? " " : "; ") << nodes[n] << " " << node.gpus.size()
+            << (node.gpus.size() == 1 ? " GPU" : " GPUs") << " for " << node.processes
+            << (node.processes == 1 ? " process" : " processes");
+    }
+    out << "\n";
+
+    append_process_placement_notes(out, files, any_dispatches);
     return out.str();
 }
 
 std::string
-FormatScopeFamily(const char* label, const std::vector<std::string>& tags,
-                  const std::vector<RunCategoryFigures>& families, size_t limit)
+format_scope_family(const char* label, const std::vector<std::string>& tags,
+                    const std::vector<RunCategoryFigures>& families, size_t limit)
 {
-    std::ostringstream out;
-    const size_t       scopes = std::min(tags.size(), families.size());
-    bool               any    = false;
+    const size_t scopes = std::min(tags.size(), families.size());
+    const bool   listed = scopes <= SCOPE_FAMILY_LISTED_SCOPES;
+    // Names borrow from families, which outlives both the index and the rows.
+    std::vector<ScopeNameRow>                    rows;
+    std::unordered_map<std::string_view, size_t> row_of;
+    size_t                                       truncated = 0;
+    bool                                         any_total = false;
     for(size_t s = 0; s < scopes; ++s)
     {
-        any = any || families[s].total_ns > 0 || !families[s].events.empty();
+        const RunCategoryFigures& family = families[s];
+        any_total                        = any_total || family.total_ns > 0;
+        if(family.truncated)
+        {
+            ++truncated;
+        }
+        for(const RunEventFigures& event : family.events)
+        {
+            const auto [it, inserted] = row_of.try_emplace(event.name, rows.size());
+            if(inserted)
+            {
+                rows.push_back({ event.name, rows.size(), 0, {} });
+                if(listed)
+                {
+                    rows.back().present.reserve(scopes);
+                }
+            }
+            ScopeNameRow& row = rows[it->second];
+            row.busiest_ns    = std::max(row.busiest_ns, event.total_ns);
+            // As in a table, a repeated name in one scope replaces its cell.
+            if(!row.present.empty() && row.present.back().scope == s)
+            {
+                row.present.back() = { s, event.calls, event.total_ns };
+            }
+            else
+            {
+                row.present.push_back({ s, event.calls, event.total_ns });
+            }
+        }
     }
-    if(!any)
+
+    std::ostringstream out;
+    if(rows.empty() && !any_total)
     {
         out << label << ": none at any of these scopes\n";
         return out.str();
     }
+    // Rank only the top names we will print, breaking ties by first-seen order.
+    const size_t shown = std::min(rows.size(), limit);
+    std::partial_sort(rows.begin(), rows.begin() + static_cast<ptrdiff_t>(shown),
+                      rows.end(), [](const ScopeNameRow& a, const ScopeNameRow& b) {
+                          return a.busiest_ns != b.busiest_ns
+                                     ? a.busiest_ns > b.busiest_ns
+                                     : a.first_seen < b.first_seen;
+                      });
 
-    std::vector<ScopeNameRow>               rows;
-    std::unordered_map<std::string, size_t> row_of;
-    for(size_t s = 0; s < scopes; ++s)
-    {
-        for(const RunEventFigures& event : families[s].events)
-        {
-            const std::unordered_map<std::string, size_t>::const_iterator found =
-                row_of.find(event.name);
-            size_t index = rows.size();
-            if(found == row_of.end())
-            {
-                row_of.emplace(event.name, index);
-                ScopeNameRow row;
-                row.name = event.name;
-                row.cells.assign(scopes, nullptr);
-                rows.push_back(row);
-            }
-            else
-            {
-                index = found->second;
-            }
-            rows[index].cells[s]   = &event;
-            rows[index].busiest_ns = std::max(rows[index].busiest_ns, event.total_ns);
-        }
-    }
-    std::stable_sort(rows.begin(), rows.end(),
-                     [](const ScopeNameRow& a, const ScopeNameRow& b) {
-                         return a.busiest_ns > b.busiest_ns;
-                     });
-
-    const bool listed = scopes <= SCOPE_FAMILY_LISTED_SCOPES;
+    // Print family totals across scopes in either full-list or min/median/max mode.
+    std::vector<std::optional<uint64_t>> remainders;
     out << label << " total_ns by scope:";
     if(listed)
     {
         std::vector<uint64_t> totals;
+        totals.reserve(scopes);
+        remainders.resize(scopes);
         for(size_t s = 0; s < scopes; ++s)
         {
             out << " " << tags[s] << "=" << families[s].total_ns;
             totals.push_back(families[s].total_ns);
+            if(families[s].truncated)
+            {
+                remainders[s] = remainder_ns(families[s]);
+            }
         }
-        out << SpreadText(totals) << "\n";
+        out << spread_text(totals) << "\n";
         out << "  calls/total_ns per scope; - none recorded; <=N not among that scope's "
                "top names, so at most N ns in all\n";
     }
     else
     {
-        std::vector<std::pair<RunEventFigures, std::string>> totals;
+        std::vector<ScopeReading> totals;
+        totals.reserve(scopes);
         for(size_t s = 0; s < scopes; ++s)
         {
-            RunEventFigures total;
-            total.total_ns = families[s].total_ns;
-            total.calls    = families[s].calls;
-            totals.emplace_back(total, tags[s]);
+            totals.push_back({ s, families[s].calls, families[s].total_ns });
         }
-        out << RangeText(totals) << " over " << scopes << " scopes\n";
+        out << range_text(totals, tags) << " over " << scopes << " scopes\n";
         out << "  calls/total_ns at the smallest, median and largest scope that lists "
                "the name\n";
     }
 
-    const size_t shown = std::min(rows.size(), limit);
+    // Format each displayed name row.
     for(size_t r = 0; r < shown; ++r)
     {
-        const ScopeNameRow& row = rows[r];
+        ScopeNameRow& row = rows[r];
         out << "  " << row.name << ":";
         if(listed)
         {
-            out << ListedRowText(row, tags, families);
+            out << listed_row_text(row, tags, remainders);
         }
         else
         {
-            std::vector<std::pair<RunEventFigures, std::string>> present;
-            size_t                                               missing = 0;
-            size_t                                               unknown = 0;
-            for(size_t s = 0; s < scopes; ++s)
-            {
-                if(row.cells[s] != nullptr)
-                {
-                    present.emplace_back(*row.cells[s], tags[s]);
-                }
-                else if(families[s].truncated)
-                {
-                    ++unknown;
-                }
-                else
-                {
-                    ++missing;
-                }
-            }
-            out << " listed by " << present.size() << " of " << scopes << " scopes;"
-                << RangeText(present);
-            if(missing > 0)
-            {
-                out << "  none in " << missing << " scopes";
-            }
-            if(unknown > 0)
-            {
-                out << "  unknown in " << unknown << " (inside Others)";
-            }
+            append_compact_scope_row(out, row, tags, families, scopes, truncated);
         }
         out << "\n";
     }

@@ -53,7 +53,7 @@ struct ProcessPlacement
 
 // Distinct source files across the processes.
 size_t
-CountProcessFiles(const std::vector<ProcessPlacement>& processes);
+count_process_files(const std::vector<ProcessPlacement>& processes);
 
 /*
  * The processes block of trace_overview: one line per process, at most limit of
@@ -61,7 +61,7 @@ CountProcessFiles(const std::vector<ProcessPlacement>& processes);
  * re-based clocks and start-up from being read as findings.
  */
 std::string
-FormatProcessPlacements(const std::vector<ProcessPlacement>& processes, size_t limit);
+format_process_placements(const std::vector<ProcessPlacement>& processes, size_t limit);
 
 /*
  * One event family across several scopes - nodes, GPUs, processes or threads -
@@ -74,8 +74,8 @@ FormatProcessPlacements(const std::vector<ProcessPlacement>& processes, size_t l
  * families.
  */
 std::string
-FormatScopeFamily(const char* label, const std::vector<std::string>& tags,
-                  const std::vector<RunCategoryFigures>& families, size_t limit);
+format_scope_family(const char* label, const std::vector<std::string>& tags,
+                    const std::vector<RunCategoryFigures>& families, size_t limit);
 
 }  // namespace View
 }  // namespace RocProfVis

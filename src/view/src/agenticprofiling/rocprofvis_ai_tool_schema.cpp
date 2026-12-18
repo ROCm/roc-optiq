@@ -177,8 +177,8 @@ AddTraceParam(jt::Json& params)
 // A summary id parameter: where the id comes from, then on a trace of several
 // processes how to send it back and what leaving it out does there.
 void
-AddSummaryIdParam(jt::Json& params, const char* source, bool multi_process,
-                  const char* when_omitted)
+add_summary_id_param(jt::Json& params, const char* source, bool multi_process,
+                     const char* when_omitted)
 {
     std::string description = source;
     if(multi_process)
@@ -246,16 +246,16 @@ MakeAssistantToolsJson(bool multi_process)
 {
     jt::Json tools;
 
+    // Summary roll-ups and per-scope event breakdowns.
     jt::Json summary_params = ObjectParams();
     AddParam(summary_params, "level", "string",
              "Sub-metric level to drill into, from a sub_metrics list. Omit for the "
              "trace-wide summary.");
     summary_params["properties"]["level"]["enum"] =
         MakeStringEnum({ "trace", "node", "processor", "process", "thread" });
-    AddSummaryIdParam(summary_params,
-                      "Sub-metric id from the same sub_metrics line as level",
-                      multi_process,
-                      "Omit it to list every scope at that level side by side.");
+    add_summary_id_param(
+        summary_params, "Sub-metric id from the same sub_metrics line as level",
+        multi_process, "Omit it to list every scope at that level side by side.");
     AddTraceParam(summary_params);
     const std::string summary_description =
         std::string(
@@ -282,6 +282,7 @@ MakeAssistantToolsJson(bool multi_process)
         "says the summary is not loaded.";
     AddTool(tools, 0, "get_summary", summary_description.c_str(), summary_params);
 
+    // Ranked event families and per-name instance queries.
     jt::Json top_params = ObjectParams();
     AddParam(top_params, "category", "string", "Event family to rank by duration.");
     top_params["properties"]["category"]["enum"] =
@@ -314,10 +315,10 @@ MakeAssistantToolsJson(bool multi_process)
              "process or thread. Omit to search the whole trace.");
     inst_params["properties"]["level"]["enum"] =
         MakeStringEnum({ "trace", "node", "processor", "process", "thread" });
-    AddSummaryIdParam(inst_params,
-                      "Sub-metric id from a get_summary sub_metrics line, paired with "
-                      "level",
-                      multi_process, nullptr);
+    add_summary_id_param(inst_params,
+                         "Sub-metric id from a get_summary sub_metrics line, paired with "
+                         "level",
+                         multi_process, nullptr);
     AddParam(inst_params, "start_ns", "number",
              "Window start in nanoseconds. Defaults to the whole trace.");
     AddParam(inst_params, "end_ns", "number", "Window end in nanoseconds.");
@@ -347,12 +348,12 @@ MakeAssistantToolsJson(bool multi_process)
              "Summary scope, as in get_summary. Omit for the trace-wide summary.");
     metrics_params["properties"]["level"]["enum"] =
         MakeStringEnum({ "trace", "node", "processor", "process", "thread" });
-    AddSummaryIdParam(metrics_params,
-                      "Sub-metric id from a get_summary sub_metrics line, paired with "
-                      "level",
-                      multi_process,
-                      "Omit it, with a name, to read that name at every scope of the "
-                      "level side by side.");
+    add_summary_id_param(metrics_params,
+                         "Sub-metric id from a get_summary sub_metrics line, paired with "
+                         "level",
+                         multi_process,
+                         "Omit it, with a name, to read that name at every scope of the "
+                         "level side by side.");
     AddTraceParam(metrics_params);
     const std::string metrics_description =
         std::string(
@@ -368,6 +369,7 @@ MakeAssistantToolsJson(bool multi_process)
     AddTool(tools, 3, "get_summary_event_metrics", metrics_description.c_str(),
             metrics_params);
 
+    // Track catalogue and timeline navigation.
     jt::Json tracks_params = ObjectParams();
     AddTraceParam(tracks_params);
     AddTool(tools, 4, "list_tracks",
@@ -414,6 +416,7 @@ MakeAssistantToolsJson(bool multi_process)
             "clearest example. Do not use it to pin notes or change other UI.",
             goto_params);
 
+    // Raw event and counter-sample table reads.
     jt::Json track_events_params = ObjectParams();
     AddScopeParams(track_events_params);
     AddQueryParams(track_events_params, true);
@@ -435,6 +438,7 @@ MakeAssistantToolsJson(bool multi_process)
             "sorting, and paging as track_events.",
             track_samples_params);
 
+    // Single-event inspection (arguments, flow links, call stack).
     jt::Json event_details_params = ObjectParams();
     AddParam(event_details_params, "event_uuid", "string",
              "Event uuid from the __uuid column of track_events, event_instances "
@@ -451,6 +455,7 @@ MakeAssistantToolsJson(bool multi_process)
             "search_events or track_events gives you a __uuid.",
             event_details_params);
 
+    // Queue utilization and counter aggregate statistics over a window.
     jt::Json track_stats_params = ObjectParams();
     AddParam(track_stats_params, "track_id", "integer",
              "Queue track (returns utilization) or counter track (returns "
@@ -472,6 +477,7 @@ MakeAssistantToolsJson(bool multi_process)
     AddTool(tools, 9, "track_statistics", track_stats_description.c_str(),
             track_stats_params);
 
+    // Trace-wide name search across event categories.
     jt::Json search_params = ObjectParams();
     AddParam(search_params, "terms", "array",
              "Names to search for, e.g. [\"gemm\", \"memcpy\"].");
@@ -504,6 +510,7 @@ MakeAssistantToolsJson(bool multi_process)
             "__uuid values you can pass to goto or event_details.",
             search_params);
 
+    // Prebuilt histogram and minimap overview (no database query).
     jt::Json overview_params = ObjectParams();
     AddParam(overview_params, "track_id", "integer",
              "Optional: profile one track instead of the whole trace.");
@@ -519,6 +526,7 @@ MakeAssistantToolsJson(bool multi_process)
             "of scanning the whole trace.",
             overview_params);
 
+    // UI layout and tab controls (only when explicitly requested).
     jt::Json panel_params = ObjectParams();
     AddParam(panel_params, "panel", "string",
              ("Which panel: " + OptiqActions::PanelNameList()).c_str());
@@ -540,6 +548,7 @@ MakeAssistantToolsJson(bool multi_process)
             "what is available.",
             tab_params);
 
+    // Dependency flow arrows, sticky notes, bookmarks, and span measurements.
     jt::Json flow_params = ObjectParams();
     AddParam(flow_params, "visible", "boolean",
              "Show or hide the flow arrows. Defaults to true.");
@@ -609,6 +618,7 @@ MakeAssistantToolsJson(bool multi_process)
             "the user asked you to reset the view.",
             reset_params);
 
+    // Suggested follow-up actions shown under the final answer.
     jt::Json next_params = ObjectParams();
     AddParam(next_params, "steps", "array",
              "Two or three short follow-ups the user can click, most useful first. "
@@ -628,6 +638,7 @@ MakeAssistantToolsJson(bool multi_process)
             "offer.",
             next_params);
 
+    // Summarized hardware counter statistics at trace, node, and processor scope.
     jt::Json counter_params = ObjectParams();
     AddParam(counter_params, "name", "string",
              "Counter name, exact or a substring. Omit to page through every "
@@ -637,10 +648,10 @@ MakeAssistantToolsJson(bool multi_process)
              "and processor scope. Omit for the trace-wide summary.");
     counter_params["properties"]["level"]["enum"] =
         MakeStringEnum({ "trace", "node", "processor" });
-    AddSummaryIdParam(counter_params,
-                      "Sub-metric id from a get_summary sub_metrics line, paired with "
-                      "level",
-                      multi_process, nullptr);
+    add_summary_id_param(counter_params,
+                         "Sub-metric id from a get_summary sub_metrics line, paired with "
+                         "level",
+                         multi_process, nullptr);
     AddParam(counter_params, "limit", "integer",
              "Names to list when no name is given (default 20, max 200).");
     AddParam(counter_params, "offset", "integer",
@@ -658,6 +669,7 @@ MakeAssistantToolsJson(bool multi_process)
             "track_samples.",
             counter_params);
 
+    // Baseline-vs-target comparison across linked runs.
     jt::Json compare_params = ObjectParams();
     AddParam(compare_params, "with", "string",
              "Ref of the linked trace to compare against, from linked_traces. May be "
@@ -1020,7 +1032,7 @@ BuildAssistantToolsJson(bool is_compute)
 }
 
 jt::Json
-BuildAssistantMultiProcessToolsJson()
+build_assistant_multi_process_tools_json()
 {
     static const jt::Json tools = MakeAssistantToolsJson(true);
     return tools;

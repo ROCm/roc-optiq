@@ -369,7 +369,7 @@ SummaryScopeNode(const SummaryInfo::AggregateMetrics& metrics)
 
 // "GPU0", "CPU1", the way the Summary view numbers a processor.
 std::string
-ProcessorShortName(const ProcessorInfo& processor)
+processor_short_name(const ProcessorInfo& processor)
 {
     return (processor.type == kRPVControllerProcessorTypeGPU   ? "GPU"
             : processor.type == kRPVControllerProcessorTypeCPU ? "CPU"
@@ -394,7 +394,7 @@ SummaryScopeLabel(const SummaryInfo::AggregateMetrics& metrics)
         {
             if(metrics.info.processor)
             {
-                label = ProcessorShortName(*metrics.info.processor) + ": " +
+                label = processor_short_name(*metrics.info.processor) + ": " +
                         metrics.info.processor->product_name;
             }
             break;
@@ -443,14 +443,14 @@ SummaryCategoryTotalNs(const SummaryModel&                    model,
 // like a __uuid. A trace of one process is one file, whose ids stay small enough
 // to print bare as they always have.
 std::string
-QuotedId(uint64_t id)
+quoted_id(uint64_t id)
 {
     return "\"" + std::to_string(id) + "\"";
 }
 
 // The host a summary scope belongs to, empty at the trace level.
 std::string
-SummaryScopeHost(const SummaryInfo::AggregateMetrics& metrics)
+summary_scope_host(const SummaryInfo::AggregateMetrics& metrics)
 {
     const TopologyNode* node = SummaryScopeNode(metrics);
     const TopologyNode* host = node == nullptr ? nullptr
@@ -463,22 +463,22 @@ SummaryScopeHost(const SummaryInfo::AggregateMetrics& metrics)
 // The short name a side-by-side summary puts on every row for a scope: the host,
 // host:GPU0, the pid, or the tid.
 std::string
-SummaryScopeTag(const SummaryInfo::AggregateMetrics& metrics)
+summary_scope_tag(const SummaryInfo::AggregateMetrics& metrics)
 {
     std::string tag = "trace";
     switch(metrics.type)
     {
         case kRPVAnalysisSummaryAggregationLevelNode:
         {
-            tag = SummaryScopeHost(metrics);
+            tag = summary_scope_host(metrics);
             break;
         }
         case kRPVAnalysisSummaryAggregationLevelProcessor:
         {
             if(metrics.info.processor)
             {
-                tag = SummaryScopeHost(metrics) + ":" +
-                      ProcessorShortName(*metrics.info.processor);
+                tag = summary_scope_host(metrics) + ":" +
+                      processor_short_name(*metrics.info.processor);
             }
             break;
         }
@@ -510,8 +510,9 @@ SummaryScopeTag(const SummaryInfo::AggregateMetrics& metrics)
 // comparisons take: the "Others" remainder becomes the truncated flag it
 // stands for.
 RunCategoryFigures
-SummaryScopeFigures(const SummaryModel& model, const SummaryInfo::AggregateMetrics& metrics,
-                    rocprofvis_analysis_summary_category_t category)
+summary_scope_figures(const SummaryModel&                    model,
+                      const SummaryInfo::AggregateMetrics&   metrics,
+                      rocprofvis_analysis_summary_category_t category)
 {
     RunCategoryFigures              figures;
     const SummaryInfo::TopOpEvents* events = model.TopOpEvents(metrics, category);
@@ -544,9 +545,9 @@ SummaryScopeFigures(const SummaryModel& model, const SummaryInfo::AggregateMetri
 // Every scope at one level of the summary tree, in the order the sub_metrics
 // lists print them.
 void
-CollectSummaryScopes(const SummaryInfo::AggregateMetrics&              metrics,
-                     rocprofvis_analysis_summary_aggregation_level_t    level,
-                     std::vector<const SummaryInfo::AggregateMetrics*>& scopes_out)
+collect_summary_scopes(const SummaryInfo::AggregateMetrics&               metrics,
+                       rocprofvis_analysis_summary_aggregation_level_t    level,
+                       std::vector<const SummaryInfo::AggregateMetrics*>& scopes_out)
 {
     if(metrics.type == level)
     {
@@ -555,13 +556,13 @@ CollectSummaryScopes(const SummaryInfo::AggregateMetrics&              metrics,
     }
     for(const SummaryInfo::AggregateMetrics& sub : metrics.sub_metrics)
     {
-        CollectSummaryScopes(sub, level, scopes_out);
+        collect_summary_scopes(sub, level, scopes_out);
     }
 }
 
 // Whether a level can be listed side by side: everything below the trace.
 bool
-IsSideBySideLevel(rocprofvis_analysis_summary_aggregation_level_t level)
+is_side_by_side_level(rocprofvis_analysis_summary_aggregation_level_t level)
 {
     return level == kRPVAnalysisSummaryAggregationLevelNode ||
            level == kRPVAnalysisSummaryAggregationLevelProcessor ||
@@ -659,7 +660,7 @@ AppendSummarySubMetrics(std::ostringstream& out, const SummaryModel& model,
             const TopologyNode* node = SummaryScopeNode(sub);
             const uint64_t      id   = node ? node->GetId() : 0;
             out << "  level=" << SummaryLevelName(sub.type)
-                << " id=" << (multi_process ? QuotedId(id) : std::to_string(id))
+                << " id=" << (multi_process ? quoted_id(id) : std::to_string(id))
                 << " label=" << SummaryScopeLabel(sub) << " kernels_ns="
                 << SummaryCategoryTotalNs(model, sub, kRPVAnalysisSummaryCategoryKernel)
                 << " memory_ns="
@@ -1356,7 +1357,8 @@ FormatEventDetails(const AssistantToolContext& context, uint64_t event_id)
 
 // Widens a span to cover another, or starts it.
 void
-ExtendSpan(bool& has_span, double& start_ns, double& end_ns, double from_ns, double to_ns)
+extend_span(bool& has_span, double& start_ns, double& end_ns, double from_ns,
+            double to_ns)
 {
     if(!has_span)
     {
@@ -1375,7 +1377,7 @@ ExtendSpan(bool& has_span, double& start_ns, double& end_ns, double from_ns, dou
 // tracks: all of them give its span, its queues give its kernel dispatches and
 // the GPUs those went to. Nothing here queries the trace.
 std::vector<ProcessPlacement>
-CollectProcessPlacements(const AssistantToolContext& context)
+collect_process_placements(const AssistantToolContext& context)
 {
     const TopologyTree&  topology = context.data_provider->DataModel().GetTopology();
     const TimelineModel& timeline = context.data_provider->DataModel().GetTimeline();
@@ -1421,15 +1423,15 @@ CollectProcessPlacements(const AssistantToolContext& context)
         {
             placement.files.push_back(track->instance_id);
         }
-        ExtendSpan(placement.has_events, placement.events_start_ns, placement.events_end_ns,
-                   track->min_ts, track->max_ts);
+        extend_span(placement.has_events, placement.events_start_ns,
+                    placement.events_end_ns, track->min_ts, track->max_ts);
         if(track->topology.type != TrackInfo::TrackType::Queue)
         {
             continue;
         }
         placement.dispatches += track->num_entries;
-        ExtendSpan(placement.has_dispatches, placement.dispatch_start_ns,
-                   placement.dispatch_end_ns, track->min_ts, track->max_ts);
+        extend_span(placement.has_dispatches, placement.dispatch_start_ns,
+                    placement.dispatch_end_ns, track->min_ts, track->max_ts);
         const ProcessorInfo* processor = topology.GetProcessor(track->topology.device_id);
         const bool           listed =
             std::find_if(placement.gpus.begin(), placement.gpus.end(),
@@ -1440,7 +1442,7 @@ CollectProcessPlacements(const AssistantToolContext& context)
         {
             ProcessGpu gpu;
             gpu.id    = track->topology.device_id;
-            gpu.label = ProcessorShortName(*processor);
+            gpu.label = processor_short_name(*processor);
             placement.gpus.push_back(gpu);
         }
     }
@@ -1635,10 +1637,10 @@ FormatTraceOverview(const AssistantToolContext& context, size_t bin_count,
     // Read before the histogram, because with several processes it changes what
     // the histogram means: every file starts at its own zero, and a quiet opening
     // is start-up rather than idle time.
-    if(AssistantTraceIsMultiProcess(context))
+    if(assistant_trace_is_multi_process(context))
     {
-        out << FormatProcessPlacements(CollectProcessPlacements(context),
-                                       ASSISTANT_OVERVIEW_PROCESSES);
+        out << format_process_placements(collect_process_placements(context),
+                                         ASSISTANT_OVERVIEW_PROCESSES);
     }
 
     std::vector<const TrackInfo*> event_tracks;
@@ -1818,7 +1820,7 @@ ResolveSummaryScope(const SummaryModel& model, const std::string& level_name, ui
             else
             {
                 out << "No summary sub-metric with level=" << level_name
-                    << " id=" << QuotedId(id)
+                    << " id=" << quoted_id(id)
                     << ". Use a level and id from a sub_metrics list.\n";
             }
             AppendSummarySubMetrics(out, model, summary, multi_process);
@@ -1876,24 +1878,112 @@ SummaryScopeCriteria(const SummaryInfo::AggregateMetrics& scope)
     return criteria;
 }
 
-// One event family across scopes as FormatScopeFamily lays it out, or nothing
+// One event family across scopes as format_scope_family lays it out, or nothing
 // when none of them has any.
 std::string
-SummaryFamilyAcross(const SummaryModel&                                      model,
-                    const std::vector<const SummaryInfo::AggregateMetrics*>& scopes,
-                    const std::vector<std::string>& tags, const char* label,
-                    rocprofvis_analysis_summary_category_t category)
+summary_family_across(const SummaryModel&                                      model,
+                      const std::vector<const SummaryInfo::AggregateMetrics*>& scopes,
+                      const std::vector<std::string>& tags, const char* label,
+                      rocprofvis_analysis_summary_category_t category)
 {
     std::vector<RunCategoryFigures> families;
     families.reserve(scopes.size());
     bool any = false;
     for(const SummaryInfo::AggregateMetrics* scope : scopes)
     {
-        families.push_back(SummaryScopeFigures(model, *scope, category));
+        families.push_back(summary_scope_figures(model, *scope, category));
         any = any || families.back().total_ns > 0;
     }
-    return any ? FormatScopeFamily(label, tags, families, ASSISTANT_SIDE_BY_SIDE_NAMES)
+    return any ? format_scope_family(label, tags, families, ASSISTANT_SIDE_BY_SIDE_NAMES)
                : std::string();
+}
+
+struct GpuUsage
+{
+    std::vector<uint64_t>                pids;
+    const SummaryInfo::AggregateMetrics* scope = nullptr;
+};
+
+// Resolve all dispatching GPUs in one traversal. Match FindSummaryScope's
+// first-match rule by keeping the first processor scope seen for each id.
+void
+resolve_gpu_scopes(const SummaryInfo::AggregateMetrics&    metrics,
+                   std::unordered_map<uint64_t, GpuUsage>& usage)
+{
+    const TopologyNode* node = SummaryScopeNode(metrics);
+    if(metrics.type == kRPVAnalysisSummaryAggregationLevelProcessor && node != nullptr)
+    {
+        const auto found = usage.find(node->GetId());
+        if(found != usage.end() && found->second.scope == nullptr)
+        {
+            found->second.scope = &metrics;
+        }
+    }
+    for(const SummaryInfo::AggregateMetrics& sub : metrics.sub_metrics)
+    {
+        resolve_gpu_scopes(sub, usage);
+    }
+}
+
+// Appends a side-by-side GPU summary for the devices these processes
+// dispatched to, since kernel and copy totals roll up per GPU rather than per
+// process.
+void
+append_process_gpu_summary(std::ostringstream& out, const AssistantToolContext& context,
+                           const SummaryModel&                  model,
+                           const SummaryInfo::AggregateMetrics& summary)
+{
+    std::vector<uint64_t>                  gpu_ids;
+    std::unordered_map<uint64_t, GpuUsage> usage;
+    for(const ProcessPlacement& placement : collect_process_placements(context))
+    {
+        for(const ProcessGpu& gpu : placement.gpus)
+        {
+            GpuUsage& device = usage[gpu.id];
+            if(device.pids.empty())
+            {
+                gpu_ids.push_back(gpu.id);
+            }
+            device.pids.push_back(placement.pid);
+        }
+    }
+    if(!gpu_ids.empty())
+    {
+        resolve_gpu_scopes(summary, usage);
+    }
+
+    // Collect resolved GPU scopes in first-seen order and list their user PIDs.
+    std::vector<const SummaryInfo::AggregateMetrics*> gpu_scopes;
+    std::vector<std::string>                          gpu_tags;
+    std::ostringstream                                users;
+    for(uint64_t id : gpu_ids)
+    {
+        const auto found = usage.find(id);
+        if(found == usage.end() || found->second.scope == nullptr)
+        {
+            continue;
+        }
+        const GpuUsage& device = found->second;
+        gpu_scopes.push_back(device.scope);
+        gpu_tags.push_back(summary_scope_tag(*device.scope));
+        users << "  " << gpu_tags.back() << ": id=" << quoted_id(id) << " used by";
+        for(size_t p = 0; p < device.pids.size(); ++p)
+        {
+            users << (p == 0 ? " pid " : ", pid ") << device.pids[p];
+        }
+        users << "\n";
+    }
+    if(!gpu_scopes.empty())
+    {
+        out << "gpu work of these processes, per GPU they dispatched to - kernels and "
+               "copies are summed per GPU, so a GPU that processes share holds their "
+               "work combined:\n"
+            << users.str();
+        out << summary_family_across(model, gpu_scopes, gpu_tags, "kernels",
+                                     kRPVAnalysisSummaryCategoryKernel);
+        out << summary_family_across(model, gpu_scopes, gpu_tags, "memory_ops",
+                                     kRPVAnalysisSummaryCategoryMemory);
+    }
 }
 
 // Every scope at one level of the summary, side by side: each scope's id and
@@ -1902,13 +1992,13 @@ SummaryFamilyAcross(const SummaryModel&                                      mod
 // GPUs those processes dispatched to. Only a trace of several processes gets
 // here, so its ids go out quoted.
 std::string
-FormatSummaryLevel(const AssistantToolContext&                     context,
-                   rocprofvis_analysis_summary_aggregation_level_t level)
+format_summary_level(const AssistantToolContext&                     context,
+                     rocprofvis_analysis_summary_aggregation_level_t level)
 {
     const SummaryModel& model = context.data_provider->DataModel().GetSummary();
     const SummaryInfo::AggregateMetrics&              summary = model.GetSummaryData();
     std::vector<const SummaryInfo::AggregateMetrics*> scopes;
-    CollectSummaryScopes(summary, level, scopes);
+    collect_summary_scopes(summary, level, scopes);
     std::ostringstream out;
     if(scopes.empty())
     {
@@ -1917,23 +2007,24 @@ FormatSummaryLevel(const AssistantToolContext&                     context,
         return out.str();
     }
 
+    // List each scope's short tag, quoted id, and label (capped for large jobs).
     out << "scope: every " << SummaryLevelName(level) << " side by side (" << scopes.size()
         << ")\n";
     std::vector<std::string> tags;
     tags.reserve(scopes.size());
     for(size_t i = 0; i < scopes.size(); ++i)
     {
-        tags.push_back(SummaryScopeTag(*scopes[i]));
+        tags.push_back(summary_scope_tag(*scopes[i]));
         if(i >= ASSISTANT_OVERVIEW_PROCESSES)
         {
             continue;
         }
         const TopologyNode* node = SummaryScopeNode(*scopes[i]);
-        out << "  " << tags.back() << ": id=" << QuotedId(node ? node->GetId() : 0) << " "
-            << SummaryScopeLabel(*scopes[i]);
+        out << "  " << tags.back() << ": id=" << quoted_id(node ? node->GetId() : 0)
+            << " " << SummaryScopeLabel(*scopes[i]);
         if(level != kRPVAnalysisSummaryAggregationLevelNode)
         {
-            out << "  node=" << SummaryScopeHost(*scopes[i]);
+            out << "  node=" << summary_scope_host(*scopes[i]);
         }
         out << "\n";
     }
@@ -1942,67 +2033,18 @@ FormatSummaryLevel(const AssistantToolContext&                     context,
         out << "  ... " << (scopes.size() - ASSISTANT_OVERVIEW_PROCESSES)
             << " more, still counted in every row below\n";
     }
-    out << SummaryFamilyAcross(model, scopes, tags, "kernels",
-                               kRPVAnalysisSummaryCategoryKernel);
-    out << SummaryFamilyAcross(model, scopes, tags, "memory_ops",
-                               kRPVAnalysisSummaryCategoryMemory);
-    out << SummaryFamilyAcross(model, scopes, tags, "thread_ops",
-                               kRPVAnalysisSummaryCategoryThread);
+
+    // Compare each event family across all scopes at this level.
+    out << summary_family_across(model, scopes, tags, "kernels",
+                                 kRPVAnalysisSummaryCategoryKernel);
+    out << summary_family_across(model, scopes, tags, "memory_ops",
+                                 kRPVAnalysisSummaryCategoryMemory);
+    out << summary_family_across(model, scopes, tags, "thread_ops",
+                                 kRPVAnalysisSummaryCategoryThread);
 
     if(level == kRPVAnalysisSummaryAggregationLevelProcess)
     {
-        std::vector<uint64_t>              gpu_ids;
-        std::vector<std::vector<uint64_t>> gpu_pids;
-        for(const ProcessPlacement& placement : CollectProcessPlacements(context))
-        {
-            for(const ProcessGpu& gpu : placement.gpus)
-            {
-                const std::vector<uint64_t>::const_iterator found =
-                    std::find(gpu_ids.begin(), gpu_ids.end(), gpu.id);
-                if(found == gpu_ids.end())
-                {
-                    gpu_ids.push_back(gpu.id);
-                    gpu_pids.push_back({ placement.pid });
-                }
-                else
-                {
-                    gpu_pids[static_cast<size_t>(found - gpu_ids.begin())].push_back(
-                        placement.pid);
-                }
-            }
-        }
-        std::vector<const SummaryInfo::AggregateMetrics*> gpu_scopes;
-        std::vector<std::string>                          gpu_tags;
-        std::ostringstream                                users;
-        for(size_t i = 0; i < gpu_ids.size(); ++i)
-        {
-            const SummaryInfo::AggregateMetrics* gpu_scope = FindSummaryScope(
-                summary, kRPVAnalysisSummaryAggregationLevelProcessor, gpu_ids[i]);
-            if(gpu_scope == nullptr)
-            {
-                continue;
-            }
-            gpu_scopes.push_back(gpu_scope);
-            gpu_tags.push_back(SummaryScopeTag(*gpu_scope));
-            users << "  " << gpu_tags.back() << ": id=" << QuotedId(gpu_ids[i])
-                  << " used by";
-            for(size_t p = 0; p < gpu_pids[i].size(); ++p)
-            {
-                users << (p == 0 ? " pid " : ", pid ") << gpu_pids[i][p];
-            }
-            users << "\n";
-        }
-        if(!gpu_scopes.empty())
-        {
-            out << "gpu work of these processes, per GPU they dispatched to - kernels and "
-                   "copies are summed per GPU, so a GPU that processes share holds their "
-                   "work combined:\n"
-                << users.str();
-            out << SummaryFamilyAcross(model, gpu_scopes, gpu_tags, "kernels",
-                                       kRPVAnalysisSummaryCategoryKernel);
-            out << SummaryFamilyAcross(model, gpu_scopes, gpu_tags, "memory_ops",
-                                       kRPVAnalysisSummaryCategoryMemory);
-        }
+        append_process_gpu_summary(out, context, model, summary);
     }
     return out.str();
 }
@@ -2017,9 +2059,9 @@ FormatRequestedSummary(const AssistantToolContext& context, const std::string& l
     const SummaryModel& model = context.data_provider->DataModel().GetSummary();
     const rocprofvis_analysis_summary_aggregation_level_t level =
         SummaryLevelFromName(level_name);
-    const bool  multi_process = AssistantTraceIsMultiProcess(context);
+    const bool  multi_process = assistant_trace_is_multi_process(context);
     std::string text;
-    if(multi_process && id == INVALID_UINT64_INDEX && IsSideBySideLevel(level))
+    if(multi_process && id == INVALID_UINT64_INDEX && is_side_by_side_level(level))
     {
         if(id_unreadable)
         {
@@ -2029,7 +2071,7 @@ FormatRequestedSummary(const AssistantToolContext& context, const std::string& l
                    " instead. Pass an id as the quoted string a sub_metrics line "
                    "prints.\n";
         }
-        return text + FormatSummaryLevel(context, level);
+        return text + format_summary_level(context, level);
     }
     const SummaryInfo::AggregateMetrics* scope =
         ResolveSummaryScope(model, level_name, id, text, multi_process);
@@ -2043,13 +2085,13 @@ FormatRequestedSummary(const AssistantToolContext& context, const std::string& l
 // One name's figures at every scope of a level, side by side, so one kernel or
 // operation can be compared across nodes, GPUs, processes or threads in a call.
 std::string
-FormatEventAcrossLevel(const SummaryModel&                             model,
-                       rocprofvis_analysis_summary_aggregation_level_t level,
-                       rocprofvis_analysis_summary_category_t          category,
-                       const std::string& category_name, const std::string& name)
+format_event_across_level(const SummaryModel&                             model,
+                          rocprofvis_analysis_summary_aggregation_level_t level,
+                          rocprofvis_analysis_summary_category_t          category,
+                          const std::string& category_name, const std::string& name)
 {
     std::vector<const SummaryInfo::AggregateMetrics*> scopes;
-    CollectSummaryScopes(model.GetSummaryData(), level, scopes);
+    collect_summary_scopes(model.GetSummaryData(), level, scopes);
     std::ostringstream out;
     out << "scope: every " << SummaryLevelName(level) << " side by side (" << scopes.size()
         << ")\n";
@@ -2086,7 +2128,7 @@ FormatEventAcrossLevel(const SummaryModel&                             model,
         }
         const SummaryInfo::TopOpEvents::Event* match =
             exact != nullptr ? exact : (partials == 1 ? partial : nullptr);
-        out << "  " << SummaryScopeTag(*scope) << ": ";
+        out << "  " << summary_scope_tag(*scope) << ": ";
         if(match != nullptr)
         {
             AppendSummaryEvent(out, *match, true);
@@ -2109,13 +2151,13 @@ FormatEventAcrossLevel(const SummaryModel&                             model,
     }
     if(averages.size() > 1)
     {
-        const double smallest = *std::min_element(averages.begin(), averages.end());
-        const double largest  = *std::max_element(averages.begin(), averages.end());
-        if(smallest > 0.0)
+        const auto [smallest, largest] =
+            std::minmax_element(averages.begin(), averages.end());
+        if(*smallest > 0.0)
         {
             char buffer[48];
             std::snprintf(buffer, sizeof(buffer), "avg_ns max/min: %.2fx\n",
-                          largest / smallest);
+                          *largest / *smallest);
             out << buffer;
         }
     }
@@ -2291,10 +2333,11 @@ BuildAssistantBriefing(const AssistantToolContext& context)
     }
     // Only the count: where each process ran is trace_overview's to say, but
     // knowing there are several changes how every timestamp reads.
-    if(AssistantTraceIsMultiProcess(context))
+    if(assistant_trace_is_multi_process(context))
     {
-        const std::vector<ProcessPlacement> processes = CollectProcessPlacements(context);
-        const size_t                        files     = CountProcessFiles(processes);
+        const std::vector<ProcessPlacement> processes =
+            collect_process_placements(context);
+        const size_t files = count_process_files(processes);
         out << "processes: " << processes.size() << " on " << topology.NodeCount()
             << (topology.NodeCount() == 1 ? " node" : " nodes") << ", from " << files
             << (files == 1 ? " file" : " files")
@@ -2357,7 +2400,7 @@ BuildAssistantBriefing(const AssistantToolContext& context)
 }
 
 bool
-AssistantTraceIsMultiProcess(const AssistantToolContext& context)
+assistant_trace_is_multi_process(const AssistantToolContext& context)
 {
     return context.data_provider != nullptr && !context.is_compute &&
            context.data_provider->DataModel().GetTopology().ProcessCount() > 1;
@@ -2748,10 +2791,10 @@ ToolEventInstances(const AssistantToolContext& context, const jt::Json& args,
         }
         const SummaryModel& model = context.data_provider->DataModel().GetSummary();
         std::string         scope_error;
-        const SummaryInfo::AggregateMetrics* scope = ResolveSummaryScope(
-            model, JsonUtils::GetString(args, "level", ""),
-            JsonU64(args, "id", INVALID_UINT64_INDEX), scope_error,
-            AssistantTraceIsMultiProcess(context));
+        const SummaryInfo::AggregateMetrics* scope =
+            ResolveSummaryScope(model, JsonUtils::GetString(args, "level", ""),
+                                JsonU64(args, "id", INVALID_UINT64_INDEX), scope_error,
+                                assistant_trace_is_multi_process(context));
         if(scope == nullptr)
         {
             return DoneResult(scope_error, "Unknown summary scope");
@@ -2826,7 +2869,7 @@ ToolSummaryEventMetrics(const AssistantToolContext& context, const jt::Json& arg
     const uint64_t    id         = JsonU64(args, "id", INVALID_UINT64_INDEX);
     const rocprofvis_analysis_summary_aggregation_level_t level =
         SummaryLevelFromName(level_name);
-    const bool          multi_process = AssistantTraceIsMultiProcess(context);
+    const bool          multi_process = assistant_trace_is_multi_process(context);
     const SummaryModel& model = context.data_provider->DataModel().GetSummary();
     std::string         error;
     std::ostringstream  out;
@@ -2840,9 +2883,9 @@ ToolSummaryEventMetrics(const AssistantToolContext& context, const jt::Json& arg
             << "'. Use kernel, memory or thread.";
     }
     else if(multi_process && !name.empty() && id == INVALID_UINT64_INDEX &&
-            IsSideBySideLevel(level))
+            is_side_by_side_level(level))
     {
-        out << FormatEventAcrossLevel(model, level, category, category_name, name);
+        out << format_event_across_level(model, level, category, category_name, name);
     }
     else
     {
@@ -2925,10 +2968,10 @@ ToolSummaryCounterStats(const AssistantToolContext& context, const jt::Json& arg
     }
     else
     {
-        const SummaryInfo::AggregateMetrics* scope = ResolveSummaryScope(
-            model, JsonUtils::GetString(args, "level", ""),
-            JsonU64(args, "id", INVALID_UINT64_INDEX), error,
-            AssistantTraceIsMultiProcess(context));
+        const SummaryInfo::AggregateMetrics* scope =
+            ResolveSummaryScope(model, JsonUtils::GetString(args, "level", ""),
+                                JsonU64(args, "id", INVALID_UINT64_INDEX), error,
+                                assistant_trace_is_multi_process(context));
         if(scope == nullptr)
         {
             out << error;
@@ -3200,7 +3243,7 @@ ToolTrackStatistics(const AssistantToolContext& context, const jt::Json& args,
         (mutable_args.contains("end_ns") && !mutable_args["end_ns"].isNull());
     const bool selected = context.timeline_selection != nullptr &&
                           context.timeline_selection->HasValidTimeRangeSelection();
-    if(!window_given && !selected && AssistantTraceIsMultiProcess(context) &&
+    if(!window_given && !selected && assistant_trace_is_multi_process(context) &&
        track->topology.type == TrackInfo::Queue && track->num_entries > 0 &&
        track->max_ts > track->min_ts)
     {
@@ -3347,7 +3390,7 @@ RunCategoryFromSummary(const AssistantToolContext&            context,
                        rocprofvis_analysis_summary_category_t category)
 {
     const SummaryModel& model = context.data_provider->DataModel().GetSummary();
-    return SummaryScopeFigures(model, model.GetSummaryData(), category);
+    return summary_scope_figures(model, model.GetSummaryData(), category);
 }
 
 // Wall-clock span of a loaded trace, in whole nanoseconds.

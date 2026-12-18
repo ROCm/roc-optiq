@@ -228,7 +228,8 @@ bool AssistantSummaryLoaded(const AssistantToolContext& context);
 // Whether a system trace holds more than one process - usually the ranks of one
 // job - which adds the views and instructions that compare them. A trace of one
 // process reads exactly as it did without them.
-bool AssistantTraceIsMultiProcess(const AssistantToolContext& context);
+bool
+assistant_trace_is_multi_process(const AssistantToolContext& context);
 
 // Runs one named tool. Returns finished content, or the requests to wait on.
 AssistantToolStartResult StartAssistantTool(const AssistantToolContext& context,

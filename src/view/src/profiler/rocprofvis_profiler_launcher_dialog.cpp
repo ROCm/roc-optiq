@@ -23,6 +23,7 @@
 #include "widgets/rocprofvis_split_containers.h"
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <sstream>
 #include <vector>
 
@@ -44,6 +45,25 @@ constexpr ImVec2           PREFERRED_SIZE_RELATIVE      = ImVec2(36.0f, 25.0f);
 constexpr ImGuiWindowFlags WINDOW_FLAGS =
     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+// Why the Environment window's tool directory cannot be saved, or empty if it
+// can. Matches the controller's checks; a remote host is always POSIX.
+std::string ToolDirectoryError(std::string const& tool_directory, bool is_remote)
+{
+    if (tool_directory.empty())
+    {
+        return std::string();
+    }
+    if (is_remote)
+    {
+        return tool_directory.front() == '/'
+                   ? std::string()
+                   : "Must be an absolute path on the remote host, starting with '/'.";
+    }
+    return std::filesystem::path(tool_directory).is_absolute()
+               ? std::string()
+               : "Must be an absolute path.";
+}
 
 // One dim line cut to `width`, with the full text on hover when it was cut.
 void FittedDimText(std::string const& text, float width)
@@ -882,6 +902,15 @@ ProfilerLauncherDialog::RenderToolLocationsWindow()
             RenderToolLocationSection(m_environment_edit.tool_directory, m_config.connection,
                                       IsSshMode() ? std::string() : m_execution_cache.argv0,
                                       on_browse);
+            const std::string tool_directory_error =
+                ToolDirectoryError(m_environment_edit.tool_directory, IsSshMode());
+            if (!tool_directory_error.empty())
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                                      m_settings.GetColor(Colors::kTextError));
+                ImGui::TextWrapped("%s", tool_directory_error.c_str());
+                ImGui::PopStyleColor();
+            }
             RenderPythonEnvironmentSection(m_environment_edit.python_environment,
                                            m_config.connection, on_browse);
             EndPanelCard();
@@ -895,7 +924,11 @@ ProfilerLauncherDialog::RenderToolLocationsWindow()
                 open = false;
             }
             ImGui::SameLine();
-            if(AccentButton("Save##Environment", ImVec2(button_width, 0.0f), &m_settings))
+            ImGui::BeginDisabled(!tool_directory_error.empty());
+            const bool save =
+                AccentButton("Save##Environment", ImVec2(button_width, 0.0f), &m_settings);
+            ImGui::EndDisabled();
+            if(save)
             {
                 m_config.tool_directory     = m_environment_edit.tool_directory;
                 m_config.python_environment = m_environment_edit.python_environment;
@@ -1485,8 +1518,8 @@ void ProfilerLauncherDialog::OnLaunchClicked()
     RefreshExecutionCache();
 
     // A tool that cannot be found is reported here rather than left to fail
-    // mid-launch. For a remote run only the tool directory's form is checked,
-    // since the actual resolution happens on the other host.
+    // mid-launch. resolve_error is only ever set for a local run, since remote
+    // resolution happens on the other host (RefreshExecutionCache).
     if (!m_execution_cache.resolve_error.empty())
     {
         m_error_message = "Error: " + m_execution_cache.resolve_error;
@@ -1772,13 +1805,6 @@ void ProfilerLauncherDialog::RefreshToolPath(bool force)
                                 ? name
                                 : (tool_directory.back() == '/' ? tool_directory + name
                                                                 : tool_directory + "/" + name);
-        // Keep in step with ProfilerConfig::ResolveToolPathRemote, which only
-        // rejects this after the SSH session has started.
-        if (!tool_directory.empty() && tool_directory.front() != '/')
-        {
-            m_tool_path.error =
-                "The remote tool directory must be an absolute POSIX path: " + tool_directory;
-        }
     }
     else
     {

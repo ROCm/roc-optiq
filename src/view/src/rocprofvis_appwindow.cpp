@@ -1529,9 +1529,15 @@ AppWindow::HandleSaveAsFile()
         std::vector<FileFilter> filters;
         filters.push_back(trace_filter);
 
-        ShowSaveFileDialog(
-            "Save as Project", filters, "",
-            [project](std::string file_path) { project->SaveAs(file_path); });
+        // Looked up again: the project may close while the dialog is open.
+        const std::string project_id = project->GetID();
+        ShowSaveFileDialog("Save as Project", filters, "",
+                           [this, project_id](std::string file_path) {
+                               if(Project* current = GetProject(project_id))
+                               {
+                                   current->SaveAs(file_path);
+                               }
+                           });
     }
 }
 

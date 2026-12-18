@@ -693,9 +693,15 @@ TraceView::RenderEditMenuOptions()
         std::vector<FileFilter> filters;
         filters.push_back(trace_filter);
 
+        std::weak_ptr<bool> alive = m_alive;
         AppWindow::GetInstance()->ShowSaveFileDialog(
             "Save Trace Selection", filters, "",
-            [this](std::string file_path) -> void { SaveSelection(file_path); });
+            [this, alive](std::string file_path) -> void {
+                if(!alive.expired())
+                {
+                    SaveSelection(file_path);
+                }
+            });
     }
     ImGui::Separator();
 }

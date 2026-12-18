@@ -786,6 +786,9 @@ typedef enum rocprofvis_controller_remote_properties_t : uint32_t
     // has failed. Independent of kRPVControllerRemoteStatus, so an operation that
     // ended as cancelled can still report that its connection died.
     kRPVControllerRemoteConnectionReusable,
+    // 1 while a controller job is using the connection's SSH session, including
+    // a remote profiler run, which the UI does not see as one of its operations.
+    kRPVControllerRemoteConnectionBusy,
     __kRPVControllerRemotePropertiesLast
 }rocprofvis_controller_remote_properties_t;
 

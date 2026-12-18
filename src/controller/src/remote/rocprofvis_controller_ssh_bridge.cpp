@@ -75,6 +75,26 @@ bool SshBridge::IsReusable()
     return m_reusable;
 }
 
+bool SshBridge::TryClaim(std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (!m_claim_cv.wait_for(lock, timeout, [this]() { return !m_claimed; }))
+    {
+        return false;
+    }
+    m_claimed = true;
+    return true;
+}
+
+void SshBridge::ReleaseClaim()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_claimed = false;
+    }
+    m_claim_cv.notify_all();
+}
+
 void SshBridge::Clear()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -210,6 +230,10 @@ rocprofvis_result_t SshBridge::GetUInt64(
 
         case kRPVControllerRemoteConnectionReusable:
             *value = m_reusable ? 1 : 0;
+            return kRocProfVisResultSuccess;
+
+        case kRPVControllerRemoteConnectionBusy:
+            *value = m_claimed ? 1 : 0;
             return kRocProfVisResultSuccess;
 
         case kRPVControllerRemoteUserPromptType:

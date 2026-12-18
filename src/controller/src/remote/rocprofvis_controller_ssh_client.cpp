@@ -84,6 +84,44 @@ namespace Controller
     // carries no exit status (shell convention: 128 + signal; the signal number
     // itself is not reported by SSH, only its name).
     constexpr int EXIT_CODE_KILLED_BY_SIGNAL = 128;
+    // A job publishes its final status just before it lets go of the connection,
+    // so the UI can start the next job a moment early; that job waits this long
+    // for the claim before reporting the connection busy.
+    constexpr int CONNECTION_CLAIM_TIMEOUT_MS = 2000;
+
+    // Holds the connection's claim for the duration of one SshClient call. When
+    // the claim cannot be taken, saves an error on the bridge.
+    class ConnectionClaim
+    {
+    public:
+        explicit ConnectionClaim(SshConnection* connection)
+            : m_bridge(connection->GetSshBridge())
+            , m_claimed(m_bridge->TryClaim(std::chrono::milliseconds(CONNECTION_CLAIM_TIMEOUT_MS)))
+        {
+            if (!m_claimed)
+            {
+                spdlog::error("[ssh] connection is busy with another operation");
+                m_bridge->SaveError("Connection is busy with another operation");
+            }
+        }
+
+        ~ConnectionClaim()
+        {
+            if (m_claimed)
+            {
+                m_bridge->ReleaseClaim();
+            }
+        }
+
+        bool IsClaimed() const { return m_claimed; }
+
+        ConnectionClaim(const ConnectionClaim&) = delete;
+        ConnectionClaim& operator=(const ConnectionClaim&) = delete;
+
+    private:
+        SshBridge* m_bridge;
+        bool       m_claimed;
+    };
 
     rocprofvis_controller_object_type_t SshConnection::GetType(void) 
     {
@@ -527,6 +565,18 @@ namespace Controller
         SshConnection* connection,
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        return ConnectSession(connection, future);
+    }
+
+    SshClient::Result SshClient::ConnectSession(
+        SshConnection* connection,
+        Future* future)
+    {
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshConnecting);
 
@@ -612,7 +662,7 @@ namespace Controller
     bool SshClient::Reconnect(SshConnection * connection, Future* future)
     {
         connection->Disconnect();
-        return Connect(connection, future) == SshClient::Result::Success;
+        return ConnectSession(connection, future) == SshClient::Result::Success;
     }
 
     //---------------------------------------------SSH CLIENT AUTHENTICATE-------------------------------------------//
@@ -625,6 +675,11 @@ namespace Controller
         const std::string& passphrase, 
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshAuthenticating);
         // ---- host key check ----
@@ -884,6 +939,11 @@ namespace Controller
 
     SshClient::Result SshClient::ExecuteCommand(SshConnection * connection, const std::string& command, Future* future, int* exit_code_out)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string output;
         int exit_code = -1;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshExecuting);
@@ -1150,6 +1210,11 @@ namespace Controller
         const std::string& local_path,
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string err;
         connection->GetSshBridge()->Clear();
         connection->GetSshBridge()->SetStatus(kRPVControllerSshDownloading);
@@ -1421,6 +1486,11 @@ namespace Controller
 
     SshClient::Result SshClient::BrowseRemoteDirectory(SshConnection * connection, const std::string& path, Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string output;
         connection->GetSshBridge()->Clear();
         connection->GetSshBridge()->SetStatus(kRPVControllerSshBrowsing);

@@ -83,7 +83,9 @@ namespace Controller
             FileError,
             ReadError,
             WriteError,
-            Cancelled
+            Cancelled,
+            // Another job was still using the connection's SSH session.
+            Busy
         };
 
         // Outcome of waiting on the session socket.
@@ -202,6 +204,9 @@ namespace Controller
             void** abstract);
         static KeyType DetectPubkeyType(const char* pubkey_path);
 
+        // Connect() without claiming the connection, for Reconnect(), which runs
+        // inside Authenticate() while that call already holds the claim.
+        static Result ConnectSession(SshConnection* connection, Future* future);
         static bool Reconnect(SshConnection* connection, Future* future);
         static socket_t CreateTcpConnection(const std::string& host, int port);
 

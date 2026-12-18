@@ -48,7 +48,7 @@ public:
     virtual void Render() override = 0;
 
     void               SetLoadState(CodeLoadState state);
-    void               SetSamplingLoadState(SamplingStateRenderer::LoadState state);
+    void               SetSamplingLoadStates(const SamplingLoadStates& states);
     [[nodiscard]] bool TakeCodeRetryRequest();
     [[nodiscard]] bool TakeSamplingRetryRequest();
 
@@ -124,6 +124,7 @@ private:
         kSamplingState,
         kWaveOccupancy,
         kActiveThreads,
+        kIssueStateCounts,
         kSourceText,
         kCount
     };
@@ -175,6 +176,7 @@ private:
         kSamplingState,
         kWaveOccupancy,
         kActiveThreads,
+        kIssueStateCounts,
         kOffset,
         kInstruction,
         kCount

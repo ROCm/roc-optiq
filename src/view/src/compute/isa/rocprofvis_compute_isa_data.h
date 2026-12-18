@@ -157,6 +157,94 @@ public:
         kKernel
     };
 
+    struct IssueStateCounts
+    {
+        std::unordered_map<uint64_t, uint64_t> by_lookup;
+        uint64_t                               total_count  = 0;
+        uint64_t                               sample_count = 0;  // Expected PC samples.
+        bool                                   missing      = false;
+        bool                                   invalid      = false;
+    };
+    using GroupedIssueStateCounts = std::unordered_map<uint64_t, IssueStateCounts>;
+
+    enum class IssueStateKind : uint32_t
+    {
+        kNoInstruction,
+        kValu,
+        kDualValu,
+        kMatrix,
+        kScalar,
+        kTex,
+        kFlat,
+        kLds,
+        kLdsDirect,
+        kExport,
+        kMessage,
+        kBarrier,
+        kBranchTaken,
+        kBranchNotTaken,
+        kJump,
+        kOther,
+        kUnknown
+    };
+
+    struct IssueStateInfo
+    {
+        IssueStateKind kind;
+        const char*    name;
+        const char*    label;
+        const char*    description;
+
+        [[nodiscard]] constexpr const char* GetLabel() const
+        {
+            return label != nullptr ? label : name;
+        }
+    };
+
+    // SDK execution states used to interpret samples and describe the column.
+    inline static constexpr IssueStateInfo ISSUE_STATES[] = {
+        { IssueStateKind::kNoInstruction, "NO_INST", nullptr, "No instruction issued" },
+        { IssueStateKind::kValu, "VALU", nullptr, "Vector arithmetic or logic" },
+        { IssueStateKind::kDualValu, "DUAL_VALU", nullptr,
+          "Two vector ALU operations issued together" },
+        { IssueStateKind::kMatrix, "MATRIX", nullptr, "Matrix operation" },
+        { IssueStateKind::kScalar, "SCALAR", nullptr, "Scalar ALU or memory operation" },
+        { IssueStateKind::kTex, "TEX", nullptr, "Texture memory operation" },
+        { IssueStateKind::kFlat, "FLAT", nullptr, "Flat-address memory operation" },
+        { IssueStateKind::kLds, "LDS", nullptr, "Local data share access" },
+        { IssueStateKind::kLdsDirect, "LDS_DIRECT", nullptr,
+          "Direct local data share access" },
+        { IssueStateKind::kExport, "EXPORT", nullptr, "Data export operation" },
+        { IssueStateKind::kMessage, "MESSAGE", nullptr, "Hardware message operation" },
+        { IssueStateKind::kBarrier, "BARRIER", nullptr, "Barrier synchronization" },
+        { IssueStateKind::kBranchTaken, "BRANCH_TAKEN", "TAKEN",
+          "Branch followed its target" },
+        { IssueStateKind::kBranchNotTaken, "BRANCH_NOT_TAKEN", "NOT_TAKEN",
+          "Branch fell through" },
+        { IssueStateKind::kJump, "JUMP", nullptr, "Jump to a new instruction address" },
+        { IssueStateKind::kOther, "OTHER", nullptr, "Other SDK-classified instruction" }
+    };
+
+    struct IssueState
+    {
+        uint64_t    lookup_uuid = 0;
+        std::string text;
+        IssueStateKind kind  = IssueStateKind::kUnknown;
+        uint64_t    count = 0;
+        std::string count_text;
+        double      percent = 0.0;  // Share of all samples, independently of issued count.
+    };
+
+    struct IssueStateSummary
+    {
+        SamplingAvailability    availability = SamplingAvailability::kMissing;
+        uint64_t                total_count  = 0;
+        std::vector<IssueState> states;
+        // Stable category order for bars; tooltip entries stay sorted by count.
+        std::vector<size_t> bar_order;
+        std::string         dominant_label;
+    };
+
     // Owns normalized sampling independently of source/ISA layer arrival.
     struct PreparedSamplingData
     {
@@ -168,6 +256,8 @@ public:
         std::unordered_map<uint64_t, SampleMetrics> metrics_by_source_line;
         GroupedStallReasonCounts                    reasons_by_source_line;
         std::unordered_map<uint64_t, std::string>   reason_text;
+        GroupedIssueStateCounts                   issue_states_by_instruction;
+        std::unordered_map<uint64_t, std::string>  issue_state_text;
         // False when the trace stores no source-line states (schema before 2.5.0).
         bool has_source_line_states = false;
     };
@@ -179,6 +269,7 @@ public:
         SamplingSummary          sampling;
         PercentageSummary        wave_occupancy;
         PercentageSummary        active_threads;
+        IssueStateSummary        issue_states;
         uint64_t                 unclassified_stall_count = 0;
         std::string              unclassified_stall_count_text;
         uint64_t                 stall_reason_sample_count    = 0;
@@ -225,7 +316,7 @@ public:
         const SourceFrames& frames, uint64_t frame_index);
     static void UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data);
-    // Prepares owned counts and normalized reasons once for both panes.
+    // Prepares owned counts and sampling breakdowns once for both panes.
     [[nodiscard]] static PreparedSamplingData PrepareSampling(const PcSamplingData& data);
     // Updates row sampling and returns the largest usable instruction sample count.
     static uint64_t                             UpdateSampling(std::vector<IsaRow>&        rows,
@@ -280,12 +371,14 @@ private:
         SampleCounts      counts{ 0, 0, 0 };
         SampleMetrics     metrics;
         StallReasonCounts reasons;
+        IssueStateCounts  issues;
         bool              has_samples = false;
     };
     using SourceSamplingByLine = std::unordered_map<uint64_t, SourceSampling>;
 
     static bool AddSampleCount(uint64_t& total, uint64_t count);
     static InstructionKind ResolveInstructionKind(std::string_view text);
+    static IssueStateKind  ResolveIssueStateKind(std::string_view text);
     static void AccumulateSampleCounts(SampleCounts& total, const SampleCounts& counts);
     static SamplePercentage MakeSamplePercentage(uint64_t sample_count,
                                                  const std::optional<double>& percent);
@@ -297,11 +390,21 @@ private:
                                     uint64_t count);
     static void MergeStallReasonCounts(StallReasonCounts&       total,
                                        const StallReasonCounts& counts);
+    static void AddIssueStateCount(IssueStateCounts& counts, uint64_t lookup_uuid,
+                                   uint64_t count);
+    static void MergeIssueStateCounts(IssueStateCounts&       total,
+                                      const IssueStateCounts& counts);
+    static GroupedIssueStateCounts BuildIssueStateCounts(
+        const PcSamplingData& data, const SampleAggregation& aggregation);
+    static IssueStateSummary SummarizeIssueStates(
+        const IssueStateCounts&                          counts,
+        const std::unordered_map<uint64_t, std::string>& text_by_lookup);
 
-    static void UpdateSamplingRow(
-        SamplingRow& row, const SampleCounts& counts, const SampleMetrics& metrics,
-        const StallReasonCounts&                         reasons,
-        const std::unordered_map<uint64_t, std::string>& reason_text);
+    static void UpdateSamplingRow(SamplingRow& row, const SampleCounts& counts,
+                                  const SampleMetrics&        metrics,
+                                  const StallReasonCounts&    reasons,
+                                  const IssueStateCounts&     issues,
+                                  const PreparedSamplingData& prepared);
 
     static const CodeObjectStore* FindCodeObject(const PcSamplingData& data,
                                                  uint64_t              code_object_uuid);
@@ -338,7 +441,7 @@ private:
         const PreparedSamplingData& prepared);
     static uint64_t ApplySourceSampling(
         std::vector<SourceRow>& rows, const SourceSamplingByLine& sampling_by_line,
-        const std::unordered_map<uint64_t, std::string>& reason_text);
+        const PreparedSamplingData& prepared);
     static std::vector<StallReason> BuildStallReasons(
         const StallReasonCounts&                         reason_counts,
         const std::unordered_map<uint64_t, std::string>& reason_text);

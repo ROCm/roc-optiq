@@ -137,7 +137,7 @@ private:
     SourcePane           m_source;
     PcSamplingFetchState m_stalls;
     IsaDataBuilder::PreparedSamplingData m_sampling_data;
-    bool                                 m_sample_counts_loaded = false;
+    SamplingLoadStatus                   m_sampling_status;
 #ifdef ROCPROFVIS_DEVELOPER_MODE
     // A view preference: kept across kernel selections, not saved with the project.
     IsaDataBuilder::SourceSamplingScope m_source_scope =

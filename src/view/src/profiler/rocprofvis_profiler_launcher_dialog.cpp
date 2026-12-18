@@ -1485,8 +1485,8 @@ void ProfilerLauncherDialog::OnLaunchClicked()
     RefreshExecutionCache();
 
     // A tool that cannot be found is reported here rather than left to fail
-    // mid-launch. resolve_error is only ever set for a local run, since remote
-    // resolution happens on the other host (RefreshExecutionCache).
+    // mid-launch. For a remote run only the tool directory's form is checked,
+    // since the actual resolution happens on the other host.
     if (!m_execution_cache.resolve_error.empty())
     {
         m_error_message = "Error: " + m_execution_cache.resolve_error;
@@ -1772,6 +1772,13 @@ void ProfilerLauncherDialog::RefreshToolPath(bool force)
                                 ? name
                                 : (tool_directory.back() == '/' ? tool_directory + name
                                                                 : tool_directory + "/" + name);
+        // Keep in step with ProfilerConfig::ResolveToolPathRemote, which only
+        // rejects this after the SSH session has started.
+        if (!tool_directory.empty() && tool_directory.front() != '/')
+        {
+            m_tool_path.error =
+                "The remote tool directory must be an absolute POSIX path: " + tool_directory;
+        }
     }
     else
     {

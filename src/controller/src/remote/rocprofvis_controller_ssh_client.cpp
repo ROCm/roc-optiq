@@ -632,10 +632,13 @@ namespace Controller
                     spdlog::error("[ssh] {}", err);
                     host_key_result = Result::AuthError;
                 }
-                else if(*decision == HostKeyDecision::Reject)
+                // As in OpenSSH, a changed key is refused whatever the reply: the
+                // stale known_hosts entry has to be removed outside Optiq first.
+                else if(*decision == HostKeyDecision::Reject ||
+                        m == KnownHostMatch::Mismatch)
                 {
                     err = (m == KnownHostMatch::Mismatch)
-                        ? "Host key mismatch - connection rejected."
+                        ? "Host key has changed - connection refused."
                         : "Host key not trusted.";
                     host_key_result = Result::Cancelled;
                 }

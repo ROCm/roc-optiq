@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_launch_shared_tabs.h"
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
 #include "../icons/rocprovfis_icon_defines.h"
 #include "imgui.h"
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_gui_helpers.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_font_manager.h"
-#include <algorithm>
-#include <cstring>
 
 namespace RocProfVis
 {
@@ -333,6 +334,35 @@ ToolLocationLabelColumnWidth()
                     TargetLabelColumnWidth("Python Venv"));
 }
 
+// Empty paths use the default environment. SSH paths use POSIX rules even on Windows.
+static char const*
+CheckAbsolutePath(std::string const& path, ConnectionType connection)
+{
+    if(path.empty())
+    {
+        return nullptr;
+    }
+    if(connection == ConnectionType::kSsh)
+    {
+        return path.front() == '/'
+                   ? nullptr
+                   : "Must be an absolute path on the remote host, starting with '/'.";
+    }
+    return std::filesystem::path(path).is_absolute() ? nullptr
+                                                     : "Must be an absolute path.";
+}
+
+static void
+RenderEnvironmentPathError(char const* error, float label_w)
+{
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    ImGui::SameLine(label_w);
+    ImGui::PushStyleColor(ImGuiCol_Text,
+                          SettingsManager::Get().GetColor(Colors::kTextError));
+    ImGui::TextWrapped("%s", error);
+    ImGui::PopStyleColor();
+}
+
 bool
 RenderPythonEnvironmentSection(std::string& python_environment, ConnectionType connection,
                                TargetBrowseFn const& on_browse)
@@ -346,8 +376,14 @@ RenderPythonEnvironmentSection(std::string& python_environment, ConnectionType c
     row.browse_title = "Choose Python Virtual Environment";
     row.kind         = Directory;
 
-    return RenderTargetPathRow(row, python_environment, on_browse,
-                               ToolLocationLabelColumnWidth());
+    const float label_w = ToolLocationLabelColumnWidth();
+    RenderTargetPathRow(row, python_environment, on_browse, label_w);
+    char const* error = CheckAbsolutePath(python_environment, connection);
+    if(error != nullptr)
+    {
+        RenderEnvironmentPathError(error, label_w);
+    }
+    return error == nullptr;
 }
 
 bool
@@ -355,9 +391,7 @@ RenderToolLocationSection(std::string& tool_directory, ConnectionType connection
                           std::string const&    resolved_hint,
                           TargetBrowseFn const& on_browse)
 {
-    bool modified = false;
-
-    const bool is_remote     = (connection == ConnectionType::kSsh);
+    const bool is_remote = (connection == ConnectionType::kSsh);
 
     // Shares its label column with the Python venv row beneath it.
     const float label_w  = ToolLocationLabelColumnWidth();
@@ -368,14 +402,11 @@ RenderToolLocationSection(std::string& tool_directory, ConnectionType connection
     ImGui::TextUnformatted("Tools Directory");
     ImGui::SameLine(label_w);
     ImGui::SetNextItemWidth(-(browse_w + spacing));
-    if (InputTextStringWithHint(
-            "##ToolDir",
-            is_remote ? "leave empty to use the remote $ROCM_PATH or $PATH"
-                      : "leave empty to use $ROCM_PATH or $PATH",
-            tool_directory))
-    {
-        modified = true;
-    }
+    InputTextStringWithHint("##ToolDir",
+                            is_remote
+                                ? "leave empty to use the remote $ROCM_PATH or $PATH"
+                                : "leave empty to use $ROCM_PATH or $PATH",
+                            tool_directory);
     if (ImGui::IsItemHovered())
     {
         ImGui::SetTooltip("Folder containing the profiler executables, for a ROCm install in a\n"
@@ -391,14 +422,19 @@ RenderToolLocationSection(std::string& tool_directory, ConnectionType connection
     }
     ImGui::EndDisabled();
 
-    if (!resolved_hint.empty())
+    char const* error = CheckAbsolutePath(tool_directory, connection);
+    if(error != nullptr)
     {
-        ImGui::Dummy(ImVec2(label_w - ImGui::GetStyle().ItemSpacing.x, 0.0f));
-        ImGui::SameLine();
+        RenderEnvironmentPathError(error, label_w);
+    }
+    else if(!resolved_hint.empty())
+    {
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+        ImGui::SameLine(label_w);
         ImGui::TextDisabled("%s", resolved_hint.c_str());
     }
 
-    return modified;
+    return error == nullptr;
 }
 
 void PushSlimScrollbarStyle()

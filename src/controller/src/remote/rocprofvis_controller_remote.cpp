@@ -100,6 +100,50 @@ namespace
         return error;
 	}
 
+    rocprofvis_result_t Remote::AsyncKeepAlive(
+        Future& future,
+        SshConnection& connection)
+    {
+        rocprofvis_result_t error = kRocProfVisResultUnknownError;
+
+        // Leaves the bridge's status alone: the keepalive is not one of the UI's
+        // operations, and its outcome is only whether the connection stays
+        // reusable.
+        future.Set(JobSystem::Get().IssueJob([&connection](Future* future) -> rocprofvis_result_t {
+            SshClient::Result result = s_ssh_client.KeepAlive(&connection, future);
+            return result == SshClient::Result::Success || result == SshClient::Result::Busy
+                       ? kRocProfVisResultSuccess
+                       : kRocProfVisResultFailedSshCommunication;
+            }, &future));
+
+        if(future.IsValid())
+        {
+            error = kRocProfVisResultSuccess;
+        }
+
+        return error;
+    }
+
+    rocprofvis_result_t Remote::AsyncDisconnect(
+        Future& future,
+        SshConnection& connection)
+    {
+        rocprofvis_result_t error = kRocProfVisResultUnknownError;
+
+        // Like the keepalive, leaves the bridge's status alone.
+        future.Set(JobSystem::Get().IssueJob([&connection](Future*) -> rocprofvis_result_t {
+            s_ssh_client.Disconnect(&connection);
+            return kRocProfVisResultSuccess;
+            }, &future));
+
+        if(future.IsValid())
+        {
+            error = kRocProfVisResultSuccess;
+        }
+
+        return error;
+    }
+
     rocprofvis_result_t Remote::AsyncAuthenticate(
         Future& future,
         SshConnection& connection,

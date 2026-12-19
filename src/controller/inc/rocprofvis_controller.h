@@ -386,6 +386,35 @@ rocprofvis_result_t rocprofvis_controller_remote_connect_async(
     rocprofvis_controller_connection_t* connection);
 
 /*
+* Exchanges one round trip with the remote host over an idle, authenticated
+* connection. This keeps it open through NAT and firewall idle timeouts and
+* answers the server's own keepalive requests. Does nothing while another job is
+* using the connection. A connection that does not answer is marked unreusable
+* (kRPVControllerRemoteConnectionReusable). Does not change
+* kRPVControllerRemoteStatus, so it never disturbs another operation's outcome.
+* @param future resolves once the round trip has finished or been skipped
+* @param connection authenticated connection to keep alive
+* @returns kRocProfVisResultSuccess or an error code.
+*/
+rocprofvis_result_t rocprofvis_controller_remote_keepalive_async(
+    rocprofvis_controller_future_t* future,
+    rocprofvis_controller_connection_t* connection);
+
+/*
+* Closes an idle connection's SSH session and socket and marks it unreusable,
+* without waiting on the remote host. The connection object stays valid, so
+* anything still holding it can read its properties until it is freed. Does
+* nothing while another job is using the connection; read
+* kRPVControllerRemoteConnectionOpen once the future resolves to tell.
+* @param future resolves once the connection has been closed or was found busy
+* @param connection connection to close
+* @returns kRocProfVisResultSuccess or an error code.
+*/
+rocprofvis_result_t rocprofvis_controller_remote_disconnect_async(
+    rocprofvis_controller_future_t* future,
+    rocprofvis_controller_connection_t* connection);
+
+/*
 * Authenticates  connection to remote openssh system .
 * @param connection libssh2 connection to authenticate
 * @param args contains user name, password, path to public key

@@ -89,16 +89,18 @@ namespace Controller
     // for the claim before reporting the connection busy.
     constexpr int CONNECTION_CLAIM_TIMEOUT_MS = 2000;
 
-    // Holds the connection's claim for the duration of one SshClient call. When
-    // the claim cannot be taken, saves an error on the bridge.
+    // Holds the connection's claim for the duration of one SshClient call.
     class ConnectionClaim
     {
     public:
-        explicit ConnectionClaim(SshConnection* connection)
+        // Waits up to timeout_ms for the claim. With report_busy set, a claim
+        // that cannot be taken saves an error on the bridge.
+        explicit ConnectionClaim(SshConnection* connection, int timeout_ms = CONNECTION_CLAIM_TIMEOUT_MS,
+                                 bool report_busy = true)
             : m_bridge(connection->GetSshBridge())
-            , m_claimed(m_bridge->TryClaim(std::chrono::milliseconds(CONNECTION_CLAIM_TIMEOUT_MS)))
+            , m_claimed(m_bridge->TryClaim(std::chrono::milliseconds(timeout_ms)))
         {
-            if (!m_claimed)
+            if (!m_claimed && report_busy)
             {
                 spdlog::error("[ssh] connection is busy with another operation");
                 m_bridge->SaveError("Connection is busy with another operation");
@@ -1648,6 +1650,73 @@ namespace Controller
         return Result::Success;
     }
 
+    SshClient::Result SshClient::KeepAlive(SshConnection * connection, Future* future)
+    {
+        // A connection another job is using needs no keepalive, and must not be
+        // disturbed, so neither wait for it nor report it busy.
+        ConnectionClaim claim(connection, 0, false);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        SshBridge* bridge = connection->GetSshBridge();
+        if (!connection->IsValid() || !connection->IsConnected() || !bridge->IsReusable())
+        {
+            return Result::SessionError;
+        }
+
+        LIBSSH2_SESSION* session = connection->GetSession();
+        libssh2_session_set_blocking(session, 0);
+
+        // Only the future's cancel is honoured: the bridge's cancel flag stays
+        // set after a cancelled operation until the next one resets it.
+        LIBSSH2_CHANNEL* channel = nullptr;
+        while ((channel = libssh2_channel_open_session(session)) == nullptr)
+        {
+            int rc = libssh2_session_last_errno(session);
+            if (rc != LIBSSH2_ERROR_EAGAIN)
+            {
+                if (IsConnectionError(rc))
+                {
+                    bridge->MarkUnreusable();
+                    return Result::ChannelError;
+                }
+                // The server refused the channel, which still proves it is there.
+                return Result::Success;
+            }
+            if (future->IsCancelled())
+            {
+                return Result::Cancelled;
+            }
+            if (!WaitSocket(connection))
+            {
+                bridge->MarkUnreusable();
+                return Result::ChannelError;
+            }
+        }
+
+        FreeChannel(connection, channel, true);
+        return bridge->IsReusable() ? Result::Success : Result::ChannelError;
+    }
+
+    SshClient::Result SshClient::Disconnect(SshConnection * connection)
+    {
+        ConnectionClaim claim(connection, 0, false);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        connection->GetSshBridge()->MarkUnreusable();
+        // Non-blocking, so a dead link cannot hold the worker: the disconnect
+        // message is sent only if the socket takes it at once.
+        if (LIBSSH2_SESSION* session = connection->GetSession())
+        {
+            libssh2_session_set_blocking(session, 0);
+        }
+        connection->Disconnect();
+        return Result::Success;
+    }
+
     bool SshClient::IsAlive(SshConnection * connection)
     {
         if (!connection->GetSession())
@@ -1787,6 +1856,15 @@ namespace Controller
         uint64_t index,
         uint64_t* value)
     {
+        if (property == kRPVControllerRemoteConnectionOpen)
+        {
+            if (value == nullptr)
+            {
+                return kRocProfVisResultInvalidArgument;
+            }
+            *value = m_connected ? 1 : 0;
+            return kRocProfVisResultSuccess;
+        }
         return m_net_bridge.GetUInt64(property, index, value);
     }
 

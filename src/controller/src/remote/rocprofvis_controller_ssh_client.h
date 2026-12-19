@@ -6,6 +6,7 @@
 #include "rocprofvis_controller_handle.h"
 #include "rocprofvis_controller_ssh_bridge.h"
 #include "rocprofvis_controller_future.h"
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -65,7 +66,8 @@ namespace Controller
             socket_t             m_socket;
             std::string          m_host;
             int                  m_port;
-            bool                 m_connected;
+            // Read by the UI thread through kRPVControllerRemoteConnectionOpen.
+            std::atomic<bool>    m_connected;
     };
 
     class SshClient
@@ -153,6 +155,16 @@ namespace Controller
         static Result DownloadFile(SshConnection * connection, const std::string& remote_path, const std::string& local_path, Future* future);
         static Result BrowseRemoteDirectory(SshConnection * connection, const std::string& path, Future* future);
 
+        // One round trip on an idle connection: opens a channel and closes it,
+        // which also makes libssh2 read and answer anything the server sent
+        // meanwhile, such as its keepalive requests. Returns Busy at once when
+        // another job holds the connection. A connection that does not answer
+        // is marked unreusable; the bridge's status and error are left alone.
+        static Result KeepAlive(SshConnection * connection, Future* future);
+        // Closes an idle connection's session and socket without waiting on the
+        // remote, and marks it unreusable. Returns Busy at once, leaving the
+        // connection open, when another job holds it.
+        static Result Disconnect(SshConnection * connection);
         static bool IsAlive(SshConnection * connection);
         // True for libssh2 errors that mean the connection itself is unusable,
         // as opposed to a protocol-level refusal such as a missing file.

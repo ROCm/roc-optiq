@@ -9,6 +9,7 @@
 #include "rocprofvis_ssh_fetch.h"
 #include "rocprofvis_appmonitor.h"
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -45,8 +46,8 @@ namespace View
         SshSession(std::shared_ptr<RemoteUri> uri);
         ~SshSession();
 
-        // Number of live SshSession objects (each owns one connection, which may
-        // sit idle between phases). Lets always-compiled UI surface open remote
+        // Number of sessions whose connection is open, including idle ones
+        // between phases. Lets always-compiled UI surface open remote
         // connections without the generic AppMonitor knowing about SSH. Main
         // thread only (sessions are created/destroyed by UI code).
         static size_t ActiveSessionCount();
@@ -57,6 +58,13 @@ namespace View
         // one owned privately by a widget like the remote file browser) can
         // wedge its worker waiting on a prompt nobody draws. Main thread only.
         static const std::vector<SshSession*>& ActiveSessions();
+
+        // Looks after every idle connection. One that has gone unused for
+        // IDLE_TIMEOUT, or whose transport has failed, is closed; an
+        // authenticated one is otherwise kept alive with a periodic round trip.
+        // A closed or failed connection is unreusable, so its owner connects
+        // afresh next time. Call once per frame. Main thread only.
+        static void UpdateIdleConnections();
 
         // Phase starters. Return the monitor operation id, or 0 on failure.
         uint64_t StartConnect();
@@ -73,10 +81,13 @@ namespace View
         // True once an authenticate phase on this session's connection has
         // completed. A connection the remote drops later is not detected here.
         bool IsAuthenticated() const { return m_authenticated; }
-        // True once the last phase's job is done with the connection. A failure
-        // is reported before its job lets go of the connection, so wait for this
+        // True once the last phase's job is done with the connection and no
+        // background job (keepalive or close) is in flight. A failure is
+        // reported before its job lets go of the connection, so wait for this
         // before starting another phase after one.
         bool IsIdle() const;
+        // True while a keepalive or close job holds the connection.
+        bool HasBackgroundJob() const { return m_background_future != nullptr; }
         /*
          * False once the connection's transport has failed, however the last
          * operation on it ended. Read live from the controller, so it also
@@ -102,8 +113,11 @@ namespace View
         // that operate on an existing connection (e.g.
         // rocprofvis_profiler_launch_remote_async). Only valid once the session
         // has connected + authenticated and while no SSH phase is in flight.
+        // Counts as use, so the idle timeout cannot close the connection before
+        // the borrower's job has claimed it.
         rocprofvis_controller_connection_t* GetConnectionHandle() const
         {
+            m_last_used = std::chrono::steady_clock::now();
             return reinterpret_cast<rocprofvis_controller_connection_t*>(m_connection);
         }
 
@@ -160,6 +174,19 @@ namespace View
         rocprofvis_result_t CheckDownload();
         rocprofvis_result_t CheckBrowsing();
         void FinalizeExecution();
+        // One step of UpdateIdleConnections for this session: reaps a finished
+        // background job, or starts a close or keepalive when one is due.
+        void UpdateIdleConnection();
+        // Starts start_fn as this session's background job. Only one may be in
+        // flight at a time.
+        void StartBackgroundJob(
+                rocprofvis_result_t (*start_fn)(rocprofvis_controller_future_t*,
+                                                rocprofvis_controller_connection_t*));
+        // True while a controller job holds the connection, including a remote
+        // profiler run, which is not one of this session's phases.
+        bool IsConnectionBusy() const;
+        // True while the connection's socket and SSH session are open.
+        bool IsConnectionOpen() const;
         rocprofvis_result_t GetString(rocprofvis_handle_t* handle, rocprofvis_property_t property,
                 uint64_t index, std::string& out_string);
 
@@ -189,6 +216,13 @@ namespace View
         std::string         m_pending_command;
         std::string         m_pending_remote_path;
         std::string         m_pending_local_path;
+        // In-flight keepalive or close job, owned here rather than by the
+        // monitor so it does not show as background work every interval.
+        rocprofvis_controller_future_t* m_background_future = nullptr;
+        // Last time the connection was seen in use or kept alive.
+        std::chrono::steady_clock::time_point m_last_active = std::chrono::steady_clock::now();
+        // Last time the connection was seen in use. Keepalives do not count.
+        mutable std::chrono::steady_clock::time_point m_last_used = std::chrono::steady_clock::now();
 
         static std::vector<SshSession*> s_active_sessions;
     };

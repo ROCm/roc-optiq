@@ -27,7 +27,7 @@ subtrees:
   - file: how-to/customize-views
     title: Customize ROCm Optiq
   - file: how-to/ask-optiq
-    title: Use Ask Optiq in ROCm Optiq
+    title: Ask questions and change the view with Ask Optiq
 
 - caption: Tutorials
   entries:

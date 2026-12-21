@@ -57,7 +57,7 @@ namespace DataModel
 		{"total_flops", kRPVComputeColumnRooflineTotalFlops},
 		{"l1_cache_data", kRPVComputeColumnRooflineL1CacheData},
 		{"l2_cache_data", kRPVComputeColumnRooflineL2CacheData},
-		{"hbm_cache_data", kRPVComputeColumnRooflineHBMCacheData},
+		{"device_memory_data", kRPVComputeColumnRooflineHBMCacheData},
 		{"lds_cache_data", kRPVComputeColumnRooflineLDSCacheData},
 		{"l0_cache_data", kRPVComputeColumnRooflineL0CacheData},
 		{"table_id", kRPVComputeColumnTableId},
@@ -335,13 +335,13 @@ namespace DataModel
 				query_out += " total_flops, ";
 				query_out += " l1_cache_data, ";
 				query_out += " l2_cache_data, ";
-				if (m_db != nullptr && m_db->m_has_roofline_device_memory_data)
+				if (IsVersionGreaterOrEqual("2.5.1"))
 				{
-					query_out += " device_memory_data AS hbm_cache_data ";
+					query_out += " device_memory_data ";
 				}
 				else
 				{
-					query_out += " hbm_cache_data ";
+					query_out += " hbm_cache_data AS device_memory_data ";
 				}
 				if (IsVersionGreaterOrEqual("1.4.0"))
 				{ 
@@ -1276,8 +1276,6 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			// Best-effort detection of the optional memory_chart_extdata column so
 			// the workload query includes it only when present.
 			ExecuteSQLQuery(future, &tmp_db_instance, "SELECT name FROM pragma_table_info('compute_workload') WHERE name = 'memory_chart_layout_extdata';", &CallbackDetectMemoryChartColumn);
-			m_has_roofline_device_memory_data = false;
-			ExecuteSQLQuery(future, &tmp_db_instance, "SELECT name FROM pragma_table_info('compute_kernel_roofline_data') WHERE name = 'device_memory_data';", &CallbackDetectRooflineDeviceMemoryColumn);
             m_has_pc_wave_occupancy_percent = false;
             m_has_pc_active_thread_percent  = false;
             m_has_pc_source_line_uuid       = false;
@@ -1640,15 +1638,6 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		ComputeDatabase* db = (ComputeDatabase*)callback_params->db;
 		// A returned row means the column exists in compute_workload.
 		db->m_has_memory_chart_layout_extdata = true;
-		callback_params->future->CountThisRow();
-		return 0;
-	}
-
-	int ComputeDatabase::CallbackDetectRooflineDeviceMemoryColumn(void* data, int /*argc*/, sqlite3_stmt* /*stmt*/, char** /*azColName*/) {
-		ROCPROFVIS_ASSERT_MSG_RETURN(data, ERROR_SQL_QUERY_PARAMETERS_CANNOT_BE_NULL, 1);
-		rocprofvis_db_query_callback_parameters* callback_params = (rocprofvis_db_query_callback_parameters*)data;
-		ComputeDatabase* db = (ComputeDatabase*)callback_params->db;
-		db->m_has_roofline_device_memory_data = true;
 		callback_params->future->CountThisRow();
 		return 0;
 	}

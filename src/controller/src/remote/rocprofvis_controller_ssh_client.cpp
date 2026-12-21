@@ -31,6 +31,7 @@
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 #define CLOSE_SOCKET(s) closesocket(s)
+#define SHUTDOWN_SOCKET(s) shutdown(s, SD_BOTH)
 
 #include <io.h>
 #include <fcntl.h>
@@ -51,6 +52,7 @@
 #include <pwd.h>
 #include <unistd.h>
 #define CLOSE_SOCKET(s) ::close(s)
+#define SHUTDOWN_SOCKET(s) ::shutdown(s, SHUT_RDWR)
 
 #define OPEN    open
 #define FDOPEN  fdopen
@@ -473,6 +475,13 @@ namespace Controller
             sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
             if (sock == kInvalidSocket)
                 continue;
+
+#ifdef SO_NOSIGPIPE
+            // libssh2 suppresses SIGPIPE with MSG_NOSIGNAL, which macOS lacks; a
+            // send on a reset or shut down socket would otherwise end the process.
+            int no_sigpipe = 1;
+            setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
 
             if (connect(sock, p->ai_addr, static_cast<socklen_t>(p->ai_addrlen)) == 0)
             {
@@ -1839,6 +1848,14 @@ namespace Controller
         if (m_session)
         {
             libssh2_session_disconnect(m_session, "Normal Shutdown");
+            // libssh2_session_free closes any channel still open first; on a
+            // non-blocking session that close can return EAGAIN and leave the
+            // session unfreed. Once the socket is shut down the close fails
+            // instead, which libssh2 ignores, so the free always completes.
+            if (m_socket != kInvalidSocket)
+            {
+                SHUTDOWN_SOCKET(m_socket);
+            }
             libssh2_session_free(m_session);
             m_session = nullptr;
         }

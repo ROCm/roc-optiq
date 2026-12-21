@@ -178,6 +178,7 @@ namespace
             // touch. The emitted event captured the id by value, so resetting it
             // here does not affect the terminal event being built this frame.
             m_active_operation = SshOperation::None;
+            m_last_used        = std::chrono::steady_clock::now();
         }
         return remote_status;
     }
@@ -236,6 +237,9 @@ namespace
 
         m_active_operation = operation;
         m_last_result      = kRocProfVisResultPending;
+        // A quick phase can start and finish between two idle checks, so they
+        // would never see it in flight.
+        m_last_used        = std::chrono::steady_clock::now();
 
         // Holds the operation id captured by value into the event factory, so
         // emitted events carry the correct id even after Poll() clears the

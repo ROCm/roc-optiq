@@ -1565,7 +1565,6 @@ struct PcReadAttempt
     bool                stalls          = false;
     bool                isa             = false;
     bool                source          = false;
-    bool                workload_source = false;
 };
 
 PcReadAttempt g_pc_read_attempt;
@@ -2119,13 +2118,6 @@ ToolKernelPcSamples(const AssistantToolContext& context, const jt::Json& args,
     if(data.pc_sample_states.empty())
     {
         return DoneResult(ASSISTANT_NO_PC_SAMPLES, "No PC samples");
-    }
-
-    // Kernel source reads fill the shared file cache needed for this report.
-    if(!g_pc_read_attempt.workload_source)
-    {
-        g_pc_read_attempt.workload_source = true;
-        context.data_provider->FetchWorkloadSourceSampling(workload->id);
     }
 
     if(PcLayerOutstanding(data.isa_state, PcSamplingLayer::kIsa))

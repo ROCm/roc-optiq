@@ -2188,12 +2188,12 @@ failure entry on the requesting kernel. If a successful controller read leaves
 the requested file uncached, the source pane shows its Retry state.
 Cancellation preserves the current layer and file state.
 
-Ask Optiq's `kernel_pc_samples` can start one workload sampling request in
-the background. It waits for the kernel request slots used by the report.
-Kernel source reads populate the shared file and line cache. The three kernel
-request slots follow two rules. It never submits while a kernel slot is pending: a same-layer
-submit cancels the request in flight, and the view would then wait forever
-for a reply it goes on to drop. And its requests carry generation
+Ask Optiq's `kernel_pc_samples` waits for the kernel request slots used by the
+report. Kernel source reads populate the shared file and line cache. ISA View
+loads workload-wide sample states and stall details when a workload is selected.
+The tool waits while a kernel slot is pending because a same-layer submit
+cancels the request in flight, and the view would then wait forever for the
+canceled reply. The tool's requests carry generation
 `UINT32_MAX`, which `OnPcSamplingReady` never matches, so the view ignores
 their completions while the model data they load stays shared. The tool
 counts stall reasons the way `IsaDataBuilder` does: a sample state without
@@ -2947,10 +2947,8 @@ Layered, transport at the bottom and the panel at the top:
   rocprof-compute capture, so a trace simply has it or not. It reads a
   layer per run (kernel counts, ISA, source mappings, and line tables for the
   files its listed instructions map to, capped at `ASSISTANT_PC_MAX_SOURCE_FILES`).
-  Each kernel read parks the tool until its slot clears. After the counts
-  arrive, the shared workload sampling request can run in parallel with the
-  remaining kernel reads. See `ComputeIsaView` for the slot rules. Every way a call ends -
-  `FinishCurrentTool` or `ResetTurn` - clears its retry marks through
+  Each kernel read parks the tool until its slot clears. See `ComputeIsaView`
+  for the slot rules. `FinishCurrentTool` and `ResetTurn` clear the retry marks through
   `ResetAssistantPcRead`. **Its body compiles only
   under `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**; with that off the file is
   the stubs described under the compute gate above.
@@ -4252,8 +4250,8 @@ All under `agenticprofiling/`, compiled only with
   reads. All but the last three answer from the tree loaded at trace
   open; `kernel_triage` and `get_metrics` go through
   `DataProvider::FetchMetrics` under `ASSISTANT_CLIENT_ID`, and
-  `kernel_pc_samples` through `DataProvider::FetchPcSampling` and
-  `DataProvider::FetchWorkloadSourceSampling`, sharing the ISA View's requests.
+  `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the ISA
+  View's kernel request slots.
   Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
   by default with Ask Optiq); the table is empty otherwise, and a compute
   tab is refused.

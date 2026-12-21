@@ -126,8 +126,53 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
     using SamplingLoadState   = SamplingStateRenderer::LoadState;
     using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
 
-    const uint32_t first_kernel_id        = kernels.front()->id;
-    const auto     fail_workload_sampling = [&] {
+    const uint32_t first_kernel_id = kernels.front()->id;
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
+    AssistantToolContext assistant_context;
+    assistant_context.data_provider = &provider;
+    assistant_context.is_compute    = true;
+    const std::string assistant_args = "{\"workload_id\":" + std::to_string(workload_id) +
+                                       ",\"kernel_id\":" + std::to_string(first_kernel_id) + "}";
+    const auto read_kernel_samples = [&] {
+        return StartAssistantTool(assistant_context, "kernel_pc_samples", assistant_args);
+    };
+    const auto check_kernel_report = [](const AssistantToolStartResult& result) {
+        CHECK_FALSE(result.pending);
+        CHECK(result.request_ids.empty());
+        CHECK(result.content.find("samples_total: 100") != std::string::npos);
+        CHECK(result.content.find("at=shared.cpp:1") != std::string::npos);
+        CHECK(result.content.find("shared();") != std::string::npos);
+    };
+
+    SECTION("Ask Optiq fills the cold kernel source cache without fetching workload samples")
+    {
+        // Selecting a workload in the ISA View would start its own sampling request.
+        REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kNotRead);
+        REQUIRE_FALSE(workload->source_sampling_data.source_files_loaded);
+        const uint64_t kernel_requests[] = {
+            DataProvider::FETCH_PC_SAMPLING_STALLS_REQUEST_ID,
+            DataProvider::FETCH_PC_SAMPLING_ISA_REQUEST_ID,
+            DataProvider::FETCH_PC_SAMPLING_SOURCE_REQUEST_ID,
+        };
+        for(uint64_t request : kernel_requests)
+        {
+            const AssistantToolStartResult result = read_kernel_samples();
+            REQUIRE(result.pending);
+            REQUIRE(result.request_ids == std::vector<uint64_t>{request});
+            REQUIRE(provider.IsRequestPending(request));
+            CHECK_FALSE(provider.IsRequestPending(workload_request));
+            REQUIRE(drain_requests([&] { provider.Update(); }));
+        }
+
+        check_kernel_report(read_kernel_samples());
+        CHECK_FALSE(provider.IsRequestPending(workload_request));
+        CHECK(workload->source_sampling_data.state == PcSamplingLayerState::kNotRead);
+        CHECK_FALSE(workload->source_sampling_data.prepared_sampling);
+        CHECK(workload->source_sampling_data.source_files_loaded);
+    }
+#endif
+
+    const auto fail_workload_sampling = [&] {
         REQUIRE(provider.FetchPcSampling(PcSamplingRequestParams(
             PcSamplingLayer::kStalls, workload_id, first_kernel_id, 0, 0, 0)));
         REQUIRE(drain_requests([&] { provider.Update(); }));
@@ -158,27 +203,14 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         database.Execute(
             "ALTER TABLE unavailable_sample_state RENAME TO compute_pc_sample_state;");
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-        AssistantToolContext assistant_context;
-        assistant_context.data_provider = &provider;
-        assistant_context.is_compute    = true;
-        const std::string args = "{\"workload_id\":" + std::to_string(workload_id) +
-                                 ",\"kernel_id\":" + std::to_string(first_kernel_id) +
-                                 "}";
-        // The tool submits the workload retry and can report cached kernel samples
-        // both on that call and while the shared request remains pending.
-        for(int invocation = 0; invocation < 2; ++invocation)
-        {
-            const AssistantToolStartResult result =
-                StartAssistantTool(assistant_context, "kernel_pc_samples", args);
-            REQUIRE(provider.IsRequestPending(workload_request));
-            CHECK_FALSE(result.pending);
-            CHECK(result.request_ids.empty());
-            CHECK(result.content.find("samples_total: 100") != std::string::npos);
-            CHECK(result.content.find("at=shared.cpp:1") != std::string::npos);
-            CHECK(result.content.find("shared();") != std::string::npos);
-        }
-#else
+        check_kernel_report(read_kernel_samples());
+        REQUIRE_FALSE(provider.IsRequestPending(workload_request));
+        CHECK(workload->source_sampling_data.state == PcSamplingLayerState::kFailed);
+#endif
         REQUIRE(provider.FetchWorkloadSourceSampling(workload_id));
+#ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
+        check_kernel_report(read_kernel_samples());
+        CHECK(provider.IsRequestPending(workload_request));
 #endif
         REQUIRE(drain_requests(update_view));
         REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kRead);

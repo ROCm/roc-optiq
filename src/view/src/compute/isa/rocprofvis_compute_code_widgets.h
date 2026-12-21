@@ -93,12 +93,15 @@ private:
 class SourceCodeWidget : public BaseCodeWidget
 {
 public:
-    explicit SourceCodeWidget(LineSelection& selection);
+    SourceCodeWidget(LineSelection&        selection,
+                     std::function<void()> retry_workload_sampling);
     void Render() override;
 
     void Load(const PcSamplingData& data, const std::vector<SourceFile>& source_files,
-              uint64_t source_file_uuid, const IsaDataBuilder::PreparedSamplingData& sampling);
-    void UpdateSampling(const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+              uint64_t                                    source_file_uuid,
+              const IsaDataBuilder::PreparedSamplingData& sampling);
+    void UpdateSampling(const PcSamplingData&                       data,
+                        const std::vector<SourceFile>&              source_files,
                         const IsaDataBuilder::PreparedSamplingData& sampling);
 #ifdef ROCPROFVIS_DEVELOPER_MODE
     // Takes effect at the next Load or UpdateSampling.
@@ -107,6 +110,11 @@ public:
     [[nodiscard]] IsaDataBuilder::SourceSamplingScope GetShownSamplingScope() const
     {
         return m_shown_scope;
+    }
+    [[nodiscard]] bool HasDisplayableLines() const { return !m_lines.empty(); }
+    void               SetWorkloadSamplingRetryAvailable(bool available)
+    {
+        m_can_retry_workload_sampling = available;
     }
     // Replaces the empty state with a warning when the kernel's ISA has no
     // source mapping, so there is no file of its own to open.
@@ -142,13 +150,16 @@ private:
     void RenderHeaders();
     void RenderLine(uint32_t index);
     void RenderMappingWarning();
+    void RenderWorkloadSamplingRetry();
 
     using SourceRow = IsaDataBuilder::SourceRow;
 
     using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
 
-    uint64_t m_source_file_uuid    = 0;
-    uint64_t m_largest_line_number = 0;
+    const std::function<void()> m_retry_workload_sampling;
+    bool                        m_can_retry_workload_sampling = false;
+    uint64_t                    m_source_file_uuid            = 0;
+    uint64_t                    m_largest_line_number         = 0;
     // The requested scope, and the one the loaded sampling could provide.
     SourceSamplingScope m_sampling_scope = SourceSamplingScope::kWorkload;
     SourceSamplingScope m_shown_scope    = SourceSamplingScope::kKernel;

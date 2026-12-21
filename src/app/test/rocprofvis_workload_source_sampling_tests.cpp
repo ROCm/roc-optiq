@@ -15,10 +15,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-#include "agenticprofiling/rocprofvis_ai_tools.h"
+#    include "agenticprofiling/rocprofvis_ai_tools.h"
 #endif
 #include "imgui.h"
+#include "imgui_te_context.h"
+#include "imgui_te_engine.h"
+#include "implot.h"
 #include "rocprofvis_controller_test_database.h"
+#include "rocprofvis_settings_manager.h"
 #include "rocprofvis_view_test_access.h"
 
 using namespace RocProfVis::View;
@@ -119,25 +123,31 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         REQUIRE(drain_requests(update_view));
     };
 
-    using SamplingLoadState = SamplingStateRenderer::LoadState;
+    using SamplingLoadState   = SamplingStateRenderer::LoadState;
     using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
 
-    SECTION("Kernel sampling stays visible when workload sample states fail")
-    {
-        const uint32_t kernel_id = kernels.front()->id;
-        REQUIRE(provider.FetchPcSampling(
-            PcSamplingRequestParams(PcSamplingLayer::kStalls, workload_id, kernel_id, 0, 0, 0)));
+    const uint32_t first_kernel_id        = kernels.front()->id;
+    const auto     fail_workload_sampling = [&] {
+        REQUIRE(provider.FetchPcSampling(PcSamplingRequestParams(
+            PcSamplingLayer::kStalls, workload_id, first_kernel_id, 0, 0, 0)));
         REQUIRE(drain_requests([&] { provider.Update(); }));
-        REQUIRE(kernels.front()->pc_sampling_data.stalls_state == PcSamplingLayerState::kRead);
+        REQUIRE(kernels.front()->pc_sampling_data.stalls_state ==
+                    PcSamplingLayerState::kRead);
 
         // Only the workload still needs to query the sample-state table.
-        database.Execute("ALTER TABLE compute_pc_sample_state RENAME TO unavailable_sample_state;");
+        database.Execute(
+            "ALTER TABLE compute_pc_sample_state RENAME TO unavailable_sample_state;");
         load_initial_selection();
 
         REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kFailed);
         REQUIRE_FALSE(workload->source_sampling_data.sample_states_loaded);
         REQUIRE(peer.SamplingLoaded());
         REQUIRE(peer.SourceLoaded());
+    };
+
+    SECTION("Kernel sampling stays visible when workload sample states fail")
+    {
+        fail_workload_sampling();
         CHECK(peer.SourceSamplingState() == SamplingLoadState::kReady);
         CHECK(source.ShownScope() == SourceSamplingScope::kKernel);
         REQUIRE(source.Lines().size() == 1);
@@ -145,13 +155,15 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         CHECK_FALSE(workload->source_sampling_data.prepared_sampling);
         CHECK(peer.PreparedWorkloadSampling() == nullptr);
 
-        database.Execute("ALTER TABLE unavailable_sample_state RENAME TO compute_pc_sample_state;");
+        database.Execute(
+            "ALTER TABLE unavailable_sample_state RENAME TO compute_pc_sample_state;");
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
         AssistantToolContext assistant_context;
         assistant_context.data_provider = &provider;
-        assistant_context.is_compute = true;
+        assistant_context.is_compute    = true;
         const std::string args = "{\"workload_id\":" + std::to_string(workload_id) +
-                                 ",\"kernel_id\":" + std::to_string(kernel_id) + "}";
+                                 ",\"kernel_id\":" + std::to_string(first_kernel_id) +
+                                 "}";
         // The tool submits the workload retry and can report cached kernel samples
         // both on that call and while the shared request remains pending.
         for(int invocation = 0; invocation < 2; ++invocation)
@@ -177,6 +189,80 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         REQUIRE(source.Lines().size() == 1);
         CHECK(source.Lines().front().sample_counts.total_count == 500);
         CHECK(source.Lines().front().stall_reasons.size() == 1);
+    }
+
+    SECTION("The empty source pane refreshes workload sampling")
+    {
+        constexpr uint64_t empty_file_uuid = 12;
+        database.Execute("DELETE FROM compute_source_line WHERE source_file_uuid = 12;");
+        fail_workload_sampling();
+        REQUIRE(workload->source_sampling_data.FindSourceFile(empty_file_uuid));
+        peer.SelectSourceFile(empty_file_uuid);
+        REQUIRE(drain_requests(update_view));
+        REQUIRE(peer.SourceLoaded());
+        REQUIRE(source.SourceFileUuid() == empty_file_uuid);
+        REQUIRE(source.Lines().empty());
+
+        database.Execute(
+            "ALTER TABLE unavailable_sample_state RENAME TO compute_pc_sample_state;");
+        REQUIRE(provider.GetPendingRequestCount() == 0);
+
+        ImGuiIO& io    = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1024.0f, 768.0f);
+        io.Fonts->Build();
+        const std::unique_ptr<ImPlotContext, decltype(&ImPlot::DestroyContext)>
+                         plot_context(ImPlot::CreateContext(), &ImPlot::DestroyContext);
+        SettingsManager& settings = SettingsManager::GetInstance();
+        settings.ApplyUserSettings(settings.GetDefaultUserSettings());
+
+        const std::unique_ptr<ImGuiTestEngine, decltype(&ImGuiTestEngine_DestroyContext)>
+            engine(ImGuiTestEngine_CreateContext(), &ImGuiTestEngine_DestroyContext);
+        ImGuiTestEngine_GetIO(engine.get()).ConfigSavedSettings = false;
+        ImGuiTest* retry_test =
+            IM_REGISTER_TEST(engine.get(), "isa", "empty_source_workload_retry");
+        retry_test->UserData = &view;
+        retry_test->GuiFunc  = [](ImGuiTestContext* ctx) {
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+            ImGui::Begin("ISA View");
+            static_cast<ComputeIsaView*>(ctx->Test->UserData)->Render();
+            ImGui::End();
+        };
+        retry_test->TestFunc = [](ImGuiTestContext* ctx) {
+            constexpr const char* REFETCH_LINK = "**/refetch";
+            ctx->SetRef("ISA View");
+            IM_CHECK(!ctx->ItemExists("**/Refresh"));
+            ctx->ItemClick(REFETCH_LINK);
+            IM_CHECK(!ctx->ItemExists(REFETCH_LINK));
+        };
+
+        ImGuiTestEngine_Start(engine.get(), context.get());
+        ImGuiTestEngine_QueueTest(engine.get(), retry_test);
+        constexpr int32_t FRAME_LIMIT = 120;
+        for(int32_t frame = 0;
+            frame < FRAME_LIMIT && !ImGuiTestEngine_IsTestQueueEmpty(engine.get());
+            ++frame)
+        {
+            ImGui::NewFrame();
+            ImGui::Render();
+            ImGuiTestEngine_PostSwap(engine.get());
+        }
+        ImGuiTestEngine_Stop(engine.get());
+        INFO(retry_test->Output.Log.GetText());
+        REQUIRE(retry_test->Output.Status == ImGuiTestStatus_Success);
+        REQUIRE(provider.IsRequestPending(workload_request));
+        CHECK(provider.GetPendingRequestCount() == 1);
+
+        REQUIRE(drain_requests(update_view));
+        REQUIRE(workload->source_sampling_data.state == PcSamplingLayerState::kRead);
+        REQUIRE(workload->source_sampling_data.source_line_sample_states.size() == 1);
+        CHECK(workload->source_sampling_data.source_line_sample_states.front()
+                  .total_count == 500);
+        CHECK(peer.PreparedWorkloadSampling() == workload->source_sampling_data.prepared_sampling.get());
+        CHECK(source.ShownScope() == SourceSamplingScope::kWorkload);
+        CHECK(source.SourceFileUuid() == empty_file_uuid);
+        CHECK(source.Lines().empty());
     }
 
     const auto load_healthy_selection = [&] {

@@ -52,8 +52,7 @@ constexpr const char* SOURCE_SCOPE_UNAVAILABLE_TOOLTIP =
     "This database file stores no per-source-line sampling, so source lines show "
     "the current kernel's aggregated samples.";
 constexpr const char* SOURCE_SCOPE_LOAD_FAILED_TOOLTIP =
-    "Workload source sampling could not be loaded. Use Refetch sampling data "
-    "in the source pane.";
+    "Workload source sampling could not be loaded.";
 #endif
 
 constexpr const char* ISA_VIEW_DISABLED_TOOLTIP =
@@ -86,7 +85,9 @@ ComputeIsaView::ComputeIsaView(DataProvider& data_provider)
 , m_data_provider(data_provider)
 {
     m_isa.widget    = std::make_shared<IsaCodeWidget>(m_line_selection);
-    m_source.widget = std::make_shared<SourceCodeWidget>(m_line_selection);
+    m_source.widget = std::make_shared<SourceCodeWidget>(m_line_selection, [this] {
+        m_data_provider.FetchWorkloadSourceSampling(m_current_workload_id);
+    });
 
     auto isa_item           = LayoutItem::CreateFromWidget(m_isa.widget);
     isa_item->m_child_flags = ImGuiChildFlags_None;
@@ -764,6 +765,12 @@ ComputeIsaView::Update()
 void
 ComputeIsaView::Render()
 {
+    using SamplingLoadState                = SamplingStateRenderer::LoadState;
+    const SamplingLoadState workload_state = GetWorkloadSamplingLoadState();
+    m_source.widget->SetWorkloadSamplingRetryAvailable(
+        workload_state == SamplingLoadState::kFailed ||
+        workload_state == SamplingLoadState::kTotalsOnly);
+
     RenderControlPanel();
 
     ImGui::PushFont(m_settings.GetFontManager().GetFont(FontType::kCode), 0.0f);
@@ -783,8 +790,7 @@ ComputeIsaView::RenderControlPanel()
 {
     const float fallback_height =
         ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
-
-    float top_height =
+    const float top_height =
         m_control_panel_height > 0.0f ? m_control_panel_height : fallback_height;
 
     ImGui::BeginChild("ControlPanel", ImVec2(0.0f, top_height), true);
@@ -802,10 +808,8 @@ ComputeIsaView::RenderControlPanel()
 
     ImGui::EndGroup();
 
-    ImVec2 end = ImGui::GetCursorPos();
-
-    float content_height   = end.y - start.y;
-    m_control_panel_height = content_height + ImGui::GetStyle().WindowPadding.y * 2.0f;
+    const ImVec2 end       = ImGui::GetCursorPos();
+    m_control_panel_height = end.y - start.y + ImGui::GetStyle().WindowPadding.y * 2.0f;
 
     ImGui::EndChild();
 }
@@ -942,14 +946,21 @@ ComputeIsaView::RenderSourceScopeToggle()
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip |
                             ImGuiHoveredFlags_AllowWhenDisabled))
     {
-        const char* tooltip = SOURCE_SCOPE_TOGGLE_TOOLTIP;
-        if(!scope_available && !sampling_pending)
+        const bool scope_unavailable = !scope_available && !sampling_pending;
+        if(scope_unavailable &&
+           GetWorkloadSamplingLoadState() != SamplingLoadState::kReady)
         {
-            tooltip = GetWorkloadSamplingLoadState() == SamplingLoadState::kReady
-                          ? SOURCE_SCOPE_UNAVAILABLE_TOOLTIP
-                          : SOURCE_SCOPE_LOAD_FAILED_TOOLTIP;
+            const char* retry_hint = m_source.widget->HasDisplayableLines()
+                                         ? "Right-click a source table column header and "
+                                           "select Refetch sampling data."
+                                         : "Click refetch in the source pane message.";
+            SetTooltipStyled("%s\n%s", SOURCE_SCOPE_LOAD_FAILED_TOOLTIP, retry_hint);
         }
-        SetTooltipStyled("%s", tooltip);
+        else
+        {
+            SetTooltipStyled("%s", scope_unavailable ? SOURCE_SCOPE_UNAVAILABLE_TOOLTIP
+                                                     : SOURCE_SCOPE_TOGGLE_TOOLTIP);
+        }
     }
 }
 #endif

@@ -1783,7 +1783,9 @@ The ISA implementation is organized as follows:
   `roc-optiq-workload-source-sampling-tests` drives workload and kernel
   selection against a private schema 2.5 fixture without a graphics backend.
   It checks that the second kernel starts no workload sampling request and
-  shows the cached workload sample counts and source text.
+  shows the cached workload sample counts and source text. It also clicks the
+  source pane's refetch link with an empty source file selected and verifies
+  that the workload samples reload.
 
 ISA completion builds instruction rows, and kernel source completion
 updates correlations and selected source text. Kernel stalls completion
@@ -1914,8 +1916,11 @@ selected workload ID to the controller and store line text on workload file
 entries by UUID. They keep ISA/source correlations and kernel file metadata on
 `PcSamplingData`. `OnWorkloadSourceSamplingReady`
 refreshes the file list and sampling snapshot for the selected workload.
-Use the source pane's `Refetch sampling data` action to retry a failed workload
-sampling read.
+When there are no displayable source lines and workload sampling can be retried,
+`SourceCodeWidget` links the word **refetch** in the source pane message. The link
+calls `DataProvider::FetchWorkloadSourceSampling` for the selected workload and is
+hidden while a request is pending. The source table's **Refetch sampling data**
+action can also retry failed sampling layers.
 
 The ISA table defaults to `# | Sampling State | Offset | ISA`. Sampling State
 aggregates sample states and stall reasons by instruction UUID. The former Samples,

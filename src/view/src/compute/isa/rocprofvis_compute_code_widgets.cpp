@@ -312,8 +312,10 @@ constexpr const char* UNATTRIBUTED_WORKLOAD_LABEL =
     "%s samples had an unknown inline frame";
 constexpr const char* UNATTRIBUTED_KERNEL_LABEL = "%s samples not attributed";
 
-SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
+SourceCodeWidget::SourceCodeWidget(LineSelection&        selection,
+                                   std::function<void()> retry_workload_sampling)
 : BaseCodeWidget(selection)
+, m_retry_workload_sampling(std::move(retry_workload_sampling))
 {}
 
 void
@@ -410,6 +412,36 @@ SourceCodeWidget::RenderMappingWarning()
 }
 
 void
+SourceCodeWidget::RenderWorkloadSamplingRetry()
+{
+    constexpr const char* RETRY_PREFIX = "Try to";
+    constexpr const char* RETRY_LINK   = "refetch";
+    constexpr const char* RETRY_SUFFIX = "source data again.";
+
+    const float spacing = ImGui::CalcTextSize(" ").x;
+    const float right_edge =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const auto same_line_if_fits = [spacing, right_edge](float width) {
+        if(ImGui::GetItemRectMax().x + spacing + width <= right_edge)
+        {
+            ImGui::SameLine(0.0f, spacing);
+        }
+    };
+    const float link_width   = ImGui::CalcTextSize(RETRY_LINK).x;
+    const float suffix_width = ImGui::CalcTextSize(RETRY_SUFFIX).x;
+    same_line_if_fits(ImGui::CalcTextSize(RETRY_PREFIX).x + link_width + suffix_width +
+                      spacing * 2.0f);
+    ImGui::TextUnformatted(RETRY_PREFIX);
+    same_line_if_fits(link_width);
+    if(ImGui::TextLink(RETRY_LINK))
+    {
+        m_retry_workload_sampling();
+    }
+    same_line_if_fits(suffix_width);
+    ImGui::TextWrapped("%s", RETRY_SUFFIX);
+}
+
+void
 SourceCodeWidget::Render()
 {
     if(m_lines.empty())
@@ -420,7 +452,13 @@ SourceCodeWidget::Render()
         }
         else
         {
-            RenderEmptyState("source code", "No file loaded");
+            RenderEmptyState("source code", m_source_file_uuid != 0
+                                                ? "No source lines."
+                                                : "No file loaded");
+        }
+        if(m_can_retry_workload_sampling)
+        {
+            RenderWorkloadSamplingRetry();
         }
         return;
     }

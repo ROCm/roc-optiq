@@ -3509,7 +3509,9 @@ connection-mode selector and SSH UI live in the dialog
 an `ExecutionCache` (lazy `FlattenToExecution` result + command
 preview, rebuilt on a dirty flag). `AppWindow::ShowProfilerLauncher()`
 lazily creates it; the only entry point is `File > Launch Profiler...`
-(`#ifdef ROCPROFVIS_ENABLE_PROFILER`). Closing the window **hides** it:
+(`#ifdef ROCPROFVIS_ENABLE_PROFILER`), hidden when
+`ProfilerLauncherDialog::IsAvailable()` is false (a non-Linux build without
+`ROCPROFVIS_ENABLE_REMOTE`, which has nowhere to launch). Closing the window **hides** it:
 the orchestrator and last-run console stay, `Update()` is still pumped
 every frame from `AppWindow`, and reopen lands on the configure screen
 so **View Last Run** / **View Run** still bind to that session. A new

@@ -1250,7 +1250,7 @@ AppWindow::RenderFileMenu(Project* project)
         
 #ifdef ROCPROFVIS_ENABLE_PROFILER
         // TEMPORARY (profiler launch): remove guard when the feature graduates.
-        if(ImGui::MenuItem("Launch Profiler..."))
+        if(ProfilerLauncherDialog::IsAvailable() && ImGui::MenuItem("Launch Profiler..."))
         {
             ShowProfilerLauncher();
         }

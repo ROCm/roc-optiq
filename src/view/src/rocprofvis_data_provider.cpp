@@ -5884,27 +5884,54 @@ DataProvider::LoadPcSamplingStallReasonLookups(
     }
 }
 
-inline bool
-DataProvider::InitializePcSamplingSourceFileMetadata(std::vector<SourceFile>& files,
-                                                     rocprofvis_handle_t* pc_handle)
+inline std::optional<uint64_t>
+DataProvider::MergePcSamplingSourceFileMetadata(std::vector<SourceFile>& files,
+                                                rocprofvis_handle_t*     pc_handle)
 {
     uint64_t num_source_files = 0;
     if(rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingNumSourceFiles,
                                         0, &num_source_files) != kRocProfVisResultSuccess)
     {
-        return false;
+        return std::nullopt;
+    }
+    if(num_source_files == 0)
+    {
+        return num_source_files;
     }
 
-    files.clear();
-    files.resize(num_source_files);
-    for(uint64_t i = 0; i < num_source_files; i++)
+    std::vector<SourceFile> incoming(num_source_files);
+    for(uint64_t i = 0; i < num_source_files; ++i)
     {
-        SourceFile& file = files[i];
-        rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingSourceFileUuid,
-                                         i, &file.source_file_uuid);
-        file.file_path = GetString(pc_handle, kRPVControllerPCSamplingSourceFilePath, i);
+        SourceFile& file = incoming[i];
+        if(rocprofvis_controller_get_uint64(
+               pc_handle, kRPVControllerPCSamplingSourceFileUuid, i,
+               &file.source_file_uuid) != kRocProfVisResultSuccess ||
+           GetString(pc_handle, kRPVControllerPCSamplingSourceFilePath, i,
+                     file.file_path) != kRocProfVisResultSuccess)
+        {
+            return std::nullopt;
+        }
     }
-    return true;
+
+    std::unordered_map<uint64_t, size_t> indices;
+    indices.reserve(files.size() + incoming.size());
+    for(size_t i = 0; i < files.size(); ++i)
+    {
+        indices.try_emplace(files[i].source_file_uuid, i);
+    }
+    for(SourceFile& file : incoming)
+    {
+        const auto [entry, inserted] = indices.try_emplace(file.source_file_uuid, files.size());
+        if(inserted)
+        {
+            files.push_back(std::move(file));
+        }
+        else
+        {
+            files[entry->second].file_path = std::move(file.file_path);
+        }
+    }
+    return num_source_files;
 }
 
 uint64_t
@@ -5914,7 +5941,7 @@ DataProvider::LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
     PcSamplingData& data = kernel.pc_sampling_data;
     if(data.source_state != PcSamplingLayerState::kRead)
     {
-        InitializePcSamplingSourceFileMetadata(data.source_files, pc_handle);
+        MergePcSamplingSourceFileMetadata(data.source_files, pc_handle);
         LoadPcSamplingInstructionSourceLines(kernel, pc_handle);
     }
 
@@ -5922,12 +5949,13 @@ DataProvider::LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
     if(!shared.source_files_loaded)
     {
         // A successful kernel source fetch has already cached the workload file list
-        // in the controller. Read its metadata before storing any line text.
+        // in the controller. Read its metadata so line text can be associated by UUID.
         rocprofvis_handle_t* sampling_handle = GetWorkloadSourceSamplingHandle(workload.id);
         if(sampling_handle)
         {
             shared.source_files_loaded =
-                InitializePcSamplingSourceFileMetadata(shared.source_files, sampling_handle);
+                MergePcSamplingSourceFileMetadata(shared.source_files, sampling_handle)
+                    .has_value();
         }
     }
 
@@ -6636,11 +6664,12 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
     bool sampling_changed = false;
     if(supported && sampling_handle)
     {
-        if(!data.source_files_loaded &&
-           InitializePcSamplingSourceFileMetadata(data.source_files, sampling_handle))
+        if(!data.source_files_loaded)
         {
+            const std::optional<uint64_t> num_files =
+                MergePcSamplingSourceFileMetadata(data.source_files, sampling_handle);
             // Without a successful future, empty metadata can be an unread group.
-            data.source_files_loaded = success || !data.source_files.empty();
+            data.source_files_loaded = num_files && (success || *num_files != 0);
         }
         if(!data.sample_states_loaded && pc_sampling_group_loaded(
                sampling_handle, kRPVControllerPCSamplingSampleStatesLoaded))

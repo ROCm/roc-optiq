@@ -126,6 +126,59 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
     using SamplingLoadState   = SamplingStateRenderer::LoadState;
     using SourceSamplingScope = IsaDataBuilder::SourceSamplingScope;
 
+    SECTION("Reading workload file metadata preserves previously cached source lines")
+    {
+        WorkloadSourceSamplingData& data =
+            provider.ComputeModel().GetWorkloadMutable(workload_id)->source_sampling_data;
+        // Exercise the metadata reader with an existing cache in a different order.
+        data.source_files = {
+            { 12, "other.cpp", {}, true },
+            { 11, "old/shared.cpp", { { 101, 1, "shared();" } }, true },
+        };
+        REQUIRE_FALSE(data.source_files_loaded);
+
+        const char* expected_shared_path = "old/shared.cpp";
+        bool        expect_new_file      = false;
+        bool        expect_metadata      = true;
+        SECTION("The result includes updated paths and a new file")
+        {
+            database.Execute(
+                "INSERT INTO compute_source_file VALUES(13, 1, 'new.cpp', '');");
+            expected_shared_path = "shared.cpp";
+            expect_new_file      = true;
+        }
+        SECTION("The result is empty")
+        {
+            database.Execute("DELETE FROM compute_source_file;");
+        }
+        SECTION("The metadata query fails")
+        {
+            database.Execute(
+                "ALTER TABLE compute_source_file RENAME TO unavailable_source_file;");
+            expect_metadata = false;
+        }
+
+        REQUIRE(provider.FetchWorkloadSourceSampling(workload_id));
+        REQUIRE(drain_requests([&] { provider.Update(); }));
+        CHECK(data.source_files_loaded == expect_metadata);
+        REQUIRE(data.source_files.size() == (expect_new_file ? 3u : 2u));
+        const SourceFile& other_file  = data.source_files[0];
+        const SourceFile& shared_file = data.source_files[1];
+        CHECK(other_file.source_file_uuid == 12);
+        CHECK(other_file.source_lines_loaded);
+        CHECK(other_file.source_lines.empty());
+        CHECK(shared_file.source_file_uuid == 11);
+        CHECK(shared_file.file_path == expected_shared_path);
+        CHECK(shared_file.source_lines_loaded);
+        REQUIRE(shared_file.source_lines.size() == 1);
+        CHECK(shared_file.source_lines.front().content == "shared();");
+        if(expect_new_file)
+        {
+            CHECK(data.source_files.back().source_file_uuid == 13);
+            CHECK(data.source_files.back().file_path == "new.cpp");
+        }
+    }
+
     const uint32_t first_kernel_id = kernels.front()->id;
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
     AssistantToolContext assistant_context;

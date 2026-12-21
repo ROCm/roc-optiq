@@ -431,14 +431,16 @@ SourceCodeWidget::RenderWorkloadSamplingRetry()
     const float suffix_width = ImGui::CalcTextSize(RETRY_SUFFIX).x;
     same_line_if_fits(ImGui::CalcTextSize(RETRY_PREFIX).x + link_width + suffix_width +
                       spacing * 2.0f);
-    ImGui::TextUnformatted(RETRY_PREFIX);
+    ImGui::TextDisabled("%s", RETRY_PREFIX);
     same_line_if_fits(link_width);
     if(ImGui::TextLink(RETRY_LINK))
     {
         m_retry_workload_sampling();
     }
     same_line_if_fits(suffix_width);
-    ImGui::TextWrapped("%s", RETRY_SUFFIX);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", RETRY_SUFFIX);
+    ImGui::PopTextWrapPos();
 }
 
 void

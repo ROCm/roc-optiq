@@ -90,9 +90,9 @@ On a ROCm Systems Profiler or ROCprofiler-SDK trace, Ask Optiq reads the data in
 - **Event Details** for an event.
 - Track statistics.
 
-An answer typically ends with a **Checked:** line that names what Ask Optiq read. Answers come from the model that you connect and can be wrong, so check important findings against the trace.
+An answer typically ends with a **Checked:** line that names what Ask Optiq read. Ask Optiq uses the model that you configure to generate answers. Answers can be inaccurate, so verify important findings in the trace.
 
-An overview can draw an activity chart in the conversation: a bar of activity over the whole trace, then up to five of the busiest tracks. Hover over a row to see the track name.
+An overview answer includes an activity chart. The top bar shows activity across the whole trace. Below it, up to five of the busiest tracks appear as rows, each labeled with its track ID, such as ``t12``. Hover over a row to see the track name.
 
 Change the view
 ---------------

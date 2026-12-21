@@ -5885,8 +5885,8 @@ DataProvider::LoadPcSamplingStallReasonLookups(
 }
 
 inline bool
-DataProvider::LoadPcSamplingSourceFiles(std::vector<SourceFile>& files,
-                                       rocprofvis_handle_t* pc_handle)
+DataProvider::InitializePcSamplingSourceFileMetadata(std::vector<SourceFile>& files,
+                                                     rocprofvis_handle_t* pc_handle)
 {
     uint64_t num_source_files = 0;
     if(rocprofvis_controller_get_uint64(pc_handle, kRPVControllerPCSamplingNumSourceFiles,
@@ -5914,7 +5914,7 @@ DataProvider::LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
     PcSamplingData& data = kernel.pc_sampling_data;
     if(data.source_state != PcSamplingLayerState::kRead)
     {
-        LoadPcSamplingSourceFiles(data.source_files, pc_handle);
+        InitializePcSamplingSourceFileMetadata(data.source_files, pc_handle);
         LoadPcSamplingInstructionSourceLines(kernel, pc_handle);
     }
 
@@ -5927,7 +5927,7 @@ DataProvider::LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
         if(sampling_handle)
         {
             shared.source_files_loaded =
-                LoadPcSamplingSourceFiles(shared.source_files, sampling_handle);
+                InitializePcSamplingSourceFileMetadata(shared.source_files, sampling_handle);
         }
     }
 
@@ -6636,7 +6636,8 @@ DataProvider::ProcessWorkloadSourceSamplingRequest(RequestInfo& req)
     bool sampling_changed = false;
     if(supported && sampling_handle)
     {
-        if(!data.source_files_loaded && LoadPcSamplingSourceFiles(data.source_files, sampling_handle))
+        if(!data.source_files_loaded &&
+           InitializePcSamplingSourceFileMetadata(data.source_files, sampling_handle))
         {
             // Without a successful future, empty metadata can be an unread group.
             data.source_files_loaded = success || !data.source_files.empty();

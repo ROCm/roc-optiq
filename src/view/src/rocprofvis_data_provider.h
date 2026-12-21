@@ -502,8 +502,9 @@ private:
                                            rocprofvis_handle_t* pc_handle,
                                            uint64_t             index);
     rocprofvis_handle_t* GetWorkloadSourceSamplingHandle(uint32_t workload_id) const;
-    inline bool LoadPcSamplingSourceFiles(std::vector<SourceFile>& files,
-                                           rocprofvis_handle_t* pc_handle);
+    // Replaces the file list with metadata. Call before caching source lines.
+    inline bool InitializePcSamplingSourceFileMetadata(std::vector<SourceFile>& files,
+                                                       rocprofvis_handle_t* pc_handle);
     uint64_t LoadKernelSourceData(KernelInfo& kernel, WorkloadInfo& workload,
                                   rocprofvis_handle_t* pc_handle, uint64_t source_file_uuid);
     inline void LoadPcSamplingSourceLines(SourceFile& file, rocprofvis_handle_t* pc_handle);

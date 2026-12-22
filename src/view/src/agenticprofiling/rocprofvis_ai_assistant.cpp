@@ -711,7 +711,14 @@ AssistantPanel::StartHttpRequest()
     request.api_token     = m_turn_api_token;
     request.enable_tools  = !m_force_final;
     request.compute_tools = m_turn_is_compute;
-    if(m_turn_multi_process)
+    // A question can be asked while its trace is still loading, before there are
+    // any processes to count. Its first tool waits the load out, so the rounds
+    // after that one see them.
+    if(!m_turn_multi_process && !m_turn_is_compute)
+    {
+        m_turn_multi_process = assistant_trace_is_multi_process(MakeToolContext());
+    }
+    if(request.enable_tools && m_turn_multi_process)
     {
         request.tools = build_assistant_multi_process_tools_json();
     }
@@ -983,10 +990,11 @@ ToolSchemaChars(bool is_compute, bool multi_process)
     const size_t  index                  = standing_shape(is_compute, multi_process);
     if(!ready[index])
     {
-        chars[index] = (multi_process ? build_assistant_multi_process_tools_json()
-                                      : BuildAssistantToolsJson(is_compute))
-                           .toString()
-                           .size();
+        chars[index] =
+            (!is_compute && multi_process ? build_assistant_multi_process_tools_json()
+                                          : BuildAssistantToolsJson(is_compute))
+                .toString()
+                .size();
         ready[index] = true;
     }
     return chars[index];

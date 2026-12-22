@@ -371,7 +371,8 @@ private:
     bool m_turn_is_compute;
     // Whether that system trace holds several processes, which adds a paragraph
     // to the prompt and a few lines to the schema. Pinned with the kind, so
-    // every round of a turn carries the same prompt.
+    // every round of a turn carries the same prompt. The one change a turn can
+    // see is from false to true, when it was asked before its trace had loaded.
     bool m_turn_multi_process;
     // The endpoint, model, and key are pinned with the turn too. Preferences
     // may change while tools run, but every round in one answer must go to the

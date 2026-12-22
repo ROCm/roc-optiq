@@ -437,11 +437,9 @@ SummaryCategoryTotalNs(const SummaryModel&                    model,
                : 0;
 }
 
-// A topology id the way the model must send it back on a trace of several
-// processes. Ids from the second file of a trace onward carry instance bits
-// above 2^53, where a JSON number loses its last digits, so they go out quoted
-// like a __uuid. A trace of one process is one file, whose ids stay small enough
-// to print bare as they always have.
+// A topology id as a JSON string. Node hashes and second-file instance bits
+// both sit above 2^53, where a JSON number loses its last digits, so every
+// summary id goes out quoted like a __uuid.
 std::string
 quoted_id(uint64_t id)
 {
@@ -477,8 +475,9 @@ summary_scope_tag(const SummaryInfo::AggregateMetrics& metrics)
         {
             if(metrics.info.processor)
             {
-                tag = summary_scope_host(metrics) + ":" +
-                      processor_short_name(*metrics.info.processor);
+                const std::string host = summary_scope_host(metrics);
+                const std::string name = processor_short_name(*metrics.info.processor);
+                tag                    = host.empty() ? name : host + ":" + name;
             }
             break;
         }
@@ -504,6 +503,88 @@ summary_scope_tag(const SummaryInfo::AggregateMetrics& metrics)
         }
     }
     return tag;
+}
+
+// The tags of several scopes put side by side, each naming only one of them.
+std::vector<std::string>
+summary_scope_tags(const std::vector<const SummaryInfo::AggregateMetrics*>& scopes)
+{
+    std::vector<std::string> tags;
+    std::vector<std::string> hosts;
+    tags.reserve(scopes.size());
+    hosts.reserve(scopes.size());
+    for(const SummaryInfo::AggregateMetrics* scope : scopes)
+    {
+        tags.push_back(summary_scope_tag(*scope));
+        hosts.push_back(summary_scope_host(*scope));
+    }
+    return unique_scope_tags(std::move(tags), hosts);
+}
+
+// Whether a summary aggregation level can ever hold an event family.
+bool
+level_holds_category(rocprofvis_analysis_summary_aggregation_level_t level,
+                     rocprofvis_analysis_summary_category_t          category)
+{
+    if(level == kRPVAnalysisSummaryAggregationLevelTrace ||
+       level == kRPVAnalysisSummaryAggregationLevelNode)
+    {
+        return true;
+    }
+    if(category == kRPVAnalysisSummaryCategoryKernel ||
+       category == kRPVAnalysisSummaryCategoryMemory)
+    {
+        return level == kRPVAnalysisSummaryAggregationLevelProcessor;
+    }
+    if(category == kRPVAnalysisSummaryCategoryThread)
+    {
+        return level == kRPVAnalysisSummaryAggregationLevelProcess ||
+               level == kRPVAnalysisSummaryAggregationLevelThread;
+    }
+    return false;
+}
+
+// Whether a specific scope can hold an event family. A CPU runs no kernels, and
+// its zero beside the GPUs would hide how far apart they are.
+bool
+scope_holds_category(const SummaryInfo::AggregateMetrics&   metrics,
+                     rocprofvis_analysis_summary_category_t category)
+{
+    if(!level_holds_category(metrics.type, category))
+    {
+        return false;
+    }
+    return category != kRPVAnalysisSummaryCategoryKernel ||
+           metrics.type != kRPVAnalysisSummaryAggregationLevelProcessor ||
+           (metrics.info.processor != nullptr &&
+            metrics.info.processor->type == kRPVControllerProcessorTypeGPU);
+}
+
+// Explains which summary levels hold an event family when asked at a level
+// that carries none, so zeroed-out rows are never read as "none ran".
+std::string
+wrong_category_level_note(rocprofvis_analysis_summary_aggregation_level_t level,
+                          rocprofvis_analysis_summary_category_t          category)
+{
+    if(category == kRPVAnalysisSummaryCategoryKernel)
+    {
+        return std::string("Kernels are summarized per GPU, not at ") +
+               SummaryLevelName(level) +
+               " scope. Use level=processor (on a GPU), level=node, or omit level "
+               "for the trace-wide summary.\n";
+    }
+    if(category == kRPVAnalysisSummaryCategoryMemory)
+    {
+        return std::string("Memory operations are summarized per processor, not at ") +
+               SummaryLevelName(level) +
+               " scope. Use level=processor, level=node, or omit level for the "
+               "trace-wide summary.\n";
+    }
+    return std::string("Thread operations are summarized per process and thread, not "
+                       "at ") +
+           SummaryLevelName(level) +
+           " scope. Use level=process, level=thread, level=node, or omit level for "
+           "the trace-wide summary.\n";
 }
 
 // One event family at a summary scope, as the figures the run and scope
@@ -650,7 +731,7 @@ AppendSummaryCounter(std::ostringstream&                   out,
 // get_summary takes to drill into it.
 void
 AppendSummarySubMetrics(std::ostringstream& out, const SummaryModel& model,
-                        const SummaryInfo::AggregateMetrics& metrics, bool multi_process)
+                        const SummaryInfo::AggregateMetrics& metrics)
 {
     if(!metrics.sub_metrics.empty())
     {
@@ -659,8 +740,7 @@ AppendSummarySubMetrics(std::ostringstream& out, const SummaryModel& model,
         {
             const TopologyNode* node = SummaryScopeNode(sub);
             const uint64_t      id   = node ? node->GetId() : 0;
-            out << "  level=" << SummaryLevelName(sub.type)
-                << " id=" << (multi_process ? quoted_id(id) : std::to_string(id))
+            out << "  level=" << SummaryLevelName(sub.type) << " id=" << quoted_id(id)
                 << " label=" << SummaryScopeLabel(sub) << " kernels_ns="
                 << SummaryCategoryTotalNs(model, sub, kRPVAnalysisSummaryCategoryKernel)
                 << " memory_ns="
@@ -682,7 +762,7 @@ AppendSummarySubMetrics(std::ostringstream& out, const SummaryModel& model,
 // left to get_summary_counter_stats, since their number has no bound.
 std::string
 FormatSummaryScope(const SummaryModel&                  model,
-                   const SummaryInfo::AggregateMetrics& metrics, bool multi_process)
+                   const SummaryInfo::AggregateMetrics& metrics)
 {
     std::ostringstream out;
     out << "scope: " << SummaryScopeLabel(metrics) << "\n";
@@ -706,7 +786,7 @@ FormatSummaryScope(const SummaryModel&                  model,
             << metrics.gpu.counters.list.size() + metrics.cpu.counters.list.size()
             << " - call get_summary_counter_stats to read them\n";
     }
-    AppendSummarySubMetrics(out, model, metrics, multi_process);
+    AppendSummarySubMetrics(out, model, metrics);
     return out.str();
 }
 
@@ -1373,9 +1453,19 @@ extend_span(bool& has_span, double& start_ns, double& end_ns, double from_ns,
     }
 }
 
+// Adds an id to a short list that keeps each one once.
+void
+add_distinct(std::vector<uint64_t>& ids, uint64_t id)
+{
+    if(std::find(ids.begin(), ids.end(), id) == ids.end())
+    {
+        ids.push_back(id);
+    }
+}
+
 // Every process in the topology with where it ran and when, read off its event
-// tracks: all of them give its span, its queues give its kernel dispatches and
-// the GPUs those went to. Nothing here queries the trace.
+// tracks: all of them give its span, its dispatch queues give its kernel
+// dispatches and the GPUs those went to. Nothing here queries the trace.
 std::vector<ProcessPlacement>
 collect_process_placements(const AssistantToolContext& context)
 {
@@ -1418,14 +1508,15 @@ collect_process_placements(const AssistantToolContext& context)
             continue;
         }
         ProcessPlacement& placement = processes[found->second];
-        if(std::find(placement.files.begin(), placement.files.end(), track->instance_id) ==
-           placement.files.end())
-        {
-            placement.files.push_back(track->instance_id);
-        }
+        add_distinct(placement.files, track->file_id);
+        add_distinct(placement.captures, track->instance_id);
         extend_span(placement.has_events, placement.events_start_ns,
                     placement.events_end_ns, track->min_ts, track->max_ts);
-        if(track->topology.type != TrackInfo::TrackType::Queue)
+        // Allocations, copies and HIP events sit on queue tracks of their own.
+        // Taken for dispatches they would inflate the count, open the window at
+        // the first allocation, and list the CPU they ran on among the GPUs.
+        if(track->topology.type != TrackInfo::TrackType::Queue ||
+           track->operation_types.count(kRocProfVisDmOperationDispatch) == 0)
         {
             continue;
         }
@@ -1438,7 +1529,8 @@ collect_process_placements(const AssistantToolContext& context)
                          [track](const ProcessGpu& gpu) {
                              return gpu.id == track->topology.device_id;
                          }) != placement.gpus.end();
-        if(processor != nullptr && !listed)
+        if(processor != nullptr && processor->type == kRPVControllerProcessorTypeGPU &&
+           !listed)
         {
             ProcessGpu gpu;
             gpu.id    = track->topology.device_id;
@@ -1635,8 +1727,8 @@ FormatTraceOverview(const AssistantToolContext& context, size_t bin_count,
     }
 
     // Read before the histogram, because with several processes it changes what
-    // the histogram means: every file starts at its own zero, and a quiet opening
-    // is start-up rather than idle time.
+    // the histogram means: every capture starts at its own zero, and a quiet
+    // opening is start-up rather than idle time.
     if(assistant_trace_is_multi_process(context))
     {
         out << format_process_placements(collect_process_placements(context),
@@ -1790,7 +1882,7 @@ FormatTrackStatistics(const AssistantToolContext& context,
 // written to error_out.
 const SummaryInfo::AggregateMetrics*
 ResolveSummaryScope(const SummaryModel& model, const std::string& level_name, uint64_t id,
-                    std::string& error_out, bool multi_process)
+                    std::string& error_out)
 {
     const SummaryInfo::AggregateMetrics& summary = model.GetSummaryData();
     const SummaryInfo::AggregateMetrics* scope   = &summary;
@@ -1798,17 +1890,21 @@ ResolveSummaryScope(const SummaryModel& model, const std::string& level_name, ui
     {
         const rocprofvis_analysis_summary_aggregation_level_t level =
             SummaryLevelFromName(level_name);
-        if(level != kRPVAnalysisSummaryAggregationLevelTrace)
+        if(level == __kRPVAnalysisSummaryAggregationLevelLast)
+        {
+            scope = nullptr;
+        }
+        else if(level != kRPVAnalysisSummaryAggregationLevelTrace)
         {
             scope = FindSummaryScope(summary, level, id);
         }
         if(scope == nullptr)
         {
             std::ostringstream out;
-            if(!multi_process)
+            if(level == __kRPVAnalysisSummaryAggregationLevelLast)
             {
-                out << "No summary sub-metric with level=" << level_name << " id=" << id
-                    << ". Use a level and id from a sub_metrics list.\n";
+                out << "Unknown level '" << level_name
+                    << "'. Use trace, node, processor, process or thread.\n";
             }
             else if(id == INVALID_UINT64_INDEX)
             {
@@ -1823,7 +1919,7 @@ ResolveSummaryScope(const SummaryModel& model, const std::string& level_name, ui
                     << " id=" << quoted_id(id)
                     << ". Use a level and id from a sub_metrics list.\n";
             }
-            AppendSummarySubMetrics(out, model, summary, multi_process);
+            AppendSummarySubMetrics(out, model, summary);
             error_out = out.str();
         }
     }
@@ -1878,8 +1974,8 @@ SummaryScopeCriteria(const SummaryInfo::AggregateMetrics& scope)
     return criteria;
 }
 
-// One event family across scopes as format_scope_family lays it out, or nothing
-// when none of them has any.
+// One event family across the scopes that can hold it, as format_scope_family
+// lays it out, or nothing when none of them has any.
 std::string
 summary_family_across(const SummaryModel&                                      model,
                       const std::vector<const SummaryInfo::AggregateMetrics*>& scopes,
@@ -1887,14 +1983,22 @@ summary_family_across(const SummaryModel&                                      m
                       rocprofvis_analysis_summary_category_t category)
 {
     std::vector<RunCategoryFigures> families;
+    std::vector<std::string>        family_tags;
     families.reserve(scopes.size());
+    family_tags.reserve(scopes.size());
     bool any = false;
-    for(const SummaryInfo::AggregateMetrics* scope : scopes)
+    for(size_t s = 0; s < scopes.size(); ++s)
     {
-        families.push_back(summary_scope_figures(model, *scope, category));
+        if(!scope_holds_category(*scopes[s], category))
+        {
+            continue;
+        }
+        families.push_back(summary_scope_figures(model, *scopes[s], category));
+        family_tags.push_back(tags[s]);
         any = any || families.back().total_ns > 0;
     }
-    return any ? format_scope_family(label, tags, families, ASSISTANT_SIDE_BY_SIDE_NAMES)
+    return any ? format_scope_family(label, family_tags, families,
+                                     ASSISTANT_SIDE_BY_SIDE_NAMES)
                : std::string();
 }
 
@@ -1954,24 +2058,33 @@ append_process_gpu_summary(std::ostringstream& out, const AssistantToolContext& 
 
     // Collect resolved GPU scopes in first-seen order and list their user PIDs.
     std::vector<const SummaryInfo::AggregateMetrics*> gpu_scopes;
-    std::vector<std::string>                          gpu_tags;
-    std::ostringstream                                users;
+    std::vector<uint64_t>                             scope_ids;
     for(uint64_t id : gpu_ids)
     {
         const auto found = usage.find(id);
-        if(found == usage.end() || found->second.scope == nullptr)
+        if(found != usage.end() && found->second.scope != nullptr)
         {
-            continue;
+            gpu_scopes.push_back(found->second.scope);
+            scope_ids.push_back(id);
         }
-        const GpuUsage& device = found->second;
-        gpu_scopes.push_back(device.scope);
-        gpu_tags.push_back(summary_scope_tag(*device.scope));
-        users << "  " << gpu_tags.back() << ": id=" << quoted_id(id) << " used by";
-        for(size_t p = 0; p < device.pids.size(); ++p)
+    }
+    const std::vector<std::string> gpu_tags = summary_scope_tags(gpu_scopes);
+    const size_t       listed = std::min(gpu_scopes.size(), ASSISTANT_OVERVIEW_PROCESSES);
+    std::ostringstream users;
+    for(size_t g = 0; g < listed; ++g)
+    {
+        users << "  " << gpu_tags[g] << ": id=" << quoted_id(scope_ids[g]) << " used by";
+        const std::vector<uint64_t>& pids = usage[scope_ids[g]].pids;
+        for(size_t p = 0; p < pids.size(); ++p)
         {
-            users << (p == 0 ? " pid " : ", pid ") << device.pids[p];
+            users << (p == 0 ? " pid " : ", pid ") << pids[p];
         }
         users << "\n";
+    }
+    if(gpu_scopes.size() > listed)
+    {
+        users << "  ... " << (gpu_scopes.size() - listed)
+              << " more, still counted in every row below\n";
     }
     if(!gpu_scopes.empty())
     {
@@ -2003,34 +2116,29 @@ format_summary_level(const AssistantToolContext&                     context,
     if(scopes.empty())
     {
         out << "No " << SummaryLevelName(level) << " scopes in this summary.\n";
-        AppendSummarySubMetrics(out, model, summary, true);
+        AppendSummarySubMetrics(out, model, summary);
         return out.str();
     }
 
     // List each scope's short tag, quoted id, and label (capped for large jobs).
     out << "scope: every " << SummaryLevelName(level) << " side by side (" << scopes.size()
         << ")\n";
-    std::vector<std::string> tags;
-    tags.reserve(scopes.size());
-    for(size_t i = 0; i < scopes.size(); ++i)
+    const std::vector<std::string> tags = summary_scope_tags(scopes);
+    const size_t listed = std::min(scopes.size(), ASSISTANT_OVERVIEW_PROCESSES);
+    for(size_t i = 0; i < listed; ++i)
     {
-        tags.push_back(summary_scope_tag(*scopes[i]));
-        if(i >= ASSISTANT_OVERVIEW_PROCESSES)
-        {
-            continue;
-        }
         const TopologyNode* node = SummaryScopeNode(*scopes[i]);
-        out << "  " << tags.back() << ": id=" << quoted_id(node ? node->GetId() : 0)
-            << " " << SummaryScopeLabel(*scopes[i]);
+        out << "  " << tags[i] << ": id=" << quoted_id(node ? node->GetId() : 0) << " "
+            << SummaryScopeLabel(*scopes[i]);
         if(level != kRPVAnalysisSummaryAggregationLevelNode)
         {
             out << "  node=" << summary_scope_host(*scopes[i]);
         }
         out << "\n";
     }
-    if(scopes.size() > ASSISTANT_OVERVIEW_PROCESSES)
+    if(scopes.size() > listed)
     {
-        out << "  ... " << (scopes.size() - ASSISTANT_OVERVIEW_PROCESSES)
+        out << "  ... " << (scopes.size() - listed)
             << " more, still counted in every row below\n";
     }
 
@@ -2049,6 +2157,31 @@ format_summary_level(const AssistantToolContext&                     context,
     return out.str();
 }
 
+// Whether an id was passed but could not be read exactly, such as a long one sent
+// as a bare number, which is told apart from one that was left out.
+bool
+summary_id_is_unreadable(const jt::Json& args, uint64_t id)
+{
+    jt::Json& mutable_args = const_cast<jt::Json&>(args);
+    return id == INVALID_UINT64_INDEX && mutable_args.contains("id") &&
+           !mutable_args["id"].isNull();
+}
+
+// Leads a side-by-side reading that stands in for the one scope asked for, or
+// nothing when no id was passed.
+std::string
+unreadable_id_note(rocprofvis_analysis_summary_aggregation_level_t level,
+                   bool                                            id_unreadable)
+{
+    return id_unreadable
+               ? std::string("note: the id passed could not be read exactly, so this "
+                             "lists every ") +
+                     SummaryLevelName(level) +
+                     " instead. Pass an id as the quoted string a sub_metrics line "
+                     "prints.\n"
+               : std::string();
+}
+
 // Renders the summary scope get_summary was asked for: the trace when no level is
 // given, otherwise the sub-metric at that level and id. On a trace of several
 // processes a level without an id puts every scope of that level side by side.
@@ -2063,23 +2196,56 @@ FormatRequestedSummary(const AssistantToolContext& context, const std::string& l
     std::string text;
     if(multi_process && id == INVALID_UINT64_INDEX && is_side_by_side_level(level))
     {
-        if(id_unreadable)
-        {
-            text = std::string("note: the id passed could not be read exactly, so this "
-                               "lists every ") +
-                   SummaryLevelName(level) +
-                   " instead. Pass an id as the quoted string a sub_metrics line "
-                   "prints.\n";
-        }
-        return text + format_summary_level(context, level);
+        return unreadable_id_note(level, id_unreadable) +
+               format_summary_level(context, level);
     }
     const SummaryInfo::AggregateMetrics* scope =
-        ResolveSummaryScope(model, level_name, id, text, multi_process);
+        ResolveSummaryScope(model, level_name, id, text);
     if(scope)
     {
-        text = FormatSummaryScope(model, *scope, multi_process);
+        text = FormatSummaryScope(model, *scope);
     }
     return text;
+}
+
+// The event names a search means across several scopes: the exact name alone when
+// any scope lists it, otherwise every distinct name containing it, in first-seen
+// order. Settled for all the scopes at once, because matching each on its own
+// could set one operation in one process beside a different one in the next.
+std::vector<std::string>
+matching_event_names(const SummaryModel&                                      model,
+                     const std::vector<const SummaryInfo::AggregateMetrics*>& scopes,
+                     rocprofvis_analysis_summary_category_t                   category,
+                     const std::string&                                       name)
+{
+    const std::string        needle = Core::String::to_lower_copy(name);
+    std::vector<std::string> names;
+    for(const SummaryInfo::AggregateMetrics* scope : scopes)
+    {
+        const SummaryInfo::TopOpEvents* events = model.TopOpEvents(*scope, category);
+        if(events == nullptr)
+        {
+            continue;
+        }
+        for(const SummaryInfo::TopOpEvents::Event& event : events->top)
+        {
+            const std::string lowered = Core::String::to_lower_copy(event.name);
+            if(event.name == ASSISTANT_SUMMARY_REMAINDER_NAME ||
+               lowered.find(needle) == std::string::npos)
+            {
+                continue;
+            }
+            if(lowered == needle)
+            {
+                return { event.name };
+            }
+            if(std::find(names.begin(), names.end(), event.name) == names.end())
+            {
+                names.push_back(event.name);
+            }
+        }
+    }
+    return names;
 }
 
 // One name's figures at every scope of a level, side by side, so one kernel or
@@ -2090,20 +2256,57 @@ format_event_across_level(const SummaryModel&                             model,
                           rocprofvis_analysis_summary_category_t          category,
                           const std::string& category_name, const std::string& name)
 {
+    if(!level_holds_category(level, category))
+    {
+        return wrong_category_level_note(level, category);
+    }
+
     std::vector<const SummaryInfo::AggregateMetrics*> scopes;
     collect_summary_scopes(model.GetSummaryData(), level, scopes);
+    scopes.erase(std::remove_if(scopes.begin(), scopes.end(),
+                                [category](const SummaryInfo::AggregateMetrics* scope) {
+                                    return !scope_holds_category(*scope, category);
+                                }),
+                 scopes.end());
     std::ostringstream out;
     out << "scope: every " << SummaryLevelName(level) << " side by side (" << scopes.size()
         << ")\n";
     out << "category: " << category_name << "\n";
-    const std::string   needle = Core::String::to_lower_copy(name);
-    std::vector<double> averages;
-    for(const SummaryInfo::AggregateMetrics* scope : scopes)
+    if(scopes.empty())
     {
-        const SummaryInfo::TopOpEvents*        events = model.TopOpEvents(*scope, category);
-        const SummaryInfo::TopOpEvents::Event* exact  = nullptr;
-        const SummaryInfo::TopOpEvents::Event* partial = nullptr;
-        size_t                                 partials = 0;
+        out << "No " << SummaryLevelName(level) << " scopes carry " << category_name
+            << " events in this summary.\n";
+        return out.str();
+    }
+
+    const std::vector<std::string> names =
+        matching_event_names(model, scopes, category, name);
+    if(names.size() > 1)
+    {
+        out << "Several events match '" << name << "'; pass one of these exactly:\n";
+        const size_t shown = std::min(names.size(), ASSISTANT_SIDE_BY_SIDE_NAMES);
+        for(size_t n = 0; n < shown; ++n)
+        {
+            out << "  " << names[n] << "\n";
+        }
+        AppendOmittedNote(out, names.size(), shown);
+        return out.str();
+    }
+
+    if(names.empty())
+    {
+        out << "Not in any scope's top list. The summary keeps only the busiest names "
+               "per scope; call top_events category="
+            << SummaryCategoryTopEvents(category) << " to rank every name.\n";
+    }
+
+    const std::vector<std::string> tags = summary_scope_tags(scopes);
+    std::ostringstream             rows;
+    std::vector<double>            averages;
+    for(size_t s = 0; s < scopes.size(); ++s)
+    {
+        const SummaryInfo::TopOpEvents* events = model.TopOpEvents(*scopes[s], category);
+        const SummaryInfo::TopOpEvents::Event* match     = nullptr;
         bool                                   truncated = false;
         if(events != nullptr)
         {
@@ -2112,43 +2315,31 @@ format_event_across_level(const SummaryModel&                             model,
                 if(event.name == ASSISTANT_SUMMARY_REMAINDER_NAME)
                 {
                     truncated = true;
-                    continue;
                 }
-                const std::string lowered = Core::String::to_lower_copy(event.name);
-                if(exact == nullptr && lowered == needle)
+                else if(!names.empty() && event.name == names.front())
                 {
-                    exact = &event;
-                }
-                if(lowered.find(needle) != std::string::npos)
-                {
-                    partial = &event;
-                    ++partials;
+                    match = &event;
                 }
             }
         }
-        const SummaryInfo::TopOpEvents::Event* match =
-            exact != nullptr ? exact : (partials == 1 ? partial : nullptr);
-        out << "  " << summary_scope_tag(*scope) << ": ";
+        rows << "  " << tags[s] << ": ";
         if(match != nullptr)
         {
-            AppendSummaryEvent(out, *match, true);
+            AppendSummaryEvent(rows, *match, true);
             averages.push_back(
                 match->metrics[kRPVAnalysisSummaryTopEventMetricDurationAvg].numeric.dbl);
         }
-        else if(partials > 1)
-        {
-            out << "several names match '" << name << "'; pass the exact name";
-        }
         else if(truncated)
         {
-            out << "not among this scope's top names - it may be inside its Others row";
+            rows << "not among this scope's top names - it may be inside its Others row";
         }
         else
         {
-            out << "none";
+            rows << "none";
         }
-        out << "\n";
+        rows << "\n";
     }
+    // Ahead of the rows, so a listing too long for one reply keeps it.
     if(averages.size() > 1)
     {
         const auto [smallest, largest] =
@@ -2161,6 +2352,7 @@ format_event_across_level(const SummaryModel&                             model,
             out << buffer;
         }
     }
+    out << rows.str();
     return out.str();
 }
 
@@ -2335,12 +2527,7 @@ BuildAssistantBriefing(const AssistantToolContext& context)
     // knowing there are several changes how every timestamp reads.
     if(assistant_trace_is_multi_process(context))
     {
-        const std::vector<ProcessPlacement> processes =
-            collect_process_placements(context);
-        const size_t files = count_process_files(processes);
-        out << "processes: " << processes.size() << " on " << topology.NodeCount()
-            << (topology.NodeCount() == 1 ? " node" : " nodes") << ", from " << files
-            << (files == 1 ? " file" : " files")
+        out << format_process_totals(collect_process_placements(context))
             << ". trace_overview lists where each one ran and when.\n";
     }
 
@@ -2569,12 +2756,8 @@ ToolGetSummary(const AssistantToolContext& context, const jt::Json& args,
                    ASSISTANT_DEFAULT_ROW_LIMIT);
     summary_fetch.summary_level = JsonUtils::GetString(args, "level", "");
     summary_fetch.summary_id    = JsonU64(args, "id", INVALID_UINT64_INDEX);
-    // An id that was passed but could not be read exactly, such as a long one
-    // sent as a bare number, is told apart from one that was left out.
-    jt::Json& mutable_args = const_cast<jt::Json&>(args);
     summary_fetch.summary_id_unreadable =
-        mutable_args.contains("id") && !mutable_args["id"].isNull() &&
-        summary_fetch.summary_id == INVALID_UINT64_INDEX;
+        summary_id_is_unreadable(args, summary_fetch.summary_id);
     if(context.data_provider->IsRequestPending(DataProvider::SUMMARY_REQUEST_ID))
     {
         return PendingResult(DataProvider::SUMMARY_REQUEST_ID, summary_fetch,
@@ -2793,8 +2976,7 @@ ToolEventInstances(const AssistantToolContext& context, const jt::Json& args,
         std::string         scope_error;
         const SummaryInfo::AggregateMetrics* scope =
             ResolveSummaryScope(model, JsonUtils::GetString(args, "level", ""),
-                                JsonU64(args, "id", INVALID_UINT64_INDEX), scope_error,
-                                assistant_trace_is_multi_process(context));
+                                JsonU64(args, "id", INVALID_UINT64_INDEX), scope_error);
         if(scope == nullptr)
         {
             return DoneResult(scope_error, "Unknown summary scope");
@@ -2885,12 +3067,13 @@ ToolSummaryEventMetrics(const AssistantToolContext& context, const jt::Json& arg
     else if(multi_process && !name.empty() && id == INVALID_UINT64_INDEX &&
             is_side_by_side_level(level))
     {
-        out << format_event_across_level(model, level, category, category_name, name);
+        out << unreadable_id_note(level, summary_id_is_unreadable(args, id))
+            << format_event_across_level(model, level, category, category_name, name);
     }
     else
     {
         const SummaryInfo::AggregateMetrics* scope =
-            ResolveSummaryScope(model, level_name, id, error, multi_process);
+            ResolveSummaryScope(model, level_name, id, error);
         if(scope == nullptr)
         {
             out << error;
@@ -2900,7 +3083,11 @@ ToolSummaryEventMetrics(const AssistantToolContext& context, const jt::Json& arg
             const SummaryInfo::TopOpEvents* events = model.TopOpEvents(*scope, category);
             out << "scope: " << SummaryScopeLabel(*scope) << "\n";
             out << "category: " << category_name << "\n";
-            if(events == nullptr || events->top.empty())
+            if(!scope_holds_category(*scope, category))
+            {
+                out << wrong_category_level_note(scope->type, category);
+            }
+            else if(events == nullptr || events->top.empty())
             {
                 out << "No " << category_name << " events at this scope.";
             }
@@ -2970,8 +3157,7 @@ ToolSummaryCounterStats(const AssistantToolContext& context, const jt::Json& arg
     {
         const SummaryInfo::AggregateMetrics* scope =
             ResolveSummaryScope(model, JsonUtils::GetString(args, "level", ""),
-                                JsonU64(args, "id", INVALID_UINT64_INDEX), error,
-                                assistant_trace_is_multi_process(context));
+                                JsonU64(args, "id", INVALID_UINT64_INDEX), error);
         if(scope == nullptr)
         {
             out << error;
@@ -3234,9 +3420,9 @@ ToolTrackStatistics(const AssistantToolContext& context, const jt::Json& args,
     double      end_ns   = 0.0;
     std::string scope    = WindowFromArgs(context, args, start_ns, end_ns);
     // With several processes most of the trace span is time a queue's process
-    // was still starting or had already finished - every file begins at its own
+    // was still starting or had already finished - every capture begins at its own
     // zero and the trace runs as long as the longest - so a queue asked about
-    // without a window is measured over its own dispatches instead.
+    // without a window is measured over its own events instead.
     jt::Json&  mutable_args = const_cast<jt::Json&>(args);
     const bool window_given =
         (mutable_args.contains("start_ns") && !mutable_args["start_ns"].isNull()) ||
@@ -3251,7 +3437,7 @@ ToolTrackStatistics(const AssistantToolContext& context, const jt::Json& args,
         end_ns   = track->max_ts;
         scope    = "window_ns: " + nanosecond_to_str(start_ns) + " .. " +
                 nanosecond_to_str(end_ns) +
-                " (this queue's first to last dispatch - pass start_ns/end_ns for another "
+                " (this queue's first to last event - pass start_ns/end_ns for another "
                 "window)\n";
     }
 

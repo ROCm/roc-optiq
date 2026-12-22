@@ -191,14 +191,21 @@ listed_row_text(const ScopeNameRow& row, const std::vector<std::string>& tags,
     }
     else if(lowest_bound)
     {
-        // The smallest true total is at most the tightest bound, so the spread
-        // is at least the largest listed total over it.
-        const uint64_t largest =
-            totals.empty() ? 0 : *std::max_element(totals.begin(), totals.end());
-        if(*lowest_bound > 0 && largest > *lowest_bound)
+        // The smallest true total is at most the tightest Others bound or the
+        // smallest listed scope, whichever is lower, so the spread is at least
+        // the largest listed total over that upper bound.
+        uint64_t upper_min = *lowest_bound;
+        uint64_t largest   = 0;
+        if(!totals.empty())
+        {
+            const auto bounds = std::minmax_element(totals.begin(), totals.end());
+            upper_min         = std::min(upper_min, *bounds.first);
+            largest           = *bounds.second;
+        }
+        if(upper_min > 0 && largest > upper_min)
         {
             text += " max/min>=" + format_ratio(static_cast<double>(largest) /
-                                                static_cast<double>(*lowest_bound));
+                                                static_cast<double>(upper_min));
         }
     }
     else
@@ -217,12 +224,30 @@ listed_row_text(const ScopeNameRow& row, const std::vector<std::string>& tags,
     return text;
 }
 
-// Formats one process's line: host, GPUs (noting any shared by other PIDs),
+// Distinct values of one id list across the processes.
+size_t
+count_distinct(const std::vector<ProcessPlacement>& processes,
+               std::vector<uint64_t> ProcessPlacement::* ids)
+{
+    std::set<uint64_t> distinct;
+    for(const ProcessPlacement& process : processes)
+    {
+        const std::vector<uint64_t>& values = process.*ids;
+        distinct.insert(values.begin(), values.end());
+    }
+    return distinct.size();
+}
+
+// The processes that dispatched to each GPU. Processes rather than pids, since
+// two containers on one host can hand out the same pid.
+using gpu_users_t = std::unordered_map<uint64_t, std::vector<const ProcessPlacement*>>;
+
+// Formats one process's line: host, GPUs (noting any other processes share),
 // dispatch count, event span, and pre-dispatch start-up time.
 void
-append_process_placement_row(
-    std::ostringstream& out, size_t index, const ProcessPlacement& process,
-    const std::unordered_map<uint64_t, std::vector<uint64_t>>& pids_by_gpu)
+append_process_placement_row(std::ostringstream& out, size_t index,
+                             const ProcessPlacement& process,
+                             const gpu_users_t&      gpu_users)
 {
     out << "  " << (index + 1) << ". pid=" << process.pid << " node=" << process.node
         << " gpus=";
@@ -234,17 +259,17 @@ append_process_placement_row(
     {
         const ProcessGpu& gpu = process.gpus[g];
         out << (g == 0 ? "" : ",") << gpu.label;
-        const auto found = pids_by_gpu.find(gpu.id);
-        if(found == pids_by_gpu.end())
+        const auto found = gpu_users.find(gpu.id);
+        if(found == gpu_users.end())
         {
             continue;
         }
         bool shared = false;
-        for(uint64_t pid : found->second)
+        for(const ProcessPlacement* user : found->second)
         {
-            if(pid != process.pid)
+            if(user != &process)
             {
-                out << (shared ? ", pid " : " (shared with pid ") << pid;
+                out << (shared ? ", pid " : " (shared with pid ") << user->pid;
                 shared = true;
             }
         }
@@ -272,17 +297,20 @@ append_process_placement_row(
     out << "\n";
 }
 
-// Appends the caveats that keep per-file clocks, start-up windows, and
-// GPU-level kernel roll-ups from being misread as skew or idle time.
+// Appends the caveats that keep per-capture clocks, start-up windows, and
+// GPU-level kernel roll-ups from being misread as skew or idle time. The clocks
+// are re-based per capture and not per file, so a merged file needs the first too.
 void
-append_process_placement_notes(std::ostringstream& out, size_t files, bool any_dispatches)
+append_process_placement_notes(std::ostringstream& out, size_t captures,
+                               bool any_dispatches)
 {
-    if(files > 1)
+    if(captures > 1)
     {
-        out << "note: each file's timeline starts at that file's own first event, so the "
-               "clocks of processes from different files are not lined up: the same "
-               "timestamp in two files is not the same instant, even on one node, and "
-               "trace_duration_ns is the span of the longest single file. Compare "
+        out << "note: these processes come from " << captures
+            << " separate captures, and each capture's timeline starts at its own first "
+               "event, so their clocks are not lined up: the same timestamp in two "
+               "captures is not the same instant, even on one node, and "
+               "trace_duration_ns is the span of the longest single capture. Compare "
                "processes by durations, call counts and time per call. Never read an "
                "offset between their starts or ends as skew or waiting, and never pair a "
                "gap in one process with work in another by timestamp.\n";
@@ -332,17 +360,45 @@ append_compact_scope_row(std::ostringstream& out, ScopeNameRow& row,
     }
 }
 
+// Whether tag already carries host as its name or "host:" prefix.
+bool
+tag_has_host_prefix(std::string_view tag, std::string_view host)
+{
+    return host.empty() || tag == host ||
+           (tag.size() > host.size() && tag[host.size()] == ':' &&
+            tag.compare(0, host.size(), host) == 0);
+}
+
 }  // namespace
 
-size_t
-count_process_files(const std::vector<ProcessPlacement>& processes)
+std::string
+format_process_totals(const std::vector<ProcessPlacement>& processes)
 {
-    std::set<uint64_t> files;
+    std::set<std::string_view> nodes;
     for(const ProcessPlacement& process : processes)
     {
-        files.insert(process.files.begin(), process.files.end());
+        nodes.insert(process.node);
     }
-    return files.size();
+    const size_t files    = count_distinct(processes, &ProcessPlacement::files);
+    const size_t captures = count_distinct(processes, &ProcessPlacement::captures);
+
+    std::ostringstream out;
+    out << "processes: " << processes.size() << " on " << nodes.size()
+        << (nodes.size() == 1 ? " node" : " nodes");
+    if(files > 0)
+    {
+        out << ", from " << files << (files == 1 ? " file" : " files");
+        // One capture per file is the usual case and goes without saying.
+        if(captures > files)
+        {
+            out << " holding " << captures << " captures";
+        }
+    }
+    else if(captures > 0)
+    {
+        out << ", from " << captures << (captures == 1 ? " capture" : " captures");
+    }
+    return out.str();
 }
 
 std::string
@@ -355,10 +411,10 @@ format_process_placements(const std::vector<ProcessPlacement>& processes, size_t
     };
     // The display limit applies to the process list, not to the node counts
     // or the list of processes sharing a GPU. Preserve first-seen node order.
-    std::vector<std::string_view>                       nodes;
-    std::unordered_map<std::string_view, NodeUsage>     usage;
-    std::unordered_map<uint64_t, std::vector<uint64_t>> pids_by_gpu;
-    bool                                                any_dispatches = false;
+    std::vector<std::string_view>                   nodes;
+    std::unordered_map<std::string_view, NodeUsage> usage;
+    gpu_users_t                                     gpu_users;
+    bool                                            any_dispatches = false;
     for(const ProcessPlacement& process : processes)
     {
         NodeUsage& node = usage[process.node];
@@ -370,26 +426,19 @@ format_process_placements(const std::vector<ProcessPlacement>& processes, size_t
         for(const ProcessGpu& gpu : process.gpus)
         {
             node.gpus.insert(gpu.id);
-            pids_by_gpu[gpu.id].push_back(process.pid);
+            gpu_users[gpu.id].push_back(&process);
         }
         any_dispatches = any_dispatches || process.has_dispatches;
     }
-    const size_t files = count_process_files(processes);
 
     // Header summary and capped per-process lines.
     std::ostringstream out;
-    out << "processes: " << processes.size() << " on " << nodes.size()
-        << (nodes.size() == 1 ? " node" : " nodes");
-    if(files > 0)
-    {
-        out << ", from " << files << (files == 1 ? " file" : " files");
-    }
-    out << "\n";
+    out << format_process_totals(processes) << "\n";
 
     const size_t shown = std::min(processes.size(), limit);
     for(size_t i = 0; i < shown; ++i)
     {
-        append_process_placement_row(out, i, processes[i], pids_by_gpu);
+        append_process_placement_row(out, i, processes[i], gpu_users);
     }
     if(processes.size() > shown)
     {
@@ -407,8 +456,43 @@ format_process_placements(const std::vector<ProcessPlacement>& processes, size_t
     }
     out << "\n";
 
-    append_process_placement_notes(out, files, any_dispatches);
+    append_process_placement_notes(
+        out, count_distinct(processes, &ProcessPlacement::captures), any_dispatches);
     return out.str();
+}
+
+std::vector<std::string>
+unique_scope_tags(std::vector<std::string> tags, const std::vector<std::string>& hosts)
+{
+    std::unordered_map<std::string, size_t> uses;
+    for(const std::string& tag : tags)
+    {
+        ++uses[tag];
+    }
+    const size_t hosted = std::min(tags.size(), hosts.size());
+    for(size_t i = 0; i < hosted; ++i)
+    {
+        if(uses[tags[i]] > 1 && !tag_has_host_prefix(tags[i], hosts[i]))
+        {
+            tags[i] = hosts[i] + ":" + tags[i];
+        }
+    }
+
+    uses.clear();
+    for(const std::string& tag : tags)
+    {
+        ++uses[tag];
+    }
+    std::unordered_map<std::string, size_t> numbered;
+    for(std::string& tag : tags)
+    {
+        if(uses[tag] > 1)
+        {
+            const size_t ordinal = ++numbered[tag];
+            tag += "#" + std::to_string(ordinal);
+        }
+    }
+    return tags;
 }
 
 std::string

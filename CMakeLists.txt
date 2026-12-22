@@ -572,12 +572,13 @@ if(BUILD_TESTING)
     target_link_libraries(${MARKDOWN_TEST_NAME} PRIVATE imgui Catch2::Catch2WithMain)
     add_test(NAME ${MARKDOWN_TEST_NAME} COMMAND ${MARKDOWN_TEST_NAME})
 
-    # The trace link store, the run diff behind compare_traces, and what of an
-    # endpoint URL may be saved need no GPU, trace, UI, endpoint, or feature
-    # define, so every test build covers them.
+    # The trace link store, the run diff behind compare_traces, the side-by-side
+    # process views, and what of an endpoint URL may be saved need no GPU, trace,
+    # UI, endpoint, or feature define, so every test build covers them.
     set(ASSISTANT_TEST_NAME ${TARGET_NAME}-assistant-tests)
     add_executable(${ASSISTANT_TEST_NAME}
         src/view/test/rocprofvis_ai_assistant_tests.cpp
+        src/view/src/agenticprofiling/rocprofvis_ai_process_view.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_compare.cpp
         src/view/src/agenticprofiling/rocprofvis_ai_trace_links.cpp
         src/view/src/rocprofvis_assistant_url.cpp

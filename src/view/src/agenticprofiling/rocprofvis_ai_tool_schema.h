@@ -35,9 +35,9 @@ namespace View
 // answering that with "unknown tool" costs a round for nothing.
 jt::Json BuildAssistantToolsJson(bool is_compute);
 
-// The system set for a trace of several processes: the same tools, with
-// summary ids sent back as quoted strings and the side-by-side readings of a
-// summary level. A trace of one process keeps BuildAssistantToolsJson(false).
+// The system set for a trace of several processes: the same tools, adding the
+// side-by-side readings of a summary level and the per-queue window note on
+// track_statistics. A trace of one process keeps BuildAssistantToolsJson(false).
 jt::Json
 build_assistant_multi_process_tools_json();
 

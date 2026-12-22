@@ -174,27 +174,21 @@ AddTraceParam(jt::Json& params)
              "instead of this one. Omit to read this trace.");
 }
 
-// A summary id parameter: where the id comes from, then on a trace of several
-// processes how to send it back and what leaving it out does there.
+// A summary id parameter: always a quoted string because node hashes and
+// second-file instance bits both sit above what a JSON integer holds, plus what
+// omitting it does on a trace of several processes.
 void
 add_summary_id_param(jt::Json& params, const char* source, bool multi_process,
                      const char* when_omitted)
 {
-    std::string description = source;
-    if(multi_process)
+    std::string description =
+        std::string(source) + ", passed as the quoted string that line prints.";
+    if(multi_process && when_omitted != nullptr)
     {
-        description += ", passed as the quoted string that line prints.";
-        if(when_omitted != nullptr)
-        {
-            description += " ";
-            description += when_omitted;
-        }
+        description += " ";
+        description += when_omitted;
     }
-    else
-    {
-        description += ".";
-    }
-    AddParam(params, "id", multi_process ? "string" : "integer", description.c_str());
+    AddParam(params, "id", "string", description.c_str());
 }
 
 }  // namespace
@@ -237,10 +231,10 @@ namespace
 // the model gets about what each tool is for. Reads nothing but these
 // literals, which is what lets the result be built once and shared.
 //
-// A trace of several processes gets summary ids as quoted strings, because a
-// second file's ids carry instance bits past what a JSON integer holds, and the
-// side-by-side readings of a summary level. A trace of one process gets the
-// schema it always had, word for word.
+// Summary ids are quoted strings in both schemas, because node hashes and
+// second-file instance bits both sit past what a JSON number holds exactly.
+// A trace of several processes additionally gets the side-by-side readings of
+// a summary level and the per-queue window note on track_statistics.
 jt::Json
 MakeAssistantToolsJson(bool multi_process)
 {
@@ -472,7 +466,7 @@ MakeAssistantToolsJson(bool multi_process)
             "track. Answers \"how busy was this GPU\" and \"how hot did it get\".") +
         (multi_process ? " On a trace with several processes, a queue asked about "
                          "without a window or selection is measured from its first "
-                         "dispatch to its last."
+                         "event to its last."
                        : "");
     AddTool(tools, 9, "track_statistics", track_stats_description.c_str(),
             track_stats_params);

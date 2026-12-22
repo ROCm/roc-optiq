@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // Ask Optiq logic that needs no trace, UI, or endpoint: how the link store
-// survives its file, the run diff behind compare_traces, and what of an
-// endpoint URL may be saved.
+// survives its file, the run diff behind compare_traces, how the processes of
+// one trace are set side by side, and what of an endpoint URL may be saved.
 
+#include "agenticprofiling/rocprofvis_ai_process_view.h"
 #include "agenticprofiling/rocprofvis_ai_trace_compare.h"
 #include "agenticprofiling/rocprofvis_ai_trace_links.h"
 #include "rocprofvis_assistant_url.h"
@@ -81,6 +82,26 @@ bool
 Contains(const std::string& text, const std::string& needle)
 {
     return text.find(needle) != std::string::npos;
+}
+
+// A process that started up for 400 ns before its kernels ran on one GPU.
+ProcessPlacement
+make_placement(uint64_t pid, const std::string& node, uint64_t gpu_id, uint64_t file,
+               uint64_t capture)
+{
+    ProcessPlacement placement;
+    placement.pid               = pid;
+    placement.node              = node;
+    placement.gpus              = { { gpu_id, "GPU0" } };
+    placement.files             = { file };
+    placement.captures          = { capture };
+    placement.dispatches        = 10;
+    placement.has_events        = true;
+    placement.events_end_ns     = 900.0;
+    placement.has_dispatches    = true;
+    placement.dispatch_start_ns = 400.0;
+    placement.dispatch_end_ns   = 800.0;
+    return placement;
 }
 
 }  // namespace
@@ -398,6 +419,153 @@ TEST_CASE("A family neither run has says so", "[assistant][compare]")
     RunCategoryFigures empty;
     CHECK(FormatRunCategory("memory_ops", empty, empty, 10) ==
           "memory_ops: none in either run\n");
+}
+
+TEST_CASE("Process totals count files and captures apart", "[assistant][processes]")
+{
+    CHECK(format_process_totals(
+              { make_placement(10, "a", 1, 0, 0), make_placement(11, "b", 2, 1, 1) }) ==
+          "processes: 2 on 2 nodes, from 2 files");
+    // Two ranks merged into one file are still two captures.
+    CHECK(format_process_totals(
+              { make_placement(10, "a", 1, 0, 0), make_placement(11, "a", 2, 0, 1) }) ==
+          "processes: 2 on 1 node, from 1 file holding 2 captures");
+    // Captures without file ids still read cleanly.
+    ProcessPlacement no_files = make_placement(10, "a", 1, 0, 0);
+    no_files.files.clear();
+    CHECK(format_process_totals({ no_files }) ==
+          "processes: 1 on 1 node, from 1 capture");
+}
+
+TEST_CASE("The clock warning follows captures rather than files",
+          "[assistant][processes]")
+{
+    const std::string merged = format_process_placements(
+        { make_placement(10, "a", 1, 0, 0), make_placement(11, "a", 2, 0, 1) }, 16);
+    CHECK(Contains(merged, "2 separate captures"));
+    // Processes of one capture share a clock, so their timestamps do line up.
+    const std::string together = format_process_placements(
+        { make_placement(10, "a", 1, 0, 0), make_placement(11, "a", 2, 0, 0) }, 16);
+    CHECK_FALSE(Contains(together, "separate captures"));
+}
+
+TEST_CASE("A process line gives its dispatch window and start-up",
+          "[assistant][processes]")
+{
+    const std::string text =
+        format_process_placements({ make_placement(10, "a", 1, 0, 0) }, 16);
+    CHECK(Contains(text, "1. pid=10 node=a gpus=GPU0 dispatches=10 events_ns=0..900 "
+                         "dispatch_window_ns=400..800 before_first_dispatch_ns=400\n"));
+}
+
+TEST_CASE("Processes sharing a GPU are named even with equal pids",
+          "[assistant][processes]")
+{
+    const std::string text = format_process_placements(
+        { make_placement(37, "a", 1, 0, 0), make_placement(37, "a", 1, 1, 1) }, 16);
+    CHECK(Contains(text, "1. pid=37 node=a gpus=GPU0 (shared with pid 37)"));
+    CHECK(Contains(text, "2. pid=37 node=a gpus=GPU0 (shared with pid 37)"));
+    CHECK(Contains(text, "gpus_per_node: a 1 GPU for 2 processes"));
+}
+
+TEST_CASE("The process limit shortens the list and not the counts",
+          "[assistant][processes]")
+{
+    const std::string text = format_process_placements(
+        { make_placement(10, "a", 1, 0, 0), make_placement(11, "a", 2, 1, 1),
+          make_placement(12, "a", 1, 2, 2) },
+        2);
+    CHECK(Contains(text, "processes: 3 on 1 node, from 3 files"));
+    CHECK(Contains(text, "pid=10 node=a gpus=GPU0 (shared with pid 12)"));
+    CHECK_FALSE(Contains(text, "3. pid=12"));
+    CHECK(Contains(text, "... 1 more processes not listed"));
+    CHECK(Contains(text, "a 2 GPUs for 3 processes"));
+}
+
+TEST_CASE("Tags that repeat are led by their host, then numbered",
+          "[assistant][processes]")
+{
+    CHECK(unique_scope_tags({ "37", "37", "41" }, { "a", "b", "a" }) ==
+          std::vector<std::string>{ "a:37", "b:37", "41" });
+    CHECK(unique_scope_tags({ "37", "37" }, { "a", "a" }) ==
+          std::vector<std::string>{ "a:37#1", "a:37#2" });
+    // A GPU's tag carries its host already.
+    CHECK(unique_scope_tags({ "a:GPU0", "a:GPU0" }, { "a", "a" }) ==
+          std::vector<std::string>{ "a:GPU0#1", "a:GPU0#2" });
+    // A host that happens to be a leading substring without ":" is not a prefix.
+    CHECK(unique_scope_tags({ "100", "100" }, { "1", "2" }) ==
+          std::vector<std::string>{ "1:100", "2:100" });
+    // An empty host falls straight through to numbering.
+    CHECK(unique_scope_tags({ "37", "37" }, { "", "" }) ==
+          std::vector<std::string>{ "37#1", "37#2" });
+    CHECK(unique_scope_tags({ "10", "11" }, { "a", "b" }) ==
+          std::vector<std::string>{ "10", "11" });
+}
+
+TEST_CASE("Scopes side by side say how far apart a name is", "[assistant][processes]")
+{
+    const std::string text =
+        format_scope_family("kernels", { "r0", "r1" },
+                            { Category({ { "k", 300, 3 }, { "only_r0", 50, 1 } }, false),
+                              Category({ { "k", 100, 1 } }, false) },
+                            12);
+    CHECK(Contains(text, "kernels total_ns by scope: r0=350 r1=100 max/min=3.50x"));
+    // Three times the calls at the same cost each: the total alone would mislead.
+    CHECK(Contains(text, "k: r0=3/300 r1=1/100 max/min=3.00x per_call max/min=1.00x"));
+    CHECK(Contains(text, "only_r0: r0=1/50 r1=-  none in r1"));
+}
+
+TEST_CASE("A name inside a scope's Others row is bounded, not missing",
+          "[assistant][processes]")
+{
+    RunCategoryFigures cut_short = Category({ { "big", 900, 9 } }, true);
+    cut_short.total_ns += 40;
+    const std::string text = format_scope_family(
+        "thread_ops", { "r0", "r1" },
+        { Category({ { "big", 900, 9 }, { "commit", 400, 4 } }, false), cut_short }, 12);
+    CHECK(Contains(text, "commit: r0=4/400 r1=<=40 max/min>=10.00x"));
+
+    // A listed scope smaller than the Others remainder tightens the lower bound.
+    RunCategoryFigures large_remainder = Category({ { "big", 900, 9 } }, true);
+    large_remainder.total_ns += 500;
+    const std::string tightened = format_scope_family(
+        "thread_ops", { "r0", "r1", "r2" },
+        { Category({ { "big", 900, 9 }, { "commit", 100, 1 } }, false),
+          Category({ { "big", 900, 9 }, { "commit", 10, 1 } }, false), large_remainder },
+        12);
+    CHECK(Contains(tightened, "commit: r0=1/100 r1=1/10 r2=<=500 max/min>=10.00x"));
+}
+
+TEST_CASE("Many scopes are reduced to the smallest, median and largest",
+          "[assistant][processes]")
+{
+    std::vector<std::string>        tags;
+    std::vector<RunCategoryFigures> families;
+    for(uint64_t rank = 1; rank <= 9; ++rank)
+    {
+        tags.push_back("r" + std::to_string(rank));
+        families.push_back(Category({ { "k", rank * 100, 2 } }, false));
+    }
+    families[0]            = Category({ { "other", 5, 1 } }, false);
+    families[1]            = Category({ { "other", 5, 1 } }, true);
+    const std::string text = format_scope_family("kernels", tags, families, 12);
+    CHECK(Contains(text, "k: listed by 7 of 9 scopes; min=2/300 (r3) median_total_ns=600 "
+                         "max=2/900 (r9) max/min=3.00x  none in 1 scopes  unknown in 1 "
+                         "(inside Others)"));
+}
+
+TEST_CASE("Side-by-side names keep to the limit, busiest first", "[assistant][processes]")
+{
+    const std::string text = format_scope_family(
+        "kernels", { "r0", "r1" },
+        { Category({ { "small", 10, 1 }, { "large", 900, 1 } }, false),
+          Category({ { "middle", 500, 1 } }, false) },
+        2);
+    CHECK(text.find("  large:") < text.find("  middle:"));
+    CHECK_FALSE(Contains(text, "  small:"));
+    CHECK(Contains(text, "... 1 more names not shown"));
+    CHECK(format_scope_family("kernels", { "r0" }, { RunCategoryFigures() }, 2) ==
+          "kernels: none at any of these scopes\n");
 }
 
 TEST_CASE("A saved endpoint URL drops userinfo and a fragment", "[assistant][url]")

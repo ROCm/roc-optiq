@@ -339,7 +339,7 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
  *
  * Several processes are usually the ranks of one job, and the data model reads
  * them in a way that misleads a model trained on single-process timelines:
- * every file is placed from its own first event, so cross-process timestamps
+ * every capture is placed from its own first event, so cross-process timestamps
  * are not instants, and each process spends its opening in start-up, which
  * the histogram shows as idle. Kernel and copy time is summed per GPU, not per
  * process. The diagnosis is mostly in how the ranks differ, which is what the
@@ -350,10 +350,11 @@ constexpr const char* ASSISTANT_MULTI_PROCESS_PROMPT =
     "ranks of one job, often spread over several nodes - and trace_overview "
     "lists every one under processes: its node, the GPUs it dispatched to, and "
     "when it ran. Read that before the histogram, because three things change.\n"
-    "Clocks. When the processes come from several files, each file's timeline "
-    "starts at its own first event, so the same timestamp in two processes is "
-    "not the same instant, even on one node; the processes block says when this "
-    "applies. Compare processes by durations, call counts and time per call. "
+    "Clocks. When the processes were captured separately, as ranks usually are, "
+    "each capture's timeline starts at its own first event, so the same "
+    "timestamp in two processes is not the same instant, even on one node or in "
+    "one file; the processes block says when this applies. Compare processes by "
+    "durations, call counts and time per call. "
     "Never call something skew, a stagger or a wait because one process started "
     "or finished before another, and never pair a gap in one process with work "
     "in another by timestamp. Durations can still show who waits for whom: a "
@@ -364,9 +365,10 @@ constexpr const char* ASSISTANT_MULTI_PROCESS_PROMPT =
     "setting up, or not being recorded at all - captures are often paused until "
     "a warm-up ends - so the quiet opening of the histogram is not a GPU waiting "
     "on the host, and the trace span is not how long any GPU was busy. Judge how "
-    "busy a GPU was inside its process's dispatch window - track_statistics on a "
-    "queue measures exactly that when given no window - and never report that "
-    "opening as idle time.\n"
+    "busy a GPU was inside its process's dispatch window, and never report that "
+    "opening as idle time. track_statistics given no window measures a queue "
+    "over its own first to last event; when a process has several queues, pass "
+    "its dispatch_window_ns so they are all judged over the same time.\n"
     "Ranks should look alike. Processes running the same program normally do "
     "the same work, so the differences between them are the findings: one "
     "process doing more GPU or host work than its peers while they wait for it "

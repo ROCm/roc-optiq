@@ -3,8 +3,6 @@
 
 #pragma once
 
-#include "json.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -12,6 +10,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include "json.h"
 
 namespace httplib
 {

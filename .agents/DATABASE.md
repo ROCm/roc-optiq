@@ -1397,7 +1397,10 @@ The `Aggregation` struct (in the same header) holds the running
 state for SQL-style `Count/Sum/Avg/Min/Max` over groups:
 `column_def`, `agg_params`, `aggregation_maps`, `result`,
 `sort_order`, and a per-aggregation `StringTable` for interning
-group keys.
+group keys. The maps are keyed by `(GuidIndex, value)`, because a string or
+kernel id only means something in the database instance it came from: two
+rank files can number the same kernel differently. `FinalizeAggregation`
+then merges the groups that resolve to one name.
 
 `MergedColumnDef` lets a single logical column store different types
 per operation (e.g. "duration" is `uint64_t` for events but

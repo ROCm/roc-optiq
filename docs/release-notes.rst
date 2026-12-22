@@ -3,7 +3,7 @@
    :keywords: ROCm Optiq, release notes, ROCm
 
 ***********************************************
-ROCm Optiq 1.2.0 release notes
+ROCm Optiq 1.3.0 release notes
 ***********************************************
 
 These release notes describe notable changes since the previous ROCm Optiq release.
@@ -11,80 +11,48 @@ These release notes describe notable changes since the previous ROCm Optiq relea
 Release highlights
 ==================
 
-This release expands trace summary, compute comparison, and trace-format support. It also includes fixes for duration reporting, tables, trace data, and packaging.
+This release introduces profiler launch, remote file access, and Ask Optiq as Tech Preview features. It also adds track decorators, new ISA View metrics, and roofline and memory chart improvements.
 
 Added
 =====
 
+Tech Preview
+------------
+
+The functionality of these features might change.
+
+* **Profiler launch**: Launch ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK on the local computer or on a remote host over SSH, and open the resulting trace or analysis data.
+* **Remote file access**: Browse and open files on a remote host over SSH, choose where downloaded files are saved, and cancel downloads.
+* **Ask Optiq**: Ask questions about a ROCm Systems Profiler or ROCprofiler-SDK trace and change the view from a chat panel that connects to an OpenAI-compatible endpoint. You can also link two traces and compare their summaries.
+
 Viewing ROCm Systems Profiler traces
 ------------------------------------
 
-Trace summary
-^^^^^^^^^^^^^
-
-* The **Summary** view now covers kernel executions, memory operations, and thread operations, each with a top-by-execution-time chart. Top entries also report percent of total duration and mean duration.
-* **Details** on a category card opens that category's tab, with pie and bar charts and a table of its operations.
-* A **System Topology** tab shows the system topology and counters.
-
-Trace formats
-^^^^^^^^^^^^^
-
-* ROCpd schema 3.0.4 adds the ``rocpd_hip_event`` table. When that table contains rows, ROCm Optiq shows those HIP API events on the timeline, in search, in the topology tree, and in data flow from region events. HIP API events are not listed in **Top Events**.
-
-Tables
-^^^^^^
-
-* Table columns now auto-fit to their content and are capped in width, so long values (such as demangled kernel names) are elided. The full value continues to be shown in a hover tooltip. Manually resized columns remain unaffected, and widths are re-fit when the result set changes.
-
-Timeline and navigation
-^^^^^^^^^^^^^^^^^^^^^^^
-
-* File Explorer-style track selection: In the timeline and the System Topology sidebar, click a track to select only that track. Hold **Ctrl** and click to add a track to the selection or remove it. Hold **Shift** and click to select every track between the last track and the one you click.
-
+* Track decorators: a colored strip on the left edge of each track shows its track type or process. Change the color mode and width in **Edit** > **Preferences** > **Tracks**.
+* Improved timeline rendering performance.
 
 Viewing ROCm Compute Profiler analysis data
 -------------------------------------------
 
-Roofline
-^^^^^^^^
+* **ISA View** (Tech Preview) can show **Wave occupancy %** and **Active threads %** for instructions and source lines.
+* Roofline charts support the L0 cache level.
+* The memory chart can show scope bars and arrow groups when the analysis database defines them.
 
-* Roofline comparison: compare a kernel against a baseline kernel, including a kernel from another workload, and choose whether hardware peaks come from the baseline or the compared workload.
-* The option menus open outside the plot by default.
-* The hardware peak labels are now toggleable.
-* **Profile Details** (formerly **Workload Details**) now includes an **Analysis Tool** panel with the ROCm Compute Profiler version, Git revision, and database schema version.
+General
+-------
 
-Memory chart
-^^^^^^^^^^^^
-
-* Architecture-specific memory-chart layouts: ``gfx950``, ``gfx94x`` (including ``gfx940``), and ``gfx115x`` (RDNA 3.5).
-* The chart can now be panned with the scroll wheel or a trackpad.
-
-ISA View
-^^^^^^^^
-
-* ISA View is included in the release build and marked **Tech Preview**, because the collected data format is still under development.
-
-Binaries / build
-----------------
-
-* Official builds now print the git commit hash with ``--version``. A build that was not stamped prints ``unknown``.
+* Right-click a project tab to copy the file name or the full path.
 
 Resolved issues
 ===============
 
-* Fixed kernel dispatch durations wrapping above about 4.29 seconds in the **Top Kernels** table and its bar chart, pie chart, and tooltips. Durations are stored as 64-bit nanosecond counts.
-* Fixed incorrect averages when a grouped query was merged across threads. Per-thread averages are now weighted, and MAX no longer starts at the smallest positive double.
-* Fixed table CSV export incorrectly reporting success when the path was unwritable, the filter was invalid, the export was cancelled, or the final write failed (for example, due to a full disk).
-* Fixed tables restoring another table's column layout from a previous session.
-* Fixed **Top Events** tables displaying incorrectly when they had no results.
-* Fixed **Track Details** showing PID 0 for counter tracks.
-* Fixed rocpd sample tracks missing their PMC samples.
-* Fixed a crash when a table filter could not be parsed.
-* Fixed a hang on macOS.
-* Fixed a leaked row-count query when a table had nothing to count.
-* Fixed invalid table filter feedback. Improved error notifications when table filters are invalid.
-* Fixed the kernel selection table disappearing when a filter matches no rows.
-* Fixed Linux tarball extraction path: it no longer wraps its contents in a ``<package>-<version>-<system>/`` directory, matching the .deb and .rpm layout.
-* Fixed missing dependencies in Debian packages.
-* Fixed commit hash missing from Linux builds.
-* Fixed process ID not read correctly in some trace files.
+* Updated mbedTLS, SQLite, libssh2, and zlib for security fixes.
+* Fixed negative times displaying as very large values.
+* Fixed duplicate events and samples on tracks.
+* Fixed a hang when saving a trace selection to a folder that doesn't exist.
+* Fixed crashes when a trace has an unsupported schema version or fails to load.
+* Fixed crashes with traces that contain only counters, and on computers with a single CPU.
+* Fixed a large blank area in tables when a filter matches no rows. A message now displays instead.
+* Fixed customized keyboard shortcuts being reset to the defaults when **Preferences** is canceled.
+* Fixed saved keyboard shortcuts with unknown key names being assigned to the modifier key alone.
+* Fixed the mapping between instructions and source lines for inlined code in **ISA View**.

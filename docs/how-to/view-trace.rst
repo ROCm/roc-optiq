@@ -147,8 +147,9 @@ The shortcut keys (**WASD** and arrow keys) can also be used to zoom and pan the
     See :ref:`change-settings` to customize these hotkeys.
 
 - The upper-left region of the **Timeline View** displays a track summary showing the total number of tracks and a per-type breakdown (for example, event, counter, queue, and thread tracks).
-- The scroll wheel scrolls through the track list, over both the **Description** and **Graph** areas. Hold **Ctrl** and turn the wheel over the **Graph** area to zoom at the pointer. Turn on **Zoom with the scroll wheel** in :ref:`change-settings` to zoom with the wheel alone.
-- Hold **Shift** while turning the scroll wheel, or swipe sideways on a trackpad, to pan left and right.
+- Turn the wheel over **Description** or **Graph** to scroll through the tracks.
+- Over **Graph**, hold **Ctrl** and turn the wheel to zoom at the pointer. To zoom without holding **Ctrl**, enable **Zoom with the scroll wheel** in **Edit** > **Preferences** > **Display**.
+- Over **Graph**, hold **Shift** and turn the wheel, or swipe sideways on a trackpad, to pan left or right.
 - Hover the track name label in the **Description** area to view a tooltip with the full track name, track ID, and event or sample count.  
 - Right-click the track to **Copy track name**, **Copy track ID**, **Reveal in Topology** or open **Track Options**. Choose **Reveal in Topology** to jump to and highlight the track in the sidebar **System Topology View**.
 
@@ -177,8 +178,9 @@ Select an event
 Clicking on an event in the **Graph** area selects or deselects an event.
 
 - Click on an event to select a single event.
-- Press and hold **Ctrl** while clicking events to select multiple events. If you click only one event, any previously selected events will be deselected.
-- Press **.** or **,** to select the next or previous event on the same track. Only events loaded for the current view are considered; zoom in to step through events that are drawn combined.
+- Hold **Ctrl** and click an event to add it to the selection or remove it.
+- Press ``.`` or ``,`` to select the next or previous event on the same track. If you deselect the last event you picked, stepping resumes from the newest event still in the selection.
+  Stepping skips combined boxes and stops at the first or last loaded event. Zoom in to separate combined events.
 
 When an event is selected, its event details are displayed in the **Event Details** tab of the **Advanced Details** section.
 

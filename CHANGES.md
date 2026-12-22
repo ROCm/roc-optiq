@@ -10,7 +10,8 @@ Documentation for ROCm Optiq is available at [https://rocm.docs.amd.com/projects
 
 ##### Timeline and navigation
 
-- The mouse wheel over the timeline graph scrolls the tracks. **Ctrl**+wheel zooms at the pointer, and **Shift**+wheel pans left and right. **Preferences** > **Display** > **Zoom with the scroll wheel** restores zooming with the wheel alone. **.** and **,** move to the next and previous event on the selected event's track, among the events loaded for the current view.
+- The wheel now scrolls tracks over the timeline graph. **Ctrl**+wheel zooms at the pointer and **Shift**+wheel pans horizontally. To restore wheel-only zoom, enable **Preferences** > **Display** > **Zoom with the scroll wheel**.
+- Press `.` or `,` to select the next or previous loaded event on the same track.
 
 ### Resolved issues
 

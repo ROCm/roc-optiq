@@ -23,11 +23,11 @@ Use these shortcuts in the ROCm Systems Profiler trace view.
      * - Zoom in and out at the cursor
        - ``W`` / ``S``
      * - Scroll the tracks
-       - Mouse wheel
-     * - Zoom at the cursor
-       - ``Ctrl`` + mouse wheel, or the mouse wheel when **Zoom with the scroll wheel** is on
-     * - Pan left or right with the wheel
-       - ``Shift`` + mouse wheel, or a horizontal wheel or trackpad swipe
+       - Mouse wheel over **Description** or, by default, **Graph**
+     * - Zoom at the cursor over **Graph**
+       - ``Ctrl`` + mouse wheel, or the wheel alone with **Zoom with the scroll wheel** enabled
+     * - Pan left or right over **Graph**
+       - ``Shift`` + mouse wheel, horizontal wheel, or horizontal trackpad swipe
      * - Select a time range
        - ``Ctrl`` + left-drag
      * - Mark selected events as a time range, or clear them

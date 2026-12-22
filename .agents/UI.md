@@ -1103,25 +1103,15 @@ The big one. Owns the timeline rendering surface. Members worth knowing:
   `TimelineFocusManager` integration so keyboard hotkeys only fire
   when the timeline (or histogram) "owns" focus.
 
-Wheel and stepping live in `HandleTopSurfaceTouch()` (wheel, while the
-timeline is hovered) and `TraceView::HandleHotKeys` (`.` / `,`).
+`HandleTopSurfaceTouch()` scrolls the tracks under both the graph and the
+description column. Only the graph interprets Ctrl+wheel as cursor zoom
+(`TimePixelTransform::ZoomAtPixel`) and Shift+wheel as horizontal pan.
+The Display preference below changes only the unmodified graph wheel.
 
-- The wheel scrolls the tracks over the graph and the description column.
-  Ctrl+wheel zooms at the cursor (`TimePixelTransform::ZoomAtPixel`).
-  Shift+wheel and a horizontal wheel pan. ImGui leaves `io.MouseWheel`
-  unswapped on Windows and Linux, so the Shift swap happens here.
-  `SettingsManager::WheelZoomsTimeline()` makes an unmodified wheel zoom
-  at the cursor instead of scrolling. The sidebar wheel always scrolls.
-- A drag past `DRAG_START_THRESHOLD` pans. With `HotkeyActionId::kRegionSelect`
-  held (Ctrl) and no layer focused, it selects a time range. Esc clears
-  that range (`kClearSelection`); M toggles a range from the selected
-  events (`kToggleMark`). Both are read in `HandleTopSurfaceTouch` and
-  need timeline pseudo-focus.
-- `SelectAdjacentEvent(forward)` (`.` / `,`) walks the loaded
-  `RawTrackEventData` of the last selected event's track by (start, depth),
-  skipping combined boxes, and pans that event into view. The anchor is
-  `TimelineSelection::GetLastSelectedEvent()`. Deselecting the newest
-  event falls back to the most recently selected event that remains.
+`SelectAdjacentEvent(forward)` searches the selected track's loaded
+`RawTrackEventData` by (start, depth, UUID), skipping combined boxes.
+It keeps the zoom and leaves the selection alone at either end, on a
+hidden track, or while chunks are missing.
 
 Public surface:
 - `MakeGraphView()` - rebuilds `m_tracks` from current track metadata.
@@ -1394,11 +1384,10 @@ Single source of truth for tracks/events/time-range selection plus
 canonical "scroll to and highlight an event" entry point - call this
 instead of poking the timeline yourself.
 
-Selected events are kept with their owning track, in selection order.
-`GetLastSelectedEvent()` is the most recently selected event that is
-still selected, so `.` / `,` can step after a Ctrl-deselect.
-`GetSelectedEventsTimeRange()` still needs the events loaded in
-`EventModel`.
+Each selected event records the track it was picked on and its selection
+order. `GetLastSelectedEvent()` finds the newest remaining selection
+after a Ctrl-deselect without waiting for event details or relying on the
+iteration order of `GetSelectedEvents()`.
 
 ### `TimelineArrow` (`rocprofvis_timeline_arrow.{h,cpp}`)
 
@@ -2454,11 +2443,9 @@ settings JSON, writes them back via
   each action's `key` string, not its enum position.
 - `WasActionTriggered(action)` for press semantics,
   `IsActionHeld(action)` for hold semantics.
-- `.` / `,` (`kNextEvent` / `kPreviousEvent`) and Z are read in
-  `TraceView::HandleHotKeys` (needs the trace window focused). Pan, zoom,
-  scroll, Esc, and M stay in `TimelineView::HandleTopSurfaceTouch`
-  (needs the timeline hovered, since zoom anchors at the cursor). The
-  wheel is read there too.
+- `TraceView::HandleHotKeys` reads `kNextEvent` / `kPreviousEvent`
+  (`.` / `,`) once per press. An existing user binding for either key
+  takes precedence over the new default when settings load.
 - `GetActionInfo(action)` returns metadata
   (`HotkeyActionInfo { display_name, category, key,
   default_binding, type, allow_repeat, active_during_text_input }`).

@@ -401,56 +401,17 @@ struct FlameTrackItemTestPeer
         }
         return found;
     }
-
-    // Like EarliestEvent, but skips combined boxes and breaks start-time ties by
-    // depth, the order next/previous-event navigation walks.
-    bool EarliestSingleEvent(uint64_t& uuid, double& start_ts, uint32_t& level) const
-    {
-        bool found = false;
-        for(const auto& chart_item : v.m_chart_items)
-        {
-            const TraceEvent& event = chart_item.event;
-            if(event.m_child_count > 1) continue;
-            if(!found || event.m_start_ts < start_ts ||
-               (event.m_start_ts == start_ts && event.m_level < level))
-            {
-                uuid     = event.m_id.uuid;
-                start_ts = event.m_start_ts;
-                level    = event.m_level;
-                found    = true;
-            }
-        }
-        return found;
-    }
-
-    size_t SingleEventCount() const
-    {
-        size_t count = 0;
-        for(const auto& chart_item : v.m_chart_items)
-            if(chart_item.event.m_child_count <= 1) count++;
-        return count;
-    }
-
-    // A single event other than skip_uuid, for selection-anchor tests.
-    bool AnotherSingleEvent(uint64_t skip_uuid, uint64_t& uuid) const
-    {
-        for(const auto& chart_item : v.m_chart_items)
-        {
-            const TraceEvent& event = chart_item.event;
-            if(event.m_child_count > 1 || event.m_id.uuid == skip_uuid)
-            {
-                continue;
-            }
-            uuid = event.m_id.uuid;
-            return true;
-        }
-        return false;
-    }
 };
 
 struct TimelineViewTestPeer
 {
     const TimelineView& v;
+
+    static const TraceEvent* AdjacentEvent(const std::vector<TraceEvent>& events,
+                                           const TraceEvent& anchor, bool forward)
+    {
+        return TimelineView::FindAdjacentEvent(events, anchor, forward);
+    }
 
     float MaxYScroll() const { return v.m_content_max_y_scroll; }
 

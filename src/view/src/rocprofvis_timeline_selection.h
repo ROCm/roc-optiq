@@ -100,8 +100,6 @@ private:
                                    bool all = false);
     void SendTrackSelectionChanged(uint64_t track_id, bool selected);
     void SendTimeRangeChanged(double start_ts, double end_ts);
-    // Records event_id as the most recently selected event.
-    void NoteSelectedEvent(uint64_t event_id);
 
     DataProvider& m_data_provider;
 
@@ -109,15 +107,19 @@ private:
     double                       m_selected_range_start;
     double                       m_selected_range_end;
 
-    // Selected event id -> owning track id.
-    std::unordered_map<uint64_t, uint64_t>      m_selected_events;
-    // Selection order, oldest first. The back is the navigation anchor.
-    std::vector<uint64_t>                       m_selected_event_order;
+    // Keep the selection order with the event so removing it cannot leave a
+    // stale navigation anchor. A UUID can appear on both a queue and a stream.
+    struct SelectedEvent
+    {
+        uint64_t track_id;
+        uint64_t order;
+    };
+    uint64_t                                    m_next_selection_order = 0;
+    std::unordered_map<uint64_t, SelectedEvent> m_selected_events;
     std::unordered_map<uint64_t, HighlightInfo> m_highlighted_events;
 
     static constexpr double HIGHLIGHT_TIMEOUT_S = 10.0;
     uint64_t                m_last_highlighted_event_id;
-    uint64_t                m_last_selected_event_id;
     uint64_t                m_range_anchor_id;
 };
 

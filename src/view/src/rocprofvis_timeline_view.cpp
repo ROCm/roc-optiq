@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_timeline_view.h"
+#include <tuple>
+
 #include "icons/rocprovfis_icon_defines.h"
 #include "imgui.h"
+#include "model/rocprofvis_common_defs.h"
 #include "rocprofvis_annotations.h"
 #include "rocprofvis_click_manager.h"
 #include "rocprofvis_hotkey_manager.h"
@@ -52,9 +55,6 @@ constexpr float    OVERVIEW_BRACKET_LABEL_GAP    = 4.0f;
 constexpr float    LUMA_WEIGHT_R                 = 0.299f;
 constexpr float    LUMA_WEIGHT_G                 = 0.587f;
 constexpr float    LUMA_WEIGHT_B                 = 0.114f;
-// Pixels the mouse must travel before a press becomes a drag; matches the click
-// test in IsMouseReleasedWithDragCheck.
-constexpr float    DRAG_START_THRESHOLD          = 5.0f;
 // Share of the view kept clear at the edge an event is panned in from.
 constexpr double   PAN_INTO_VIEW_MARGIN_FRACTION = 0.1;
 constexpr const char* HIDDEN_TRACKS_MENU_POPUP_NAME = "HiddenTracksMenu";
@@ -997,14 +997,45 @@ TimelineView::ScrollToTrack(const uint64_t& track_id)
 void
 TimelineView::ClearTimeRangeSelection()
 {
-    if(m_timeline_selection->HasValidTimeRangeSelection())
+    if(m_highlighted_region.first != TimelineSelection::INVALID_SELECTION_TIME ||
+       m_highlighted_region.second != TimelineSelection::INVALID_SELECTION_TIME)
     {
         m_timeline_selection->ClearTimeRange();
+        m_highlighted_region.first  = TimelineSelection::INVALID_SELECTION_TIME;
+        m_highlighted_region.second = TimelineSelection::INVALID_SELECTION_TIME;
     }
-    m_highlighted_region.first  = TimelineSelection::INVALID_SELECTION_TIME;
-    m_highlighted_region.second = TimelineSelection::INVALID_SELECTION_TIME;
 }
 
+const TraceEvent*
+TimelineView::FindAdjacentEvent(const std::vector<TraceEvent>& events,
+                                const TraceEvent& anchor, bool forward)
+{
+    // Chunks need not arrive in time order. Parents precede children, and the
+    // UUID makes stepping reversible even at the same timestamp and depth.
+    const auto key = [](const TraceEvent& event) {
+        return std::tie(event.m_start_ts, event.m_level, event.m_id.uuid);
+    };
+    const auto        current = key(anchor);
+    const TraceEvent* best    = nullptr;
+    for(const TraceEvent& event : events)
+    {
+        // A combined box doesn't identify a single event to select.
+        if(event.m_child_count > 1 || event.m_id.uuid == anchor.m_id.uuid)
+        {
+            continue;
+        }
+        const auto candidate = key(event);
+        if(forward ? candidate <= current : candidate >= current)
+        {
+            continue;
+        }
+        if(!best || (forward ? candidate < key(*best) : candidate > key(*best)))
+        {
+            best = &event;
+        }
+    }
+    return best;
+}
 
 void
 TimelineView::SelectAdjacentEvent(bool forward)
@@ -1018,79 +1049,55 @@ TimelineView::SelectAdjacentEvent(bool forward)
         return;
     }
 
-    const RawTrackEventData* track_data = dynamic_cast<const RawTrackEventData*>(
-        m_data_provider.DataModel().GetTimeline().GetTrackData(track_id));
-    if(!track_data)
+    const TimelineModel& timeline = m_data_provider.DataModel().GetTimeline();
+    const TrackInfo*     metadata = timeline.GetTrack(track_id);
+    if(!metadata || metadata->index >= m_tracks->size())
     {
         return;
     }
-    const std::vector<TraceEvent>& events = track_data->GetData();
-
-    double   current_start = 0.0;
-    uint32_t current_level = 0;
-    bool     have_current  = false;
-    for(const TraceEvent& event : events)
+    const TrackItem* track = (*m_tracks)[metadata->index];
+    if(!track || !track->IsDisplayed())
     {
-        if(event.m_id.uuid == event_id)
-        {
-            current_start = event.m_start_ts;
-            current_level = event.m_level;
-            have_current  = true;
-            break;
-        }
+        NotificationManager::GetInstance().Show("The selected event's track is hidden.",
+                                                NotificationLevel::Info);
+        return;
     }
-    if(!have_current)
+
+    // A missing chunk could contain the actual neighbor.
+    const auto* track_data =
+        dynamic_cast<const RawTrackEventData*>(timeline.GetTrackData(track_id));
+    if(!track_data || !track_data->AllDataReady())
     {
+        NotificationManager::GetInstance().Show("Track events are not loaded yet.",
+                                                NotificationLevel::Info);
+        return;
+    }
+
+    const std::vector<TraceEvent>& events = track_data->GetData();
+    const auto                     current =
+        std::find_if(events.begin(), events.end(), [event_id](const TraceEvent& event) {
+            return event.m_id.uuid == event_id;
+        });
+    TraceEvent fallback{};
+    if(current == events.end())
+    {
+        // The selection can outlive its loaded chunk. Don't navigate from the
+        // placeholder timestamp while the selected event's details are pending.
         const EventInfo* info =
             m_data_provider.DataModel().GetEvents().GetEvent(event_id);
-        if(!info)
+        if(!info || info->track_id == INVALID_UINT64_INDEX)
         {
             return;
         }
-        current_start = info->basic_info.start_ts;
-        current_level = info->basic_info.level;
+        fallback.m_id.uuid  = event_id;
+        fallback.m_start_ts = info->basic_info.start_ts;
+        fallback.m_level    = metadata->topology.type == TrackInfo::Stream
+                                  ? info->basic_info.stream_level
+                                  : info->basic_info.level;
     }
 
-    // Ties on start time go by depth, so a parent comes before a child that starts
-    // with it. Ordered less-than treats identical timestamps as that tie.
-    auto precedes = [](double a_start, uint32_t a_level, double b_start,
-                       uint32_t b_level) {
-        if(a_start < b_start)
-        {
-            return true;
-        }
-        if(b_start < a_start)
-        {
-            return false;
-        }
-        return a_level < b_level;
-    };
-
-    const TraceEvent* best = nullptr;
-    for(const TraceEvent& event : events)
-    {
-        // Combined boxes stand for many events, so there is no one event to select.
-        if(event.m_child_count > 1 || event.m_id.uuid == event_id)
-        {
-            continue;
-        }
-        const bool candidate =
-            forward
-                ? precedes(current_start, current_level, event.m_start_ts, event.m_level)
-                : precedes(event.m_start_ts, event.m_level, current_start, current_level);
-        if(!candidate)
-        {
-            continue;
-        }
-        if(!best || (forward ? precedes(event.m_start_ts, event.m_level, best->m_start_ts,
-                                        best->m_level)
-                             : precedes(best->m_start_ts, best->m_level, event.m_start_ts,
-                                        event.m_level)))
-        {
-            best = &event;
-        }
-    }
-
+    const TraceEvent& anchor = current == events.end() ? fallback : *current;
+    const TraceEvent* best   = FindAdjacentEvent(events, anchor, forward);
     if(!best)
     {
         NotificationManager::GetInstance().Show(
@@ -1103,31 +1110,34 @@ TimelineView::SelectAdjacentEvent(bool forward)
     m_timeline_selection->UnselectAllEvents();
     m_timeline_selection->SelectTrackEvent(track_id, best->m_id.uuid);
     PanSpanIntoView(best->m_start_ts, best->m_start_ts + best->m_duration);
+    if(!track->IsInViewVertical())
+    {
+        ScrollToTrack(track_id);
+    }
 }
 
 void
 TimelineView::PanSpanIntoView(double start_ns, double end_ns)
 {
-    const double view_min_ns   = m_tpt->GetVMinX();
-    const double view_max_ns   = m_tpt->GetVMaxX();
-    const double view_width_ns = m_tpt->GetVWidth();
-    const double margin_ns     = view_width_ns * PAN_INTO_VIEW_MARGIN_FRACTION;
-
-    double new_min_ns = view_min_ns;
-    if(end_ns - start_ns > view_width_ns - 2.0 * margin_ns ||
-       start_ns < view_min_ns + margin_ns)
+    const double width = m_tpt->GetVWidth();
+    const double left  = m_tpt->GetVMinX();
+    const double right = m_tpt->GetVMaxX();
+    // Leave an event that is already visible, or fills the view, where it is.
+    if(width <= 0.0 || width >= m_tpt->GetRangeX() ||
+       (start_ns >= left && end_ns <= right) || (start_ns <= left && end_ns >= right))
     {
-        new_min_ns = start_ns - margin_ns;
-    }
-    else if(end_ns > view_max_ns - margin_ns)
-    {
-        new_min_ns = end_ns + margin_ns - view_width_ns;
+        return;
     }
 
-    // SetViewTimeOffsetNs leaves an unchanged offset alone.
+    const double spare  = std::max(0.0, width - (end_ns - start_ns));
+    const double margin = std::min(width * PAN_INTO_VIEW_MARGIN_FRACTION, spare * 0.5);
+    const double new_min_ns =
+        start_ns < left ? start_ns - margin : std::min(start_ns, end_ns + margin - width);
     m_tpt->SetViewTimeOffsetNs(m_tpt->NormalizeTime(new_min_ns));
+    // Hotkeys run after the timeline's render pass. Clamp to the trace before
+    // the next frame uses the offset to draw or request data.
+    m_tpt->ComputePixelMapping();
 }
-
 
 void
 TimelineView::CopySelectedEventNames()
@@ -3622,10 +3632,8 @@ TimelineView::HandleTopSurfaceTouch()
     bool is_mouse_in_sidebar = ImGui::IsMouseHoveringRect(sidebar_min, sidebar_max);
     bool is_mouse_in_graph   = ImGui::IsMouseHoveringRect(graph_area_min, graph_area_max);
 
-    ImGuiIO&               io         = ImGui::GetIO();
-    HotkeyManager&         hk         = HotkeyManager::GetInstance();
-    MeasurementController& measure    = *m_measurement;
-    const float            zoom_speed = 0.1f;
+    ImGuiIO&    io         = ImGui::GetIO();
+    const float zoom_speed = 0.1f;
 
     bool mouse_any = io.MouseDown[ImGuiMouseButton_Left] ||
                      io.MouseDown[ImGuiMouseButton_Right] ||
@@ -3633,33 +3641,18 @@ TimelineView::HandleTopSurfaceTouch()
 
     double offset_ns = m_tpt->GetViewTimeOffsetNs();
 
-    // Sidebar: scroll wheel pans vertically
-    if(is_mouse_in_sidebar)
+    if(mouse_any)
     {
-        if(mouse_any && !m_pseudo_focus)
-        {
-            m_pseudo_focus = true;
-        }
-
-        float scroll_wheel = io.MouseWheel;
-        if(scroll_wheel != 0.0f)
-        {
-            m_loading_timer.Restart();
-            m_scroll_position_y =
-                std::clamp(m_scroll_position_y - scroll_wheel * SCROLL_SPEED, 0.0f,
-                           m_content_max_y_scroll);
-        }
+        m_pseudo_focus = is_mouse_in_sidebar || is_mouse_in_graph;
     }
-    // Graph area: allow full interaction
-    else if(is_mouse_in_graph)
-    {
-        if(mouse_any && !m_pseudo_focus)
-        {
-            m_pseudo_focus = true;
-        }
 
+    // The description column always scrolls vertically. Only the graph has
+    // a time axis for cursor zoom and horizontal panning.
+    float vertical_scroll = is_mouse_in_sidebar ? io.MouseWheel : 0.0f;
+    if(is_mouse_in_graph)
+    {
         // Measurement mode: ruler hover cursor, drag, and freehand click-to-place
-        MeasurementController& fm_touch = measure;
+        MeasurementController& fm_touch = *m_measurement;
         if(fm_touch.IsMeasurementMode())
         {
             constexpr float GRAB_RADIUS = 8.0f;
@@ -3738,10 +3731,10 @@ TimelineView::HandleTopSurfaceTouch()
         // Handle drag start — only suppress when actively dragging a measurement ruler
         bool measurement_blocking =
             m_dragging_measurement_ruler != MeasurementRulerDragTarget::kNone;
-        if(ImGui::IsMouseDragging(ImGuiMouseButton_Left, DRAG_START_THRESHOLD) &&
+        if(ImGui::IsMouseDragging(ImGuiMouseButton_Left, 5.0f) &&
            !m_is_selecting_region && !m_can_drag_to_pan && !measurement_blocking)
         {
-            if(hk.IsActionHeld(HotkeyActionId::kRegionSelect) &&
+            if(HotkeyManager::GetInstance().IsActionHeld(HotkeyActionId::kRegionSelect) &&
                TimelineFocusManager::GetInstance().GetFocusedLayer() == Layer::kNone)
             {
                 // Claim focus so FlameTrackItem doesn't also handle this click
@@ -3753,23 +3746,22 @@ TimelineView::HandleTopSurfaceTouch()
                 {
                     m_timeline_selection->ClearTimeRange();
                 }
-                m_highlighted_region.first  = TimelineSelection::INVALID_SELECTION_TIME;
-                m_highlighted_region.second = TimelineSelection::INVALID_SELECTION_TIME;
-                m_is_selecting_region       = true;
+                m_highlighted_region.first    = TimelineSelection::INVALID_SELECTION_TIME;
+                m_highlighted_region.second   = TimelineSelection::INVALID_SELECTION_TIME;
+                m_is_selecting_region         = true;  // Track that we started a selection drag
 
                 // Calculate click position by subtracting drag delta
-                ImVec2 mouse_pos = ImGui::GetMousePos();
-                ImVec2 drag_delta =
-                    ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, DRAG_START_THRESHOLD);
-                float cursor_screen_position = (mouse_pos.x - drag_delta.x) - graph_area_min.x;
+                ImVec2 mouse_pos              = ImGui::GetMousePos();
+                ImVec2 drag_delta             = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 5.0f);
+                float  cursor_screen_position = (mouse_pos.x - drag_delta.x) - graph_area_min.x;
 
                 // Clamp cursor position to valid graph area (excluding scrollbar)
-                float max_x                = m_tpt->GetGraphSizeX();
-                cursor_screen_position     = std::clamp(cursor_screen_position, 0.0f, max_x);
-                m_highlighted_region.first = std::clamp(
-                    m_tpt->PixelToTime(cursor_screen_position), 0.0, m_tpt->GetRangeX());
+                float max_x = m_tpt->GetGraphSizeX();
+                cursor_screen_position = std::clamp(cursor_screen_position, 0.0f, max_x);
+
+                m_highlighted_region.first = std::clamp(m_tpt->PixelToTime(cursor_screen_position), 0.0, m_tpt->GetRangeX());
             }
-            else if(!hk.IsActionHeld(HotkeyActionId::kRegionSelect))
+            else if(!HotkeyManager::GetInstance().IsActionHeld(HotkeyActionId::kRegionSelect))
             {
                 m_can_drag_to_pan = true;
             }
@@ -3780,58 +3772,38 @@ TimelineView::HandleTopSurfaceTouch()
             TimelineFocusManager::GetInstance().RequestLayerFocus(Layer::kInteractiveLayer);
 
             ImVec2 mouse_pos = ImGui::GetMousePos();
-            m_highlighted_region.second =
-                CalculateHighlightTimeWithShimmy(mouse_pos.x, graph_area_min.x);
+            m_highlighted_region.second = CalculateHighlightTimeWithShimmy(mouse_pos.x, graph_area_min.x);
             // Update offset_ns in case shimmy changed the view
             offset_ns = m_tpt->GetViewTimeOffsetNs();
         }
 
-        float scroll_wheel_h = io.MouseWheelH;
-        float scroll_wheel   = io.MouseWheel;
-        // Shift turns the vertical wheel into a horizontal pan.
-        if(scroll_wheel != 0.0f && io.KeyShift && !io.KeyCtrl)
-        {
-            scroll_wheel_h += scroll_wheel;
-            scroll_wheel = 0.0f;
-        }
-
-        // Enables horizontal scrolling using mouse.
-        if(scroll_wheel_h != 0.0f)
-        {
-            // Keep calculation in double precision to avoid chunking when fully
-            // zoomed in
-            double move_amount = scroll_wheel_h * m_tpt->GetVWidth() * zoom_speed;
-            offset_ns -= move_amount;
-        }
-
-        // The wheel scrolls the tracks. Ctrl+wheel zooms at the cursor, and
-        // Preferences can make an unmodified wheel zoom instead.
-        if(scroll_wheel != 0.0f)
+        // Ctrl wins over Shift. Shift still pans when plain-wheel zoom is on.
+        const bool shift_pan = io.KeyShift && !io.KeyCtrl;
+        const bool zoom = io.KeyCtrl || (!shift_pan && m_settings.WheelZoomsTimeline());
+        if(io.MouseWheel != 0.0f && zoom && m_tpt->GetVWidth() > 0.0)
         {
             m_loading_timer.Restart();
-            if(io.KeyCtrl || m_settings.WheelZoomsTimeline())
+            m_tpt->ZoomAtPixel(io.MousePos.x - graph_area_min.x,
+                               io.MouseWheel > 0.0f ? zoom_speed : -zoom_speed);
+            offset_ns = m_tpt->GetViewTimeOffsetNs();
+        }
+        else
+        {
+            const float pan = io.MouseWheelH + (shift_pan ? io.MouseWheel : 0.0f);
+            if(pan != 0.0f)
             {
-                float mouse_x_in_graph = ImGui::GetMousePos().x - graph_area_min.x;
-                float zoom_delta       = scroll_wheel > 0 ? zoom_speed : -zoom_speed;
-
-                // Zoom at cursor position (handles everything internally)
-                m_tpt->ZoomAtPixel(mouse_x_in_graph, zoom_delta);
-
-                // Update offset from the transform
-                offset_ns = m_tpt->GetViewTimeOffsetNs();
+                m_loading_timer.Restart();
+                offset_ns -= pan * m_tpt->GetVWidth() * zoom_speed;
             }
-            else
-            {
-                m_scroll_position_y =
-                    std::clamp(m_scroll_position_y - scroll_wheel * SCROLL_SPEED, 0.0f,
-                               m_content_max_y_scroll);
-            }
+            vertical_scroll = (shift_pan || zoom) ? 0.0f : io.MouseWheel;
         }
     }
-    else if(mouse_any)
+    if(vertical_scroll != 0.0f)
     {
-        // mouse activity outside the graph area removes pseudo focus
-        m_pseudo_focus = false;
+        m_loading_timer.Restart();
+        m_scroll_position_y =
+            std::clamp(m_scroll_position_y - vertical_scroll * SCROLL_SPEED, 0.0f,
+                       m_content_max_y_scroll);
     }
 
     // Only handle keyboard input if not typing in a text input and no item is active
@@ -3839,6 +3811,7 @@ TimelineView::HandleTopSurfaceTouch()
     if(m_pseudo_focus ||
        m_histogram_pseudo_focus && !io.WantTextInput && !ImGui::IsAnyItemActive())
     {
+        auto& hk = HotkeyManager::GetInstance();
         float pan_speed_sped_up = 2;
         bool  is_speed_boost    = hk.IsActionHeld(HotkeyActionId::kSpeedBoost);
 
@@ -3945,8 +3918,9 @@ TimelineView::HandleTopSurfaceTouch()
                 }
                 else
                 {
-                    NotificationManager::GetInstance().Show(
-                        "No events selected to mark.", NotificationLevel::Warning);
+                    // show notificaton that no events are selected
+                    NotificationManager::GetInstance().Show("No events selected to mark.",
+                                                            NotificationLevel::Warning);
                 }
             }
         }
@@ -4004,7 +3978,6 @@ TimelineView::HandleTopSurfaceTouch()
 
     m_tpt->SetViewTimeOffsetNs(offset_ns);
 }
-
 
 ViewCoords
 TimelineView::GetViewCoords() const

@@ -41,9 +41,7 @@ typedef struct DisplaySettings
     int  font_size_index;
     bool show_node_colors;  // color-code timeline tracks by node
     bool compact_sidebar;   // drop the per-row icons in the topology sidebar
-    // An unmodified wheel over the graph zooms at the cursor. When false, that
-    // wheel scrolls the tracks and Ctrl+wheel zooms.
-    bool wheel_zooms;
+    bool wheel_zooms = false;  // zoom over the timeline graph without holding Ctrl
 
 } DisplaySettings;
 

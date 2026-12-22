@@ -495,23 +495,18 @@ TraceView::HandleHotKeys()
         }
     }
 
-    if(hk.WasActionTriggered(HotkeyActionId::kZoomToSelection))
+    if(m_timeline_view)
     {
-        if(m_timeline_view)
+        if(hk.WasActionTriggered(HotkeyActionId::kZoomToSelection))
         {
             m_timeline_view->ZoomToTimeRangeSelection();
         }
-    }
 
-    if(m_timeline_view)
-    {
-        if(hk.WasActionTriggered(HotkeyActionId::kNextEvent))
+        const bool next     = hk.WasActionTriggered(HotkeyActionId::kNextEvent);
+        const bool previous = hk.WasActionTriggered(HotkeyActionId::kPreviousEvent);
+        if(next != previous)
         {
-            m_timeline_view->SelectAdjacentEvent(true);
-        }
-        if(hk.WasActionTriggered(HotkeyActionId::kPreviousEvent))
-        {
-            m_timeline_view->SelectAdjacentEvent(false);
+            m_timeline_view->SelectAdjacentEvent(next);
         }
     }
 }

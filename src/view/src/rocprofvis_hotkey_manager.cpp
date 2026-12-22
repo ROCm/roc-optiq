@@ -19,8 +19,8 @@ static const HotkeyActionInfo kActionTable[kHotkeyActionCount] = {
     {"Clear Selection",   "Timeline",  "clear_selection",    {ImGuiKey_Escape,    ImGuiKey_None},       ActionType::kPress, true,  false},
     {"Toggle Mark",       "Timeline",  "toggle_mark",        {ImGuiKey_M,         ImGuiKey_None},       ActionType::kPress, true,  false},
     {"Zoom to Selection", "Timeline",  "zoom_to_selection",  {ImGuiKey_Z,         ImGuiKey_None},       ActionType::kPress, false, false},
-    {"Next Event on Track",     "Timeline", "next_event",     {ImGuiKey_Period,    ImGuiKey_None},       ActionType::kPress, true,  false},
-    {"Previous Event on Track", "Timeline", "previous_event", {ImGuiKey_Comma,     ImGuiKey_None},       ActionType::kPress, true,  false},
+    {"Next Event on Track",     "Timeline", "next_event",     {ImGuiKey_Period,    ImGuiKey_None},       ActionType::kPress, false, false},
+    {"Previous Event on Track", "Timeline", "previous_event", {ImGuiKey_Comma,     ImGuiKey_None},       ActionType::kPress, false, false},
 
     {"Save Bookmark 0",  "Bookmarks", "bookmark_save_0",    {ImGuiKey_0 | ImGuiMod_Ctrl, ImGuiKey_None}, ActionType::kPress, false, false},
     {"Save Bookmark 1",  "Bookmarks", "bookmark_save_1",    {ImGuiKey_1 | ImGuiMod_Ctrl, ImGuiKey_None}, ActionType::kPress, false, false},
@@ -144,8 +144,8 @@ HotkeyManager::IsKeyChordPressed(ImGuiKeyChord chord, bool repeat) const
     if((mod_flags & ImGuiMod_Shift) && !io.KeyShift) return false;
     if((mod_flags & ImGuiMod_Alt) && !io.KeyAlt)     return false;
 
-    // Ctrl is reserved as a click-modifier (Multi-Select); never let a
-    // bare-key chord fire while Ctrl is held.
+    // Ctrl is reserved as a click-modifier (Multi-Select, Region Select);
+    // never let a bare-key chord fire while Ctrl is held.
     if(key != ImGuiKey_None && io.KeyCtrl && !(mod_flags & ImGuiMod_Ctrl))
         return false;
 

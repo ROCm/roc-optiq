@@ -33,6 +33,7 @@ class TimelineSelection;
 class TimelineView;
 class FlameTrackItem;
 class TimelineTrackOptions;
+struct TraceEvent;
  
 typedef struct ViewCoords
 {
@@ -246,8 +247,10 @@ private:
     void                            CopySelectedEventDetails();
     void                            ZoomToTimeSpan(double start_ns, double end_ns);
     void                            ZoomToMeasurement();
-    // Pans the least distance that shows the span with a margin, keeping the zoom.
-    void                            PanSpanIntoView(double start_ns, double end_ns);
+
+    static const TraceEvent* FindAdjacentEvent(const std::vector<TraceEvent>& events,
+                                               const TraceEvent& anchor, bool forward);
+    void                     PanSpanIntoView(double start_ns, double end_ns);
 
     TrackLayout                     BuildTrackLayout();
     EventManager::SubscriptionToken m_scroll_to_track_token;
@@ -309,7 +312,6 @@ private:
     bool m_dragging_selection_start;
     bool m_dragging_selection_end;
     bool m_is_selecting_region;
-
     MeasurementRulerDragTarget m_dragging_measurement_ruler;
     MeasurementLabelRect       m_measure_label_start;
     MeasurementLabelRect       m_measure_label_end;

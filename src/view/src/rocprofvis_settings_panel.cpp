@@ -342,9 +342,8 @@ SettingsPanel::RenderDisplayOptions()
     }
     if(ImGui::IsItemHovered())
     {
-        SetTooltipStyled(
-            "The scroll wheel zooms the timeline at the pointer. When off, the wheel "
-            "scrolls tracks and Ctrl+wheel zooms.");
+        SetTooltipStyled("Zoom at the pointer instead of scrolling tracks over the "
+                         "timeline graph.\nCtrl+wheel always zooms. Shift+wheel pans.");
     }
 
     ImGui::Spacing();

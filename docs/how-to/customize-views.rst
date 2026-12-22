@@ -36,6 +36,7 @@ Use the **Edit** > **Preferences** menu to open the **Settings** dialog. The fol
 - The multi-node decorators visibility. This controls whether to enable node colors in the :ref:`topology` view and node labels in the track descriptions.
 - The topology sidebar icon button visibility. This controls whether the |eye| (show/hide track) and |scroll| (go to track) icon buttons display in the sidebar of the :ref:`topology`.
 - The font size.
+- **Zoom with the scroll wheel**. When this is on, the scroll wheel over the timeline graph zooms at the pointer. When it is off, the wheel scrolls the tracks and **Ctrl**+wheel zooms.
 
   .. image:: ../images/settings.png
      :width: 600
@@ -47,7 +48,7 @@ Use the **Edit** > **Preferences** menu to open the **Settings** dialog. The fol
      :width: 600
      :alt: ROCm Optiq Settings panel showing the time unit selector for the Timeline View
 
-- The hotkey settings allow keyboard shortcuts to be redefined. The page also lists the timeline's mouse controls, and opens directly when you press **?** or **F1**. The **Drag to Pan** and **Multi-Select** modifiers change the mouse controls that use them:
+- The hotkey settings allow keyboard shortcuts to be redefined:
 
   .. image:: ../images/hotkeys.png
      :width: 600
@@ -56,7 +57,7 @@ Use the **Edit** > **Preferences** menu to open the **Settings** dialog. The fol
 Show/hide panels
 ================
 
-Use the **View** menu to show and hide application panels. In a ROCm Systems Profiler trace, press **Q** to show or hide the **Advanced Details** panel.
+Use the **View** menu to show and hide application panels.
 
 .. image:: ../images/view.png
   :width: 300

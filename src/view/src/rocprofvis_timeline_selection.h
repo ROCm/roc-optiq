@@ -64,8 +64,6 @@ public:
     void SelectTrackEvent(uint64_t track_id, uint64_t event_id);
     void UnselectTrackEvent(uint64_t track_id, uint64_t event_id);
     bool GetSelectedEvents(std::vector<uint64_t>& event_ids) const;
-    // Tracks that own the selected events, without duplicates.
-    bool GetSelectedEventTracks(std::vector<uint64_t>& track_ids) const;
     // The most recently selected event that is still selected.
     bool GetLastSelectedEvent(uint64_t& track_id_out, uint64_t& event_id_out) const;
     bool EventSelected(uint64_t event_id) const;
@@ -102,6 +100,8 @@ private:
                                    bool all = false);
     void SendTrackSelectionChanged(uint64_t track_id, bool selected);
     void SendTimeRangeChanged(double start_ts, double end_ts);
+    // Records event_id as the most recently selected event.
+    void NoteSelectedEvent(uint64_t event_id);
 
     DataProvider& m_data_provider;
 
@@ -111,6 +111,8 @@ private:
 
     // Selected event id -> owning track id.
     std::unordered_map<uint64_t, uint64_t>      m_selected_events;
+    // Selection order, oldest first. The back is the navigation anchor.
+    std::vector<uint64_t>                       m_selected_event_order;
     std::unordered_map<uint64_t, HighlightInfo> m_highlighted_events;
 
     static constexpr double HIGHLIGHT_TIMEOUT_S = 10.0;

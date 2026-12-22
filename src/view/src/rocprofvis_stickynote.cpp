@@ -780,7 +780,7 @@ StickyNote::HandleDrag(const ImVec2&                       window_position,
     if(!m_locked && (dragged_id == INVALID_STICKY_ID || dragged_id == m_id) &&
        !m_dragging && m_marker_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
        !hk.IsActionHeld(HotkeyActionId::kMultiSelect) &&
-       !hk.IsActionHeld(HotkeyActionId::kDragPan))
+       !hk.IsActionHeld(HotkeyActionId::kRegionSelect))
     {
         m_dragging    = true;
         m_drag_offset = ImVec2(mouse_pos.x - icon_pos.x, mouse_pos.y - icon_pos.y);

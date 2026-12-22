@@ -931,11 +931,6 @@ AppWindow::Render()
 #ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE
     m_compare_files_dialog->Render();
 #endif
-    if(HotkeyManager::GetInstance().WasActionTriggered(HotkeyActionId::kShowHelp) &&
-       ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
-    {
-        ShowSettings(SettingsPanel::Hotkeys);
-    }
     m_settings_panel->Render();
 #ifdef ROCPROFVIS_ENABLE_PROFILER
     if (m_profiler_launcher_dialog)
@@ -1418,10 +1413,7 @@ AppWindow::RenderViewMenu(Project* project)
         }
 #endif
         ImGui::SeparatorText("System Profiler Panels");
-        const std::string details_shortcut =
-            HotkeyManager::GetInstance().GetShortcutLabel(
-                HotkeyActionId::kToggleDetailsPanel);
-        if(ImGui::MenuItem("Show Advanced Details Panel", details_shortcut.c_str(),
+        if(ImGui::MenuItem("Show Advanced Details Panel", nullptr,
                            &settings.show_details_panel))
         {
             ApplyPanelVisibilitySettings();
@@ -1465,12 +1457,6 @@ AppWindow::RenderHelpMenu()
 {
     if(ImGui::BeginMenu("Help"))
     {
-        const std::string help_shortcut =
-            HotkeyManager::GetInstance().GetShortcutLabel(HotkeyActionId::kShowHelp);
-        if(ImGui::MenuItem("Keyboard and Mouse Controls", help_shortcut.c_str()))
-        {
-            ShowSettings(SettingsPanel::Hotkeys);
-        }
         if(ImGui::MenuItem("About"))
         {
             m_open_about_dialog = true;

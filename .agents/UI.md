@@ -984,11 +984,7 @@ Used for queues, streams, and instrumented threads. It holds:
   info), refilled via `ExtractPointsFromData()`.
 - Selection / highlight bookkeeping that listens to
   `kTimelineEventSelectionChanged` and
-  `kTimelineEventHighlightChanged`. A click selects only that event
-  (`SelectOnly`, which skips a no-op reselect) and the multi-select
-  modifier toggles it; a double-click also sends `kFocusTimelineRange`.
-  Both send `kRevealEventDetails`, which brings `AnalysisView`'s Event
-  Details tab forward. Programmatic selections (Ask Optiq) do not send it.
+  `kTimelineEventHighlightChanged`.
 - A static `s_max_event_label_width` and helper
   `CalculateMaxEventLabelWidth()` invoked when fonts change.
 - Event rows use the font-responsive
@@ -1101,52 +1097,31 @@ The big one. Owns the timeline rendering surface. Members worth knowing:
 - `m_track_position_y / m_track_height_total` - per-track layout
   caches; recomputed when heights change.
 - `m_reorder_request` - drag-and-drop to reorder tracks.
-- `m_dragging_selection_start / m_dragging_selection_end` - dragging an
-  edge handle of the time range.
-- `m_press_target` (`PressTarget {kNone, kLanes, kRuler}`), `m_area_drag`
-  (`AreaDrag`) and `m_empty_click_frame` - the pointer model below.
+- `m_dragging_selection_start / m_dragging_selection_end /
+  m_is_selecting_region` - region (time-range) selection drag state.
 - `m_pseudo_focus / m_histogram_pseudo_focus` -
   `TimelineFocusManager` integration so keyboard hotkeys only fire
   when the timeline (or histogram) "owns" focus.
 
-Pointer model (modeled on the Perfetto UI). `HandleTopSurfaceTouch()` runs
-only while the timeline is hovered; `UpdatePointerDrags()` runs every frame
-so a drag released over another window still finishes.
+Wheel and stepping live in `HandleTopSurfaceTouch()` (wheel, while the
+timeline is hovered) and `TraceView::HandleHotKeys` (`.` / `,`).
 
-- The wheel scrolls the tracks over the graph and the description column;
-  Ctrl+wheel zooms at the cursor (`TimePixelTransform::ZoomAtPixel`);
+- The wheel scrolls the tracks over the graph and the description column.
+  Ctrl+wheel zooms at the cursor (`TimePixelTransform::ZoomAtPixel`).
   Shift+wheel and a horizontal wheel pan. ImGui leaves `io.MouseWheel`
   unswapped on Windows and Linux, so the Shift swap happens here.
-- A left press is classified once, on the press frame, into
-  `m_press_target`: the track lanes, the time ruler below them, or neither
-  (the artificial scrollbar, or any hovered widget such as the splitter or a
-  track's resize bar). Use hover, not `IsAnyItemActive()`: ImGui makes a
-  press on empty window space active too (the window's move id).
-- A drag past `DRAG_START_THRESHOLD` pans while `HotkeyActionId::kDragPan`
-  (Shift) is held. Otherwise, outside measurement mode and when no layer has
-  focus, it starts an `AreaDrag`: on release `FinishAreaDrag()` commits the
-  time range once and, for a lanes drag, selects the tracks the drag covered
-  (`SelectTracksInRange`, content-space y so wheel scrolling mid-drag counts).
-  With the multi-select modifier the covered tracks are added. A ruler drag
-  leaves the tracks alone. The committed selection stays until release, and
-  Esc mid-drag cancels back to it.
-- A click on the lanes that no layer claims clears events, tracks and the
-  time range (`ClearAllSelections`). Layers claim a click during the frame it
-  lands, so the release records `m_empty_click_frame` and the next frame's
-  `UpdatePointerDrags()` reads `TimelineFocusManager::GetFocusedLayer()`.
-- `m_highlighted_region` (normalized time) is what the timeline draws; the
-  committed range lives in `TimelineSelection`. `SyncHighlightedRegion()`
-  redraws from the committed range on `kTimelineTimeRangeChanged`, so a
-  range set elsewhere (Ask Optiq) shows up, except while a drag owns it.
-
-Selection actions, called from `TraceView::HandleHotKeys` and menus:
-`FocusSelection()` (F/Z; events, else the time range, fill 80% of the view
-via `FocusTimeSpan`), `ConvertSelectionToArea()` (R/M and the context menu's
-"Make Time Range Selection": events' span plus their tracks), `SelectAll()`
-(Ctrl+A, two-stage), `SelectAdjacentEvent(forward)` (`.`/`,`; walks the
-loaded `RawTrackEventData` of the last selected event's track by
-(start, depth), skipping combined boxes) and `ClearSelection()` (Esc;
-measurement mode and an area drag in progress are handled first).
+  `SettingsManager::WheelZoomsTimeline()` makes an unmodified wheel zoom
+  at the cursor instead of scrolling. The sidebar wheel always scrolls.
+- A drag past `DRAG_START_THRESHOLD` pans. With `HotkeyActionId::kRegionSelect`
+  held (Ctrl) and no layer focused, it selects a time range. Esc clears
+  that range (`kClearSelection`); M toggles a range from the selected
+  events (`kToggleMark`). Both are read in `HandleTopSurfaceTouch` and
+  need timeline pseudo-focus.
+- `SelectAdjacentEvent(forward)` (`.` / `,`) walks the loaded
+  `RawTrackEventData` of the last selected event's track by (start, depth),
+  skipping combined boxes, and pans that event into view. The anchor is
+  `TimelineSelection::GetLastSelectedEvent()`. Deselecting the newest
+  event falls back to the most recently selected event that remains.
 
 Public surface:
 - `MakeGraphView()` - rebuilds `m_tracks` from current track metadata.
@@ -1167,9 +1142,8 @@ Public surface:
 Subscribed events: `kNewTrackData`, `kHandleUserGraphNavigationEvent`
 (carries `ScrollToTrackEvent`), `kSetViewRange`, `kFontSizeChanged`,
 `kGoToTimelineSpot` (carries `NavigationEvent`),
-`kTimelineTimeRangeChanged`, `kFocusTimelineRange` (carries `RangeEvent`;
-`FlameTrackItem` sends it on a double-click). Always keep these tokens
-released in the destructor.
+`kTimelineTimeRangeChanged`. Always keep these tokens released in the
+destructor.
 
 Note: there is no `kScrollToTrack` enum value. The `ScrollToTrackEvent`
 payload class is dispatched on `kHandleUserGraphNavigationEvent` and
@@ -1289,8 +1263,7 @@ The bottom-right tabbed panel. Hosts, in source order:
   - `TopEventsView` - category-specific top event/sample tables.
   - `AnnotationView` - sticky-note list.
 - Listens to track / range / event selection events to keep tabs in
-  sync, and to `kRevealEventDetails` to bring the Event Details tab
-  forward after a timeline pick.
+  sync.
 - **Compare mode (two compare sources).** Every applicable tab splits
   into side-by-side, source-filtered A/B views; only `AnnotationView`
   stays single (notes are project-wide). The chrome of those panes is
@@ -1421,11 +1394,11 @@ Single source of truth for tracks/events/time-range selection plus
 canonical "scroll to and highlight an event" entry point - call this
 instead of poking the timeline yourself.
 
-The three selections stay independent (an area does not replace a picked
-event, unlike Perfetto's single selection). Selected events are kept with
-their owning track, so `GetSelectedEventTracks()` and
-`GetLastSelectedEvent()` answer without waiting for the event details;
-`GetSelectedEventsTimeRange()` still needs them loaded in `EventModel`.
+Selected events are kept with their owning track, in selection order.
+`GetLastSelectedEvent()` is the most recently selected event that is
+still selected, so `.` / `,` can step after a Ctrl-deselect.
+`GetSelectedEventsTimeRange()` still needs the events loaded in
+`EventModel`.
 
 ### `TimelineArrow` (`rocprofvis_timeline_arrow.{h,cpp}`)
 
@@ -1465,10 +1438,6 @@ historical reasons; the class is `TimelineFocusManager`).
   (`SetRightClickLayer/GetRightClickLayer/ClearRightClickLayer`)
   persists across frames so the right context menu wins when several
   layers overlap a right-click.
-- `EvaluateFocusedLayer()` runs at the end of `TimelineView::RenderTraceView`,
-  so `GetFocusedLayer()` reports the previous frame's winner. A click that
-  must know whether any layer took it (the timeline's empty-space clear)
-  has to wait one frame.
 
 ### `LoadingTimer`
 
@@ -2380,9 +2349,7 @@ The full list is in `rocprofvis_events.h`. Examples used widely:
 `kFontSizeChanged`, `kSetViewRange`,
 `kGoToTimelineSpot`, `kTimeFormatChanged`,
 `kThemeChanged`, `kRequestProgressUpdate`, `kProfilerStatusChanged`,
-`kRemoteStatusChanged`, `kFocusTimelineRange` (`RangeEvent`, trace path
-source), `kRevealEventDetails` (base `RocEvent`, trace path source).
-Compute-only:
+`kRemoteStatusChanged`. Compute-only:
 `kComputeWorkloadSelectionChanged`,
 `kComputeKernelSelectionChanged`, `kComputeMetricsFetched`,
 `kComputeShowMetricInKernelDetails`.
@@ -2431,6 +2398,11 @@ through this** - never hardcode `IM_COL32(...)` in feature code.
   `SettingsManager::CompactSidebar()` hides the topology sidebar's
   per-row icons in favor of the right-click menus (see `SideBar` in
   section 9).
+- `DisplaySettings::wheel_zooms` /
+  `SettingsManager::WheelZoomsTimeline()` makes an unmodified wheel over
+  the timeline graph zoom at the cursor. When it is off, that wheel
+  scrolls the tracks and Ctrl+wheel zooms. Shift+wheel pans in either
+  mode. The checkbox is on the Display page.
 - `UserSettings::log_viewer` stores level mask, entry limit, search and
   presentation preferences for `LogViewer`.
 - `GetInternalSettings()` -> recent files (`MAX_RECENT_FILES = 5`).
@@ -2475,23 +2447,18 @@ settings JSON, writes them back via
 `SettingsManager::SaveHotkeySettings`.
 
 - `enum class HotkeyActionId` - every action has an ID
-  (`kPanLeft`, `kZoomIn`, `kClearSelection`, `kSelectionToArea`,
-  `kFocusSelection`, `kSelectAll`, `kNextEvent`, `kPreviousEvent`,
-  `kToggleDetailsPanel`, `kShowHelp`, `kBookmarkSave0..9`,
-  `kBookmarkRestore0..9`, and the hold modifiers `kMultiSelect`,
-  `kDragPan`, `kSpeedBoost`). Bindings persist by each action's `key`
-  string, not its enum position, so actions can be reordered or removed;
-  `kSelectionToArea` and `kFocusSelection` keep their older keys
-  (`toggle_mark`, `zoom_to_selection`) so saved bindings carry over.
+  (`kPanLeft`, `kZoomIn`, `kClearSelection`, `kToggleMark`,
+  `kZoomToSelection`, `kNextEvent`, `kPreviousEvent`,
+  `kBookmarkSave0..9`, `kBookmarkRestore0..9`, and the hold modifiers
+  `kMultiSelect`, `kRegionSelect`, `kSpeedBoost`). Bindings persist by
+  each action's `key` string, not its enum position.
 - `WasActionTriggered(action)` for press semantics,
-  `IsActionHeld(action)` for hold semantics. `GetShortcutLabel(action)`
-  is the primary binding as menus show it (empty when unbound).
-- Timeline press actions are read in `TraceView::HandleHotKeys` (needs
-  "Main Window" focus); pan/zoom/scroll stay in
-  `TimelineView::HandleTopSurfaceTouch` (needs the timeline hovered, since
-  zoom anchors at the cursor); `kShowHelp` is read in `AppWindow::Render`
-  and opens `SettingsPanel::Hotkeys`, which also lists the fixed mouse
-  gestures.
+  `IsActionHeld(action)` for hold semantics.
+- `.` / `,` (`kNextEvent` / `kPreviousEvent`) and Z are read in
+  `TraceView::HandleHotKeys` (needs the trace window focused). Pan, zoom,
+  scroll, Esc, and M stay in `TimelineView::HandleTopSurfaceTouch`
+  (needs the timeline hovered, since zoom anchors at the cursor). The
+  wheel is read there too.
 - `GetActionInfo(action)` returns metadata
   (`HotkeyActionInfo { display_name, category, key,
   default_binding, type, allow_repeat, active_during_text_input }`).
@@ -2516,10 +2483,7 @@ See section 7.8.
 The modal Settings UI. Categories: `Display`, `Units`, `Other`,
 `Hotkeys`. Each category has a `Render*Options()` and
 `Reset*Options()` pair. Reuse this rather than building per-feature
-preferences UI. The Hotkeys page ("Keyboard and Mouse Controls") ends with
-read-only rows for the timeline mouse gestures, whose modifiers follow the
-`kMultiSelect` / `kDragPan` bindings; it is also the help page `?` / F1
-and **Help > Keyboard and Mouse Controls** open.
+preferences UI.
 
 `Show()` opens it on `Display`; `ShowAtCategory(category)` opens it on
 any page. Other widgets reach it through
@@ -3857,8 +3821,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Open a two-trace compare project (`ROCPROFVIS_ENABLE_TRACE_COMPARE`) | `CompareFilesDialog` -> `AppWindow::OpenCompare`                                               |
 | Find / scroll to a track                      | `TimelineView::ScrollToTrack(track_id)` or emit `ScrollToTrackEvent`                           |
 | Move/zoom the timeline                        | `TimelineView::MoveToPosition(start, end, y, center)` or `SetViewableRangeNS`                  |
-| Zoom so a span fills most of the view         | `TimelineView::FocusSelection()`, or emit `RangeEvent` on `kFocusTimelineRange`                |
-| Set the time range and keep the drawing in step | `TimelineView::SetTimeRangeSelection(start, end)` (inside the timeline)                      |
+| Step to the next or previous event on a track | `TimelineView::SelectAdjacentEvent(forward)` (`.` / `,`)                                       |
 | Navigate to and highlight an event            | `TimelineSelection::NavigateToEvent(track_id, event_uuid, start_ns, dur_ns)`                   |
 | Pub/sub between widgets                       | `EventManager::Subscribe(id, handler)` / `AddEvent(make_shared<XxxEvent>(...))`                |
 | Keep the lazy render loop awake               | `RootView::WantsContinuousRender` / `AppWindow::WantsContinuousRender`                         |
@@ -3908,10 +3871,6 @@ for nearly every common pattern.
   / `ThemeColor`. Theme switching, contrast, and dark mode rely on it.
 - **Hand-rolled hit testing on the timeline.** Use
   `TimelineFocusManager` (a.k.a. `rocprofvis_click_manager.h`).
-- **Testing `IsAnyItemActive()` to tell a widget drag from a timeline
-  drag.** A press on empty window space makes the window's move id active,
-  so it is true for every drag. Check `IsAnyItemHovered()` on the press
-  frame instead, as `TimelineView::HandleTopSurfaceTouch` does.
 - **Bypassing `TimelineSelection` / `ComputeSelection`.** They emit
   the events the rest of the UI relies on. Don't keep a private copy
   of "selected track" anywhere.

@@ -22,13 +22,10 @@ enum class HotkeyActionId
     kScrollUp,
     kScrollDown,
     kClearSelection,
-    kSelectionToArea,
-    kFocusSelection,
-    kSelectAll,
+    kToggleMark,
+    kZoomToSelection,
     kNextEvent,
     kPreviousEvent,
-    kToggleDetailsPanel,
-    kShowHelp,
     kBookmarkSave0,
     kBookmarkSave1,
     kBookmarkSave2,
@@ -50,7 +47,7 @@ enum class HotkeyActionId
     kBookmarkRestore8,
     kBookmarkRestore9,
     kMultiSelect,
-    kDragPan,
+    kRegionSelect,
     kSpeedBoost,
     kCount
 };
@@ -98,8 +95,6 @@ public:
     void           ResetBinding(HotkeyActionId action);
     void           ResetAllBindings();
     HotkeyBinding  GetBinding(HotkeyActionId action) const;
-    // The primary binding as menus show it, or empty when it is unbound.
-    std::string    GetShortcutLabel(HotkeyActionId action) const;
     HotkeyActionId FindConflictingAction(ImGuiKeyChord  chord,
                                          HotkeyActionId except_action) const;
 

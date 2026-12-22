@@ -335,6 +335,18 @@ SettingsPanel::RenderDisplayOptions()
         SetTooltipStyled("Drop the sidebar row icons and use the right-click menu instead.");
     }
 
+    if(ImGui::Checkbox("Zoom with the scroll wheel",
+                       &m_usersettings.display_settings.wheel_zooms))
+    {
+        m_settings_changed = true;
+    }
+    if(ImGui::IsItemHovered())
+    {
+        SetTooltipStyled(
+            "The scroll wheel zooms the timeline at the pointer. When off, the wheel "
+            "scrolls tracks and Ctrl+wheel zooms.");
+    }
+
     ImGui::Spacing();
     ImGui::TextUnformatted("Fonts");
     ImGui::Separator();
@@ -594,7 +606,7 @@ SettingsPanel::RenderHotkeySettings()
     auto&          hk                 = HotkeyManager::GetInstance();
     HotkeyActionId rebind_at_frame_start = m_rebinding_action;
 
-    ImGui::TextUnformatted("Keyboard and Mouse Controls");
+    ImGui::TextUnformatted("Keyboard Shortcuts");
     ImGui::Separator();
     ImGui::Spacing();
 
@@ -739,43 +751,6 @@ SettingsPanel::RenderHotkeySettings()
 
             ImGui::TableSetColumnIndex(3);
             render_slot(false, i * 2 + 1);
-        }
-
-        // Fixed timeline gestures, listed so this page covers every control. The
-        // ones that use a modifier follow its binding above.
-        auto with_modifier = [&hk](HotkeyActionId modifier, const char* gesture) {
-            const std::string label = hk.GetShortcutLabel(modifier);
-            return label.empty() ? std::string("None") : label + "+" + gesture;
-        };
-        struct MouseControl
-        {
-            const char* action;
-            std::string gesture;
-        };
-        const MouseControl mouse_controls[] = {
-            { "Select an event", "Click" },
-            { "Add or remove an event",
-              with_modifier(HotkeyActionId::kMultiSelect, "Click") },
-            { "Select and zoom to an event", "Double-click" },
-            { "Select a time range and the tracks it covers", "Drag" },
-            { "Add the covered tracks to the selection",
-              with_modifier(HotkeyActionId::kMultiSelect, "Drag") },
-            { "Select a time range only", "Drag the time ruler" },
-            { "Clear the selection", "Click empty space" },
-            { "Pan", with_modifier(HotkeyActionId::kDragPan, "Drag") },
-            { "Scroll the tracks", "Wheel" },
-            { "Zoom at the cursor", "Ctrl+Wheel" },
-            { "Pan left or right", "Shift+Wheel" },
-        };
-        for(const MouseControl& control : mouse_controls)
-        {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted("Mouse");
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(control.action);
-            ImGui::TableSetColumnIndex(2);
-            ImGui::TextUnformatted(control.gesture.c_str());
         }
         ImGui::EndTable();
     }

@@ -1,15 +1,12 @@
 .. meta::
-   :description: Keyboard shortcuts and mouse controls for ROCm Optiq.
-   :keywords: ROCm Optiq, ROCm, keyboard shortcuts, mouse controls
+   :description: Keyboard shortcuts for ROCm Optiq.
+   :keywords: ROCm Optiq, ROCm, keyboard shortcuts
 
 **********************************************
 Systems Profiler trace view keyboard shortcuts  
 **********************************************
 
-Use these shortcuts and mouse controls in the ROCm Systems Profiler trace view. Press ``?`` or ``F1``, or select **Help** > **Keyboard and Mouse Controls**, to see them in the application. Keyboard shortcuts can be changed in **Edit** > **Preferences**.
-
-Keyboard
-========
+Use these shortcuts in the ROCm Systems Profiler trace view.
 
 .. list-table::
      :header-rows: 1
@@ -25,59 +22,29 @@ Keyboard
        - ``Shift`` + the above
      * - Zoom in and out at the cursor
        - ``W`` / ``S``
-     * - Focus the selected events, or the time range if no event is selected
-       - ``F`` or ``Z``
-     * - Make a time range from the selected events and select their tracks
-       - ``R`` or ``M``
-     * - Select the whole trace (press again to also select every track)
-       - ``Ctrl`` + ``A``
-     * - Select the next or previous event on the same track
-       - ``.`` / ``,``
-     * - Clear the selected events, tracks, and time range
-       - ``Esc``
-     * - Show or hide the Advanced Details panel
-       - ``Q``
-     * - Show the keyboard and mouse controls
-       - ``?`` or ``F1``
-     * - Save the current view to a bookmark
-       - ``Ctrl`` + ``0``-``9``
-     * - Restore a bookmark
-       - ``0``-``9``
-
-Mouse
-=====
-
-.. list-table::
-     :header-rows: 1
-     :widths: 60 40
-
-     * - Action
-       - Control
-     * - Select an event
-       - Click
-     * - Add or remove an event from the selection
-       - ``Ctrl`` + click
-     * - Select an event and zoom to it
-       - Double-click
-     * - Select a time range and the tracks it covers
-       - Drag across the tracks
-     * - Add the covered tracks to the selection
-       - ``Ctrl`` + drag
-     * - Select a time range without changing the tracks
-       - Drag across the time ruler
-     * - Clear the selection
-       - Click empty space on the tracks
-     * - Pan
-       - ``Shift`` + drag
      * - Scroll the tracks
        - Mouse wheel
      * - Zoom at the cursor
-       - ``Ctrl`` + mouse wheel
-     * - Pan left or right
+       - ``Ctrl`` + mouse wheel, or the mouse wheel when **Zoom with the scroll wheel** is on
+     * - Pan left or right with the wheel
        - ``Shift`` + mouse wheel, or a horizontal wheel or trackpad swipe
-     * - Select a track
-       - Click the track in the **Description** area
+     * - Select a time range
+       - ``Ctrl`` + left-drag
+     * - Mark selected events as a time range, or clear them
+       - ``M``
+     * - Zoom to the selected time range
+       - ``Z``
+     * - Select the next or previous event on the same track
+       - ``.`` / ``,``
+     * - Clear the time range selection
+       - ``Esc``
+     * - Multi-select events
+       - ``Ctrl`` + click
      * - Add or remove a track from the selection
        - ``Ctrl`` + click a track
      * - Select every track between two tracks
        - ``Shift`` + click a track
+     * - Save the current view to a bookmark
+       - ``Ctrl`` + ``0``-``9``
+     * - Restore a bookmark
+       - ``0``-``9``

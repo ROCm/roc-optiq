@@ -430,6 +430,22 @@ struct FlameTrackItemTestPeer
             if(chart_item.event.m_child_count <= 1) count++;
         return count;
     }
+
+    // A single event other than skip_uuid, for selection-anchor tests.
+    bool AnotherSingleEvent(uint64_t skip_uuid, uint64_t& uuid) const
+    {
+        for(const auto& chart_item : v.m_chart_items)
+        {
+            const TraceEvent& event = chart_item.event;
+            if(event.m_child_count > 1 || event.m_id.uuid == skip_uuid)
+            {
+                continue;
+            }
+            uuid = event.m_id.uuid;
+            return true;
+        }
+        return false;
+    }
 };
 
 struct TimelineViewTestPeer

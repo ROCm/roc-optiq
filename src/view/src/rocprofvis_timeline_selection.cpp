@@ -9,6 +9,7 @@
 #include "rocprofvis_utils.h"
 #include "spdlog/spdlog.h"
 #include <algorithm>
+#include <cstddef>
 
 namespace RocProfVis
 {
@@ -196,6 +197,22 @@ TimelineSelection::HasValidTimeRangeSelection() const
 }
 
 void
+TimelineSelection::NoteSelectedEvent(uint64_t event_id)
+{
+    for(size_t i = 0; i < m_selected_event_order.size(); ++i)
+    {
+        if(m_selected_event_order[i] == event_id)
+        {
+            m_selected_event_order.erase(m_selected_event_order.begin() +
+                                         static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+    m_selected_event_order.push_back(event_id);
+    m_last_selected_event_id = event_id;
+}
+
+void
 TimelineSelection::SelectTrackEvent(uint64_t track_id, uint64_t event_id)
 {
     if(m_selected_events.count(event_id) == 0)
@@ -203,7 +220,7 @@ TimelineSelection::SelectTrackEvent(uint64_t track_id, uint64_t event_id)
         m_selected_events[event_id] = track_id;
         SendEventSelectionChanged(event_id, track_id, true);
     }
-    m_last_selected_event_id = event_id;
+    NoteSelectedEvent(event_id);
 }
 
 void
@@ -214,10 +231,22 @@ TimelineSelection::UnselectTrackEvent(uint64_t track_id, uint64_t event_id)
         m_selected_events.erase(event_id);
         SendEventSelectionChanged(event_id, track_id, false);
     }
-    if(m_last_selected_event_id == event_id)
+    for(size_t i = 0; i < m_selected_event_order.size();)
     {
-        m_last_selected_event_id = INVALID_SELECTION_ID;
+        if(m_selected_event_order[i] == event_id)
+        {
+            m_selected_event_order.erase(m_selected_event_order.begin() +
+                                         static_cast<std::ptrdiff_t>(i));
+        }
+        else
+        {
+            ++i;
+        }
     }
+    // The anchor follows the most recently selected event that is still selected.
+    m_last_selected_event_id = m_selected_event_order.empty()
+                                   ? INVALID_SELECTION_ID
+                                   : m_selected_event_order.back();
 }
 
 bool
@@ -233,20 +262,6 @@ TimelineSelection::GetSelectedEvents(std::vector<uint64_t>& event_ids) const
         event_ids.push_back(event_id);
     }
     return true;
-}
-
-bool
-TimelineSelection::GetSelectedEventTracks(std::vector<uint64_t>& track_ids) const
-{
-    std::unordered_set<uint64_t> seen;
-    for(const auto& [event_id, track_id] : m_selected_events)
-    {
-        if(seen.insert(track_id).second)
-        {
-            track_ids.push_back(track_id);
-        }
-    }
-    return !seen.empty();
 }
 
 bool
@@ -273,6 +288,7 @@ void
 TimelineSelection::UnselectAllEvents()
 {
     m_selected_events.clear();
+    m_selected_event_order.clear();
     m_last_selected_event_id = INVALID_SELECTION_ID;
     SendEventSelectionChanged(INVALID_SELECTION_ID, INVALID_SELECTION_ID, false, true);
 }

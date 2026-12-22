@@ -504,6 +504,8 @@ SettingsManager::SerializeDisplaySettings(jt::Json& json)
         m_usersettings.display_settings.show_node_colors;
     ds[JSON_KEY_SETTINGS_DISPLAY_COMPACT_SIDEBAR] =
         m_usersettings.display_settings.compact_sidebar;
+    ds[JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS] =
+        m_usersettings.display_settings.wheel_zooms;
 }
 
 void
@@ -532,6 +534,11 @@ SettingsManager::DeserializeDisplaySettings(jt::Json& json)
         {
             m_usersettings.display_settings.compact_sidebar =
                 ds[JSON_KEY_SETTINGS_DISPLAY_COMPACT_SIDEBAR].getBool();
+        }
+        if(ds[JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS].isBool())
+        {
+            m_usersettings.display_settings.wheel_zooms =
+                ds[JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS].getBool();
         }
     }
 }
@@ -721,7 +728,7 @@ SettingsManager::GetContrastColormapName() const
 SettingsManager::SettingsManager()
 : m_color_store(nullptr)
 , m_usersettings_default(
-      { DisplaySettings{ false, 6, true, false }, UnitSettings{ TimeFormat::kTimecode },
+      { DisplaySettings{ false, 6, true, false, false }, UnitSettings{ TimeFormat::kTimecode },
         TrackSettings{ TrackDecoratorMode::kTrackType, TRACK_DECORATOR_WIDTH_DEFAULT },
         false, false, LOG_VIEWER_MAX_ENTRIES_DEFAULT,
         LogViewerSettings{ LOG_VIEWER_DEFAULT_LEVEL_MASK, true, false, false, false },

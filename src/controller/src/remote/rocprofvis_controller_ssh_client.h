@@ -158,8 +158,9 @@ namespace Controller
         // One round trip on an idle connection: opens a channel and closes it,
         // which also makes libssh2 read and answer anything the server sent
         // meanwhile, such as its keepalive requests. Returns Busy at once when
-        // another job holds the connection. A connection that does not answer
-        // is marked unreusable; the bridge's status and error are left alone.
+        // another job holds the connection, and lets go of it promptly once the
+        // future is cancelled. A connection that does not answer is marked
+        // unreusable; the bridge's status and error are left alone.
         static Result KeepAlive(SshConnection * connection, Future* future);
         // Closes an idle connection's session and socket without waiting on the
         // remote, and marks it unreusable. Returns Busy at once, leaving the

@@ -81,14 +81,19 @@ namespace
         {
             s_active_sessions.erase(it);
         }
-        // A keepalive's or close's worker may still be using the connection.
-        // These only run while no phase is in flight, so the monitor takes over
-        // both the future and the connection, cancels the job and frees them
-        // once it has returned.
+        // A keepalive's or close's worker may still be using the connection, so
+        // the monitor takes over its future, cancels the job and frees the
+        // future once it has returned. A phase started during a keepalive only
+        // gets the connection once the keepalive has let go of it, so when one
+        // is in flight it outlives the keepalive and keeps the connection-free
+        // (below). Otherwise the background job takes it.
         if (m_background_future)
         {
+            bool const phase_in_flight =
+                m_active_operation_id != 0 &&
+                AppMonitor::GetInstance()->HasOperation(m_active_operation_id);
             rocprofvis_controller_future_t* future     = m_background_future;
-            rocprofvis_handle_t*            connection = m_connection;
+            rocprofvis_handle_t*            connection = phase_in_flight ? nullptr : m_connection;
             AppMonitor::GetInstance()->AddTeardownOp(
                 MonitorOperationType::SshConnection, future, nullptr,
                 [future, connection]()
@@ -100,7 +105,11 @@ namespace
                     }
                 });
             m_background_future = nullptr;
-            m_connection        = nullptr;
+            m_background_job    = BackgroundJob::None;
+            if (!phase_in_flight)
+            {
+                m_connection = nullptr;
+            }
         }
         // The last phase's worker may still be using the connection: while the
         // phase is in flight, and also after a failure, which is reported before
@@ -212,13 +221,15 @@ namespace
             ROCPROFVIS_ASSERT_MSG(false, "SshSession: an operation is already in flight");
             return 0;
         }
-        // A keepalive or close also holds the connection. Owners check IsIdle()
-        // before reusing a session, which covers it.
-        if (m_background_future)
+        // A close also holds the connection, and owners check IsIdle() before
+        // reusing a session, which covers it. A keepalive gives way instead:
+        // the phase's job waits for the claim it lets go of once cancelled.
+        if (m_background_job == BackgroundJob::Disconnect)
         {
-            ROCPROFVIS_ASSERT_MSG(false, "SshSession: a background job is in flight");
+            ROCPROFVIS_ASSERT_MSG(false, "SshSession: the connection is being closed");
             return 0;
         }
+        CancelKeepAlive();
 
         rocprofvis_controller_future_t* future = rocprofvis_controller_future_alloc();
         ROCPROFVIS_ASSERT(future);
@@ -946,6 +957,7 @@ namespace
             // The job leaves its outcome in the connection's properties.
             rocprofvis_controller_future_free(m_background_future);
             m_background_future = nullptr;
+            m_background_job    = BackgroundJob::None;
             m_last_active       = now;
             return;
         }
@@ -963,15 +975,16 @@ namespace
 
         if (!IsReusable() || now - m_last_used >= IDLE_TIMEOUT)
         {
-            StartBackgroundJob(rocprofvis_controller_remote_disconnect_async);
+            StartBackgroundJob(BackgroundJob::Disconnect, rocprofvis_controller_remote_disconnect_async);
         }
         else if (m_authenticated && now - m_last_active >= KEEPALIVE_INTERVAL)
         {
-            StartBackgroundJob(rocprofvis_controller_remote_keepalive_async);
+            StartBackgroundJob(BackgroundJob::KeepAlive, rocprofvis_controller_remote_keepalive_async);
         }
     }
 
     void SshSession::StartBackgroundJob(
+            BackgroundJob job,
             rocprofvis_result_t (*start_fn)(rocprofvis_controller_future_t*,
                                             rocprofvis_controller_connection_t*))
     {
@@ -988,6 +1001,22 @@ namespace
             rocprofvis_controller_future_free(m_background_future);
             m_background_future = nullptr;
         }
+        m_background_job = m_background_future ? job : BackgroundJob::None;
+    }
+
+    void SshSession::CancelKeepAlive() const
+    {
+        if (m_background_job == BackgroundJob::KeepAlive)
+        {
+            rocprofvis_controller_future_cancel(m_background_future);
+        }
+    }
+
+    rocprofvis_controller_connection_t* SshSession::GetConnectionHandle() const
+    {
+        m_last_used = std::chrono::steady_clock::now();
+        CancelKeepAlive();
+        return reinterpret_cast<rocprofvis_controller_connection_t*>(m_connection);
     }
 
     bool SshSession::IsConnectionBusy() const
@@ -1020,7 +1049,7 @@ namespace
     bool SshSession::IsIdle() const
     {
         // The monitor reaps an operation only once its future has resolved.
-        return m_background_future == nullptr && m_active_operation == SshOperation::None &&
+        return m_background_job != BackgroundJob::Disconnect && m_active_operation == SshOperation::None &&
                (m_active_operation_id == 0 ||
                 !AppMonitor::GetInstance()->HasOperation(m_active_operation_id));
     }

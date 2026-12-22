@@ -82,9 +82,10 @@ namespace View
         // completed. A connection the remote drops later is not detected here.
         bool IsAuthenticated() const { return m_authenticated; }
         // True once the last phase's job is done with the connection and no
-        // background job (keepalive or close) is in flight. A failure is
-        // reported before its job lets go of the connection, so wait for this
-        // before starting another phase after one.
+        // close is in flight. A failure is reported before its job lets go of
+        // the connection, so wait for this before starting another phase after
+        // one. A keepalive does not count: starting a phase, or handing out the
+        // connection through GetConnectionHandle(), cancels it.
         bool IsIdle() const;
         // True while a keepalive or close job holds the connection.
         bool HasBackgroundJob() const { return m_background_future != nullptr; }
@@ -114,12 +115,9 @@ namespace View
         // rocprofvis_profiler_launch_remote_async). Only valid once the session
         // has connected + authenticated and while no SSH phase is in flight.
         // Counts as use, so the idle timeout cannot close the connection before
-        // the borrower's job has claimed it.
-        rocprofvis_controller_connection_t* GetConnectionHandle() const
-        {
-            m_last_used = std::chrono::steady_clock::now();
-            return reinterpret_cast<rocprofvis_controller_connection_t*>(m_connection);
-        }
+        // the borrower's job has claimed it, and cancels an in-flight keepalive
+        // so that job gets the claim in time.
+        rocprofvis_controller_connection_t* GetConnectionHandle() const;
 
         // When true, this session's auth prompt / host-key modal is rendered by
         // its owner nested inside the owner's own modal window (e.g. the remote
@@ -177,11 +175,21 @@ namespace View
         // One step of UpdateIdleConnections for this session: reaps a finished
         // background job, or starts a close or keepalive when one is due.
         void UpdateIdleConnection();
-        // Starts start_fn as this session's background job. Only one may be in
-        // flight at a time.
+        enum class BackgroundJob
+        {
+            None,
+            KeepAlive,
+            Disconnect,
+        };
+        // Starts start_fn as this session's background job of the given kind.
+        // Only one may be in flight at a time.
         void StartBackgroundJob(
+                BackgroundJob job,
                 rocprofvis_result_t (*start_fn)(rocprofvis_controller_future_t*,
                                                 rocprofvis_controller_connection_t*));
+        // Asks an in-flight keepalive to let go of the connection for a phase
+        // or a borrower. Its future is still reaped by UpdateIdleConnection.
+        void CancelKeepAlive() const;
         // True while a controller job holds the connection, including a remote
         // profiler run, which is not one of this session's phases.
         bool IsConnectionBusy() const;
@@ -219,6 +227,7 @@ namespace View
         // In-flight keepalive or close job, owned here rather than by the
         // monitor so it does not show as background work every interval.
         rocprofvis_controller_future_t* m_background_future = nullptr;
+        BackgroundJob                   m_background_job    = BackgroundJob::None;
         // Last time the connection was seen in use or kept alive.
         std::chrono::steady_clock::time_point m_last_active = std::chrono::steady_clock::now();
         // Last time the connection was seen in use. Keepalives do not count.

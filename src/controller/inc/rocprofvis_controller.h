@@ -389,7 +389,8 @@ rocprofvis_result_t rocprofvis_controller_remote_connect_async(
 * Exchanges one round trip with the remote host over an idle, authenticated
 * connection. This keeps it open through NAT and firewall idle timeouts and
 * answers the server's own keepalive requests. Does nothing while another job is
-* using the connection. A connection that does not answer is marked unreusable
+* using the connection; cancel the future to have it let go of the connection
+* quickly for another operation. A connection that does not answer is marked unreusable
 * (kRPVControllerRemoteConnectionReusable). Does not change
 * kRPVControllerRemoteStatus, so it never disturbs another operation's outcome.
 * @param future resolves once the round trip has finished or been skipped

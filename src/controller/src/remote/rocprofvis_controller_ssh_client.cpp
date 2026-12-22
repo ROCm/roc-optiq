@@ -90,6 +90,10 @@ namespace Controller
     // so the UI can start the next job a moment early; that job waits this long
     // for the claim before reporting the connection busy.
     constexpr int CONNECTION_CLAIM_TIMEOUT_MS = 2000;
+    // How often a keepalive checks for cancel while waiting on the socket; well
+    // inside CONNECTION_CLAIM_TIMEOUT_MS, so a phase that cancels it gets the
+    // connection in time.
+    constexpr int KEEPALIVE_WAIT_SLICE_MS = 100;
 
     // Holds the connection's claim for the duration of one SshClient call.
     class ConnectionClaim
@@ -1677,8 +1681,35 @@ namespace Controller
         LIBSSH2_SESSION* session = connection->GetSession();
         libssh2_session_set_blocking(session, 0);
 
-        // Only the future's cancel is honoured: the bridge's cancel flag stays
-        // set after a cancelled operation until the next one resets it.
+        // A phase that needs the connection cancels the keepalive and waits
+        // CONNECTION_CLAIM_TIMEOUT_MS for the claim, so the socket is waited on
+        // in short slices that check for cancel between them. Only the future's
+        // cancel is honoured: the bridge's cancel flag stays set after a
+        // cancelled operation until the next one resets it.
+        auto wait = [connection, bridge, future]() -> Result
+        {
+            std::chrono::steady_clock::time_point const deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(WAIT_SOCKET_TIMEOUT_MS);
+            while (!future->IsCancelled())
+            {
+                WaitResult waited = WaitSocketFor(connection, KEEPALIVE_WAIT_SLICE_MS);
+                if (waited == WaitResult::Ready)
+                {
+                    return Result::Success;
+                }
+                if (waited == WaitResult::Error || std::chrono::steady_clock::now() >= deadline)
+                {
+                    bridge->MarkUnreusable();
+                    return Result::ChannelError;
+                }
+            }
+            return Result::Cancelled;
+        };
+
+        // Leaving a channel half open or half freed on cancel is safe: libssh2
+        // resumes an unfinished open on the session's next open, and every
+        // caller opens a session channel; an unfreed channel is freed with the
+        // session.
         LIBSSH2_CHANNEL* channel = nullptr;
         while ((channel = libssh2_channel_open_session(session)) == nullptr)
         {
@@ -1693,19 +1724,28 @@ namespace Controller
                 // The server refused the channel, which still proves it is there.
                 return Result::Success;
             }
-            if (future->IsCancelled())
+            Result waited = wait();
+            if (waited != Result::Success)
             {
-                return Result::Cancelled;
-            }
-            if (!WaitSocket(connection))
-            {
-                bridge->MarkUnreusable();
-                return Result::ChannelError;
+                return waited;
             }
         }
 
-        FreeChannel(connection, channel, true);
-        return bridge->IsReusable() ? Result::Success : Result::ChannelError;
+        int rc = 0;
+        while ((rc = libssh2_channel_free(channel)) == LIBSSH2_ERROR_EAGAIN)
+        {
+            Result waited = wait();
+            if (waited != Result::Success)
+            {
+                return waited;
+            }
+        }
+        if (rc != 0 && IsConnectionError(rc))
+        {
+            bridge->MarkUnreusable();
+            return Result::ChannelError;
+        }
+        return Result::Success;
     }
 
     SshClient::Result SshClient::Disconnect(SshConnection * connection)

@@ -40,7 +40,7 @@ typedef struct rocprofvis_db_event_level_t
     uint64_t parent_id;
     uint8_t  level_for_queue;
     uint8_t  level_for_stream;
-    uint64_t event_duration;
+    uint64_t self_duration;
 } rocprofvis_db_event_level_t;
 
 typedef struct rocprofvis_db_sqlite_trim_parameters

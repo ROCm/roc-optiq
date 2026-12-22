@@ -355,7 +355,8 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadTraceMetadata(Future* future)
                ExecuteQueryForAllTracksAsync(
                    0,
                    kRPVRocpdQueryLevel,
-                   "SELECT *, ", (std::string(" ORDER BY ")+Builder::START_SERVICE_NAME).c_str(), &CalculateEventLevels,
+                   // Longest first on equal start, so a parent precedes its children.
+                   "SELECT *, ", (std::string(" ORDER BY ") + Builder::START_SERVICE_NAME + " ASC, " + Builder::END_SERVICE_NAME + " DESC").c_str(), &CalculateEventLevels,
                    [](rocprofvis_dm_track_params_t* params, rocprofvis_dm_charptr_t query) -> std::string { (void) params; return query; },
                    [](rocprofvis_dm_track_params_t* params) {
                        params->m_active_events.clear();
@@ -381,7 +382,7 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadTraceMetadata(Future* future)
                         m_event_levels[kRocProfVisDmOperationLaunch][DbInstancePtrAt(0)->GuidIndex()][index].parent_id);
                     sqlite3_bind_int64(
                         stmt, 4,
-                        m_event_levels[kRocProfVisDmOperationLaunch][DbInstancePtrAt(0)->GuidIndex()][index].event_duration);
+                        m_event_levels[kRocProfVisDmOperationLaunch][DbInstancePtrAt(0)->GuidIndex()][index].self_duration);
                 });
             m_event_levels[kRocProfVisDmOperationLaunch].clear();
             m_event_levels_id_to_index[kRocProfVisDmOperationLaunch].clear();
@@ -400,7 +401,7 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadTraceMetadata(Future* future)
                         m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()][index].parent_id);
                     sqlite3_bind_int64(
                         stmt, 4,
-                        m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()][index].event_duration);
+                        m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()][index].self_duration);
                 });
             m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()].clear();
             m_event_levels_id_to_index[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()].clear();
@@ -979,7 +980,7 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadExtEventInfo(
                     Builder::QParam("pid", Builder::PID_SERVICE_NAME),
                     Builder::QParam("L.level"),
                     Builder::SpaceSaver(0),
-                    Builder::QParam("L.event_duration")},
+                    Builder::QParam("L.self_duration")},
                   { Builder::From("rocpd_api", MultiNode::No),
                     Builder::LeftJoin(Builder::LevelTable("api"), "L", "id = L.eid", MultiNode::No) },
                   { Builder::Where(
@@ -1030,7 +1031,7 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadExtEventInfo(
                         Builder::SpaceSaver(0),
                         Builder::QParam("L.level"),
                         Builder::SpaceSaver(0),
-                        Builder::QParam("L.event_duration") },
+                        Builder::QParam("L.self_duration") },
                       { Builder::From("rocpd_op", MultiNode::No),
                         Builder::LeftJoin(Builder::LevelTable("op"), "L", "id = L.eid", MultiNode::No) },
                       { Builder::Where(

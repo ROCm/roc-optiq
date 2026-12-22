@@ -354,7 +354,7 @@ private:
             { "track_id", "INTEGER" },
         };
 
-        inline static SQLInsertParams s_level_schema_params = { { "eid", "INTEGER PRIMARY KEY" }, { "level", "INTEGER" } , { "level_for_stream", "INTEGER" } , { "parent_id", "INTEGER" }, { "event_duration", "INTEGER" }};
+        inline static SQLInsertParams s_level_schema_params = { { "eid", "INTEGER PRIMARY KEY" }, { "level", "INTEGER" } , { "level_for_stream", "INTEGER" } , { "parent_id", "INTEGER" }, { "self_duration", "INTEGER" }};
 
         friend class RocprofMetadataVersionControl;
 };

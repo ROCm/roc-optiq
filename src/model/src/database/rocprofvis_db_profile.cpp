@@ -526,16 +526,23 @@ int ProfileDatabase::CallbackAddEssentialInfo(void* data, int argc, sqlite3_stmt
             return 1;
     }
 
-    record.category = "Properties";
-    record.name = "selfDuration";
-    record.type = kRPVDataTypeInt;
-    column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 1));
-    record.data = column_data.c_str();
-    record.category_enum = kRocProfVisEventEssentialDataSelfDuration;
-    record.db_instance = callback_params->db_instance->GuidIndex();
-    if (db->BindObject()->FuncAddExtDataRecord(callback_params->handle, record) !=
-        kRocProfVisDmResultSuccess)
-        return 1;
+    // The level table is LEFT JOINed. Without a level row the self duration is
+    // unknown, so omit it rather than report 0.
+    if (sqlite3_column_type(stmt, argc - 1) != SQLITE_NULL)
+    {
+        record.category = "Properties";
+        record.name = "selfDuration";
+        record.type = kRPVDataTypeInt;
+        column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 1));
+        record.data = column_data.c_str();
+        record.category_enum = kRocProfVisEventEssentialDataSelfDuration;
+        record.db_instance = callback_params->db_instance->GuidIndex();
+        if (db->BindObject()->FuncAddExtDataRecord(callback_params->handle, record) !=
+            kRocProfVisDmResultSuccess)
+        {
+            return 1;
+        }
+    }
 
     callback_params->future->CountThisRow();
     return 0;
@@ -893,6 +900,13 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
     params->m_active_events.sort([](const rocprofvis_event_timing_params_t& a, const rocprofvis_event_timing_params_t& b) { return a.level < b.level;});
     callback_params->future->CountThisRow();
     uint64_t duration = (end_time > start_time) ? (end_time - start_time) : 0;
+    // Only host thread tracks (instrumented and sampled) nest as call stacks.
+    // Overlap on queue and stream tracks is concurrent execution, so events there
+    // keep their full duration.
+    const rocprofvis_dm_track_category_t category = params->track_indentifiers.category;
+    const bool is_call_stack = category == kRocProfVisDmRegionTrack ||
+                               category == kRocProfVisDmRegionMainTrack ||
+                               category == kRocProfVisDmRegionSampleTrack;
     {
         std::lock_guard<std::mutex> lock(db->m_level_lock);
         auto                        level_it = db->m_event_levels_id_to_index[op][db_instance->GuidIndex()].find(id);
@@ -914,14 +928,14 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
         else
         {
             db->m_event_levels[op][db_instance->GuidIndex()][index].level_for_queue = level;
-            if(has_parent)
+            if(is_call_stack && has_parent)
             {
                 auto parent_it = db->m_event_levels_id_to_index[parent_op][db_instance->GuidIndex()].find(parent_id);
                 if(parent_it != db->m_event_levels_id_to_index[parent_op][db_instance->GuidIndex()].end())
                 {
                     uint64_t overlap_end = std::min(end_time, parent_end_time);
                     uint64_t overlap     = (overlap_end > start_time) ? (overlap_end - start_time) : 0;
-                    uint64_t& parent_dur = db->m_event_levels[parent_op][db_instance->GuidIndex()][parent_it->second].event_duration;
+                    uint64_t& parent_dur = db->m_event_levels[parent_op][db_instance->GuidIndex()][parent_it->second].self_duration;
                     parent_dur           = (parent_dur > overlap) ? (parent_dur - overlap) : 0;
                 }
             }

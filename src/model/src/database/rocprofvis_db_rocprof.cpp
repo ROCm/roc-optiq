@@ -1337,7 +1337,8 @@ rocprofvis_dm_result_t  RocprofDatabase::ReadTraceMetadata(Future* future)
             if (kRocProfVisDmResultSuccess !=
                 ExecuteQueryForAllTracksAsync(
                     kRocProfVisDmIncludeStreamTracks,
-                    kRPVRocpdQueryLevel, "SELECT *, ", (std::string(" ORDER BY ") + Builder::START_SERVICE_NAME).c_str(), &CalculateEventLevels,
+                    // Longest first on equal start, so a parent precedes its children.
+                    kRPVRocpdQueryLevel, "SELECT *, ", (std::string(" ORDER BY ") + Builder::START_SERVICE_NAME + " ASC, " + Builder::END_SERVICE_NAME + " DESC").c_str(), &CalculateEventLevels,
                     [](rocprofvis_dm_track_params_t* params, rocprofvis_dm_charptr_t query) -> std::string { (void) params; return query; },
                     [](rocprofvis_dm_track_params_t* params) {
                         params->m_active_events.clear();
@@ -1384,7 +1385,7 @@ rocprofvis_dm_result_t  RocprofDatabase::ReadTraceMetadata(Future* future)
                                 static_cast<int>(m_event_levels[prop.second][guid_info.first.GuidIndex()][index].parent_id));
                             sqlite3_bind_int64(
                                 stmt, 5,
-                                m_event_levels[prop.second][guid_info.first.GuidIndex()][index].event_duration);
+                                m_event_levels[prop.second][guid_info.first.GuidIndex()][index].self_duration);
                         }, guid_info.first.FileIndex());
                     m_event_levels[prop.second][guid_info.first.GuidIndex()].clear();
                     m_event_levels_id_to_index[prop.second][guid_info.first.GuidIndex()].clear();

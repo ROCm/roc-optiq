@@ -31,6 +31,7 @@
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 #define CLOSE_SOCKET(s) closesocket(s)
+#define SHUTDOWN_SOCKET(s) shutdown(s, SD_BOTH)
 
 #include <io.h>
 #include <fcntl.h>
@@ -51,6 +52,7 @@
 #include <pwd.h>
 #include <unistd.h>
 #define CLOSE_SOCKET(s) ::close(s)
+#define SHUTDOWN_SOCKET(s) ::shutdown(s, SHUT_RDWR)
 
 #define OPEN    open
 #define FDOPEN  fdopen
@@ -84,6 +86,50 @@ namespace Controller
     // carries no exit status (shell convention: 128 + signal; the signal number
     // itself is not reported by SSH, only its name).
     constexpr int EXIT_CODE_KILLED_BY_SIGNAL = 128;
+    // A job publishes its final status just before it lets go of the connection,
+    // so the UI can start the next job a moment early; that job waits this long
+    // for the claim before reporting the connection busy.
+    constexpr int CONNECTION_CLAIM_TIMEOUT_MS = 2000;
+    // How often a keepalive checks for cancel while waiting on the socket; well
+    // inside CONNECTION_CLAIM_TIMEOUT_MS, so a phase that cancels it gets the
+    // connection in time.
+    constexpr int KEEPALIVE_WAIT_SLICE_MS = 100;
+
+    // Holds the connection's claim for the duration of one SshClient call.
+    class ConnectionClaim
+    {
+    public:
+        // Waits up to timeout_ms for the claim. With report_busy set, a claim
+        // that cannot be taken saves an error on the bridge.
+        explicit ConnectionClaim(SshConnection* connection, int timeout_ms = CONNECTION_CLAIM_TIMEOUT_MS,
+                                 bool report_busy = true)
+            : m_bridge(connection->GetSshBridge())
+            , m_claimed(m_bridge->TryClaim(std::chrono::milliseconds(timeout_ms)))
+        {
+            if (!m_claimed && report_busy)
+            {
+                spdlog::error("[ssh] connection is busy with another operation");
+                m_bridge->SaveError("Connection is busy with another operation");
+            }
+        }
+
+        ~ConnectionClaim()
+        {
+            if (m_claimed)
+            {
+                m_bridge->ReleaseClaim();
+            }
+        }
+
+        bool IsClaimed() const { return m_claimed; }
+
+        ConnectionClaim(const ConnectionClaim&) = delete;
+        ConnectionClaim& operator=(const ConnectionClaim&) = delete;
+
+    private:
+        SshBridge* m_bridge;
+        bool       m_claimed;
+    };
 
     rocprofvis_controller_object_type_t SshConnection::GetType(void) 
     {
@@ -434,6 +480,13 @@ namespace Controller
             if (sock == kInvalidSocket)
                 continue;
 
+#ifdef SO_NOSIGPIPE
+            // libssh2 suppresses SIGPIPE with MSG_NOSIGNAL, which macOS lacks; a
+            // send on a reset or shut down socket would otherwise end the process.
+            int no_sigpipe = 1;
+            setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
+
             if (connect(sock, p->ai_addr, static_cast<socklen_t>(p->ai_addrlen)) == 0)
             {
                 break;
@@ -527,6 +580,18 @@ namespace Controller
         SshConnection* connection,
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        return ConnectSession(connection, future);
+    }
+
+    SshClient::Result SshClient::ConnectSession(
+        SshConnection* connection,
+        Future* future)
+    {
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshConnecting);
 
@@ -556,6 +621,7 @@ namespace Controller
             connection->Disconnect();
             return SshClient::Result::SessionError;
         }
+        connection->GetSshBridge()->MarkReusable();
 
         if (IsCancelRequested(connection, future))
         {
@@ -611,7 +677,7 @@ namespace Controller
     bool SshClient::Reconnect(SshConnection * connection, Future* future)
     {
         connection->Disconnect();
-        return Connect(connection, future) == SshClient::Result::Success;
+        return ConnectSession(connection, future) == SshClient::Result::Success;
     }
 
     //---------------------------------------------SSH CLIENT AUTHENTICATE-------------------------------------------//
@@ -624,6 +690,11 @@ namespace Controller
         const std::string& passphrase, 
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshAuthenticating);
         // ---- host key check ----
@@ -883,6 +954,11 @@ namespace Controller
 
     SshClient::Result SshClient::ExecuteCommand(SshConnection * connection, const std::string& command, Future* future, int* exit_code_out)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string output;
         int exit_code = -1;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshExecuting);
@@ -1149,6 +1225,11 @@ namespace Controller
         const std::string& local_path,
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string err;
         connection->GetSshBridge()->Clear();
         connection->GetSshBridge()->SetStatus(kRPVControllerSshDownloading);
@@ -1332,9 +1413,20 @@ namespace Controller
             std::filesystem::remove(meta_path, ec);
         }
 
-        libssh2_channel_send_eof(channel);
-        libssh2_channel_wait_eof(channel);
-        libssh2_channel_wait_closed(channel);
+        // A timeout here means the link died, even when the transfer was cancelled.
+        int close_rc = libssh2_channel_send_eof(channel);
+        if (!IsConnectionError(close_rc))
+        {
+            close_rc = libssh2_channel_wait_eof(channel);
+        }
+        if (!IsConnectionError(close_rc))
+        {
+            close_rc = libssh2_channel_wait_closed(channel);
+        }
+        if (IsConnectionError(close_rc))
+        {
+            connection->GetSshBridge()->MarkUnreusable();
+        }
         FreeChannel(connection, channel, true);
 
         if (cancelled)
@@ -1409,6 +1501,11 @@ namespace Controller
 
     SshClient::Result SshClient::BrowseRemoteDirectory(SshConnection * connection, const std::string& path, Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string output;
         connection->GetSshBridge()->Clear();
         connection->GetSshBridge()->SetStatus(kRPVControllerSshBrowsing);
@@ -1566,6 +1663,109 @@ namespace Controller
         return Result::Success;
     }
 
+    SshClient::Result SshClient::KeepAlive(SshConnection * connection, Future* future)
+    {
+        // A connection another job is using needs no keepalive, and must not be
+        // disturbed, so neither wait for it nor report it busy.
+        ConnectionClaim claim(connection, 0, false);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        SshBridge* bridge = connection->GetSshBridge();
+        if (!connection->IsValid() || !connection->IsConnected() || !bridge->IsReusable())
+        {
+            return Result::SessionError;
+        }
+
+        LIBSSH2_SESSION* session = connection->GetSession();
+        libssh2_session_set_blocking(session, 0);
+
+        // A phase that needs the connection cancels the keepalive and waits
+        // CONNECTION_CLAIM_TIMEOUT_MS for the claim, so the socket is waited on
+        // in short slices that check for cancel between them. Only the future's
+        // cancel is honoured: the bridge's cancel flag stays set after a
+        // cancelled operation until the next one resets it.
+        auto wait = [connection, bridge, future]() -> Result
+        {
+            std::chrono::steady_clock::time_point const deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(WAIT_SOCKET_TIMEOUT_MS);
+            while (!future->IsCancelled())
+            {
+                WaitResult waited = WaitSocketFor(connection, KEEPALIVE_WAIT_SLICE_MS);
+                if (waited == WaitResult::Ready)
+                {
+                    return Result::Success;
+                }
+                if (waited == WaitResult::Error || std::chrono::steady_clock::now() >= deadline)
+                {
+                    bridge->MarkUnreusable();
+                    return Result::ChannelError;
+                }
+            }
+            return Result::Cancelled;
+        };
+
+        // Leaving a channel half open or half freed on cancel is safe: libssh2
+        // resumes an unfinished open on the session's next open, and every
+        // caller opens a session channel; an unfreed channel is freed with the
+        // session.
+        LIBSSH2_CHANNEL* channel = nullptr;
+        while ((channel = libssh2_channel_open_session(session)) == nullptr)
+        {
+            int rc = libssh2_session_last_errno(session);
+            if (rc != LIBSSH2_ERROR_EAGAIN)
+            {
+                if (IsConnectionError(rc))
+                {
+                    bridge->MarkUnreusable();
+                    return Result::ChannelError;
+                }
+                // The server refused the channel, which still proves it is there.
+                return Result::Success;
+            }
+            Result waited = wait();
+            if (waited != Result::Success)
+            {
+                return waited;
+            }
+        }
+
+        int rc = 0;
+        while ((rc = libssh2_channel_free(channel)) == LIBSSH2_ERROR_EAGAIN)
+        {
+            Result waited = wait();
+            if (waited != Result::Success)
+            {
+                return waited;
+            }
+        }
+        if (rc != 0 && IsConnectionError(rc))
+        {
+            bridge->MarkUnreusable();
+            return Result::ChannelError;
+        }
+        return Result::Success;
+    }
+
+    SshClient::Result SshClient::Disconnect(SshConnection * connection)
+    {
+        ConnectionClaim claim(connection, 0, false);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        connection->GetSshBridge()->MarkUnreusable();
+        // Non-blocking, so a dead link cannot hold the worker: the disconnect
+        // message is sent only if the socket takes it at once.
+        if (LIBSSH2_SESSION* session = connection->GetSession())
+        {
+            libssh2_session_set_blocking(session, 0);
+        }
+        connection->Disconnect();
+        return Result::Success;
+    }
+
     bool SshClient::IsAlive(SshConnection * connection)
     {
         if (!connection->GetSession())
@@ -1584,10 +1784,26 @@ namespace Controller
 
     int SshClient::RetryWhileBlocked(SshConnection * connection, const std::function<int()>& call, bool wait)
     {
-        int rc = call();
-        while (rc == LIBSSH2_ERROR_EAGAIN && wait && WaitSocket(connection))
+        // On a dead link, a blocking session would sit out its timeout on every call.
+        bool const keep_waiting = wait && connection->GetSshBridge()->IsReusable();
+        if (!keep_waiting)
         {
+            libssh2_session_set_blocking(connection->GetSession(), 0);
+        }
+        int rc = call();
+        while (rc == LIBSSH2_ERROR_EAGAIN && keep_waiting)
+        {
+            if (!WaitSocket(connection))
+            {
+                // No answer within a bounded wait: the link is presumed dead.
+                connection->GetSshBridge()->MarkUnreusable();
+                break;
+            }
             rc = call();
+        }
+        if (IsConnectionError(rc))
+        {
+            connection->GetSshBridge()->MarkUnreusable();
         }
         return rc;
     }
@@ -1672,6 +1888,14 @@ namespace Controller
         if (m_session)
         {
             libssh2_session_disconnect(m_session, "Normal Shutdown");
+            // libssh2_session_free closes any channel still open first; on a
+            // non-blocking session that close can return EAGAIN and leave the
+            // session unfreed. Once the socket is shut down the close fails
+            // instead, which libssh2 ignores, so the free always completes.
+            if (m_socket != kInvalidSocket)
+            {
+                SHUTDOWN_SOCKET(m_socket);
+            }
             libssh2_session_free(m_session);
             m_session = nullptr;
         }
@@ -1689,6 +1913,15 @@ namespace Controller
         uint64_t index,
         uint64_t* value)
     {
+        if (property == kRPVControllerRemoteConnectionOpen)
+        {
+            if (value == nullptr)
+            {
+                return kRocProfVisResultInvalidArgument;
+            }
+            *value = m_connected ? 1 : 0;
+            return kRocProfVisResultSuccess;
+        }
         return m_net_bridge.GetUInt64(property, index, value);
     }
 

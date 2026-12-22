@@ -95,8 +95,12 @@ public:
 
     // True once the session's last phase is done with the connection. A failed
     // phase reports before then, so the next BrowsePath() after a failure only
-    // reuses the session once this holds.
-    bool IsSessionIdle() const { return !m_session || m_session->IsIdle(); }
+    // reuses the session once this holds. A background keepalive or close is
+    // not a phase, so it does not make the session look busy.
+    bool IsSessionIdle() const
+    {
+        return !m_session || m_session->IsIdle() || m_session->HasBackgroundJob();
+    }
 
     // Human-readable status for the open dialog.
     const std::string& GetStatusMessage() const { return m_status_message; }

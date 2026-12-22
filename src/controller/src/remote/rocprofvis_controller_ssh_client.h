@@ -6,6 +6,7 @@
 #include "rocprofvis_controller_handle.h"
 #include "rocprofvis_controller_ssh_bridge.h"
 #include "rocprofvis_controller_future.h"
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -65,7 +66,8 @@ namespace Controller
             socket_t             m_socket;
             std::string          m_host;
             int                  m_port;
-            bool                 m_connected;
+            // Read by the UI thread through kRPVControllerRemoteConnectionOpen.
+            std::atomic<bool>    m_connected;
     };
 
     class SshClient
@@ -83,7 +85,9 @@ namespace Controller
             FileError,
             ReadError,
             WriteError,
-            Cancelled
+            Cancelled,
+            // Another job was still using the connection's SSH session.
+            Busy
         };
 
         // Outcome of waiting on the session socket.
@@ -151,6 +155,17 @@ namespace Controller
         static Result DownloadFile(SshConnection * connection, const std::string& remote_path, const std::string& local_path, Future* future);
         static Result BrowseRemoteDirectory(SshConnection * connection, const std::string& path, Future* future);
 
+        // One round trip on an idle connection: opens a channel and closes it,
+        // which also makes libssh2 read and answer anything the server sent
+        // meanwhile, such as its keepalive requests. Returns Busy at once when
+        // another job holds the connection, and lets go of it promptly once the
+        // future is cancelled. A connection that does not answer is marked
+        // unreusable; the bridge's status and error are left alone.
+        static Result KeepAlive(SshConnection * connection, Future* future);
+        // Closes an idle connection's session and socket without waiting on the
+        // remote, and marks it unreusable. Returns Busy at once, leaving the
+        // connection open, when another job holds it.
+        static Result Disconnect(SshConnection * connection);
         static bool IsAlive(SshConnection * connection);
         // True for libssh2 errors that mean the connection itself is unusable,
         // as opposed to a protocol-level refusal such as a missing file.
@@ -165,8 +180,9 @@ namespace Controller
         static void SaveFailure(SshConnection * connection, const std::string& err, int rc);
         // Close or free a channel on a non-blocking session. libssh2 only
         // finishes either once the remote's close has arrived, so with wait set
-        // they keep reading, each wait bounded by WaitSocket; without it they
-        // try once, as for a dead connection.
+        // they keep reading, each wait bounded by WaitSocket; without it, or
+        // once the connection is known to be dead, they try once. A wait that
+        // gives up marks the connection unreusable.
         static void CloseChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait);
         static void FreeChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait);
         static bool IsCancelRequested(SshConnection * connection, Future* future);
@@ -201,6 +217,9 @@ namespace Controller
             void** abstract);
         static KeyType DetectPubkeyType(const char* pubkey_path);
 
+        // Connect() without claiming the connection, for Reconnect(), which runs
+        // inside Authenticate() while that call already holds the claim.
+        static Result ConnectSession(SshConnection* connection, Future* future);
         static bool Reconnect(SshConnection* connection, Future* future);
         static socket_t CreateTcpConnection(const std::string& host, int port);
 

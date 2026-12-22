@@ -780,6 +780,35 @@ TEST_CASE("Sampling updates clear stale percentages and reuse current source map
     CHECK(rows[0].content == "first();");
 }
 
+TEST_CASE("Source rows carry syntax spans for the file's language", "[isa][source]")
+{
+    const std::vector<SourceFile> files = {
+        { 1,
+          "kernel.hip",
+          { { 10, 0, "/* unknown line" },
+            { 11, 1, "return;" },
+            { 12, 2, "/* open" },
+            { 13, 3, "return;" },
+            { 14, 9, "return;" } } },
+        { 2, "notes.txt", { { 20, 1, "return;" } } },
+    };
+    const auto rows = IsaDataBuilder::BuildSourceLines(files, 1);
+    REQUIRE(rows.size() == 4);
+    const auto only_token = [](const IsaDataBuilder::SourceRow& row) {
+        REQUIRE(row.syntax_spans.size() == 1);
+        return row.syntax_spans[0].token;
+    };
+    CHECK(only_token(rows[0]) == SyntaxToken::kKeyword);
+    CHECK(only_token(rows[1]) == SyntaxToken::kComment);
+    CHECK(only_token(rows[2]) == SyntaxToken::kComment);
+    // Lines 4 to 8 are missing, so the comment is not carried across them.
+    CHECK(only_token(rows[3]) == SyntaxToken::kKeyword);
+
+    const auto text_rows = IsaDataBuilder::BuildSourceLines(files, 2);
+    REQUIRE(text_rows.size() == 1);
+    CHECK(text_rows[0].syntax_spans.empty());
+}
+
 TEST_CASE("Source sampling combines primary ISA mappings and normalizes before summing",
           "[isa][source]")
 {

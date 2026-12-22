@@ -24,6 +24,7 @@ namespace View
 
 enum class TimeFormat;
 enum class ConnectionType;
+enum class SyntaxToken : uint8_t;
 
 // What the color strip on a track's left edge encodes. Persisted as an int, so
 // append new modes before kCount.
@@ -319,6 +320,16 @@ enum class Colors
     kIsaLds,
     kIsaBarrier,
 
+    // Source code syntax palette
+    kSyntaxKeyword,
+    kSyntaxType,
+    kSyntaxGpuQualifier,
+    kSyntaxFunction,
+    kSyntaxString,
+    kSyntaxNumber,
+    kSyntaxComment,
+    kSyntaxPreprocessor,
+
     // Used to get the size of the enum, insert new colors before this line
     __kLastColor
 };
@@ -424,6 +435,7 @@ public:
     }
     int GetTrackDecoratorWidth() const { return m_usersettings.track_settings.decorator_width; }
     ImU32                     GetColor(Colors color) const;
+    ImU32                     GetSyntaxColor(SyntaxToken token) const;
     const std::vector<ImU32>& GetColorWheel() const;
     const std::vector<ImU32>& GetHighlightedEventColorWheel() const;
     const char*               GetFlameColormapName() const;

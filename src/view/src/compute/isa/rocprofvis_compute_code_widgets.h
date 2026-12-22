@@ -13,6 +13,7 @@
 #include "rocprofvis_compute_isa_data.h"
 #include "rocprofvis_compute_sampling_state_renderer.h"
 #include "rocprofvis_settings_manager.h"
+#include "widgets/rocprofvis_gui_helpers.h"
 #include "widgets/rocprofvis_widget.h"
 
 namespace RocProfVis
@@ -168,7 +169,8 @@ private:
 
     friend struct SourceCodeWidgetTestPeer;
 
-    std::vector<SourceRow> m_lines;
+    std::vector<SourceRow>      m_lines;
+    std::vector<TextColorRange> m_line_colors;  // Reused by every drawn line.
 };
 
 class IsaCodeWidget : public BaseCodeWidget

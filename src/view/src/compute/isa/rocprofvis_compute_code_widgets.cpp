@@ -560,8 +560,15 @@ SourceCodeWidget::RenderLine(uint32_t index)
         source_row, m_hottest_samples, ColumnIndex(SourceColumn::kSamplingState));
     if(ImGui::TableSetColumnIndex(ColumnIndex(SourceColumn::kSourceText)))
     {
-        row_clicked |= CopyableTextUnformatted(source_row.content.c_str(), "source",
-                                               COPY_DATA_NOTIFICATION, false, true);
+        m_line_colors.clear();
+        for(const SyntaxSpan& span : source_row.syntax_spans)
+        {
+            m_line_colors.push_back(
+                { span.begin, span.end, m_settings.GetSyntaxColor(span.token) });
+        }
+        row_clicked |= CopyableTextUnformatted(
+            source_row.content.c_str(), "source", COPY_DATA_NOTIFICATION, false, true,
+            nullptr, m_line_colors.data(), m_line_colors.size());
     }
     ImGui::PopID();
 
@@ -735,12 +742,11 @@ IsaCodeWidget::RenderLine(uint32_t index)
         const TextColorRange mnemonic_color{ isa_row.mnemonic_begin, isa_row.mnemonic_end,
                                              m_settings.GetColor(instruction_color(
                                                  isa_row.instruction_kind)) };
-        row_clicked |= CopyableTextUnformatted(
-            isa_row.instruction.c_str(), "instruction", COPY_DATA_NOTIFICATION, false,
-            true, nullptr,
-            isa_row.instruction_kind == IsaDataBuilder::InstructionKind::kUnknown
-                ? nullptr
-                : &mnemonic_color);
+        const size_t         color_count =
+            isa_row.instruction_kind == IsaDataBuilder::InstructionKind::kUnknown ? 0 : 1;
+        row_clicked |= CopyableTextUnformatted(isa_row.instruction.c_str(), "instruction",
+                                               COPY_DATA_NOTIFICATION, false, true,
+                                               nullptr, &mnemonic_color, color_count);
         if(BeginItemTooltipStyled())
         {
             ImGui::Text("Instruction type: %s", isa_row.instruction_type_name.c_str());

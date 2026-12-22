@@ -744,16 +744,25 @@ IsaDataBuilder::BuildSourceLines(const std::vector<SourceFile>& source_files,
             continue;
         }
         rows.reserve(file.source_lines.size());
+        SyntaxHighlighter highlighter(syntax_language_from_path(file.file_path));
+        uint64_t          previous_line_number = 0;
         for(const SourceLine& line : file.source_lines)
         {
             if(line.line_number == 0)
             {
                 continue;
             }
+            // A comment left open before missing lines may have closed in them.
+            if(line.line_number != previous_line_number + 1)
+            {
+                highlighter.Reset();
+            }
+            previous_line_number = line.line_number;
             SourceRow row;
             row.id          = line.source_line_uuid;
             row.line_number = line.line_number;
             row.content     = line.content;
+            row.syntax_spans = highlighter.HighlightLine(row.content);
             rows.push_back(std::move(row));
         }
         break;

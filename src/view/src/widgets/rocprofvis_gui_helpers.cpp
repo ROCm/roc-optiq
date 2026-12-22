@@ -999,12 +999,55 @@ IconBeginMenu(const char* icon, const char* label)
     return open;
 }
 
+static bool
+color_ranges_fit(const TextColorRange* ranges, size_t count, size_t text_length)
+{
+    size_t previous_end = 0;
+    bool   fit          = true;
+    for(size_t i = 0; i < count && fit; ++i)
+    {
+        fit = ranges[i].begin >= previous_end && ranges[i].begin <= ranges[i].end &&
+              ranges[i].end <= text_length;
+        previous_end = ranges[i].end;
+    }
+    return fit;
+}
+
+static void
+draw_colored_text(ImVec2 position, const char* text, size_t text_length,
+                  const TextColorRange* ranges, size_t count)
+{
+    ImDrawList* draw_list  = ImGui::GetWindowDrawList();
+    ImFont*     font       = ImGui::GetFont();
+    const float font_size  = ImGui::GetFontSize();
+    const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
+    const auto  draw_piece = [&](size_t begin, size_t end, ImU32 color) {
+        if(begin < end)
+        {
+            draw_list->AddText(position, color, text + begin, text + end);
+            // ImGui::CalcTextSize rounds up, which would push each piece further
+            // from where the whole line would have drawn it.
+            position.x +=
+                font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text + begin, text + end).x;
+        }
+    };
+
+    size_t drawn = 0;
+    for(size_t i = 0; i < count; ++i)
+    {
+        draw_piece(drawn, ranges[i].begin, text_color);
+        draw_piece(ranges[i].begin, ranges[i].end, ImGui::GetColorU32(ranges[i].color));
+        drawn = ranges[i].end;
+    }
+    draw_piece(drawn, text_length, text_color);
+}
+
 bool
 CopyableTextUnformatted(const char* text, std::string_view unique_id,
                         std::string_view notification, bool one_click_copy,
                         bool                                           context_menu,
                         std::function<void(const char* value_to_copy)> menu_func,
-                        const TextColorRange*                          color_range)
+                        const TextColorRange* color_ranges, size_t color_range_count)
 {
     bool clicked = false;
     if(!unique_id.empty())
@@ -1053,26 +1096,17 @@ CopyableTextUnformatted(const char* text, std::string_view unique_id,
         PopContextMenuStyles();
     }
 
-    const size_t text_length = color_range ? std::strlen(text) : 0;
-    if(color_range && color_range->begin < color_range->end &&
-       color_range->end <= text_length)
+    const size_t text_length = color_range_count > 0 ? std::strlen(text) : 0;
+    if(color_range_count > 0 &&
+       color_ranges_fit(color_ranges, color_range_count, text_length))
     {
         // Retain TextUnformatted's layout, baseline, logging, and hover bounds.
         ImGui::SetCursorScreenPos(text_position);
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::TextUnformatted(text);
         ImGui::PopStyleColor();
-        const ImVec2 draw_position = ImGui::GetItemRectMin();
-        ImDrawList*  draw_list     = ImGui::GetWindowDrawList();
-        const ImU32  text_color    = ImGui::GetColorU32(ImGuiCol_Text);
-        const char*  begin         = text + color_range->begin;
-        const char*  end           = text + color_range->end;
-        draw_list->AddText(draw_position, text_color, text, begin);
-        ImVec2 position(draw_position.x + ImGui::CalcTextSize(text, begin).x,
-                        draw_position.y);
-        draw_list->AddText(position, ImGui::GetColorU32(color_range->color), begin, end);
-        position.x += ImGui::CalcTextSize(begin, end).x;
-        draw_list->AddText(position, text_color, end, text + text_length);
+        draw_colored_text(ImGui::GetItemRectMin(), text, text_length, color_ranges,
+                          color_range_count);
     }
     else
     {

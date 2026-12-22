@@ -16,6 +16,7 @@
 #include "rocprofvis_json_utils.h"
 #include "rocprofvis_settings_panel.h"
 #include "rocprofvis_utils.h"
+#include "widgets/rocprofvis_syntax_highlighter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -167,6 +168,14 @@ constexpr std::array DARK_THEME_COLORS = {
     IM_COL32(220, 153, 120, 255),  // Colors::kIsaFlat
     IM_COL32(99, 196, 215, 255),   // Colors::kIsaLds
     IM_COL32(231, 166, 193, 255),  // Colors::kIsaBarrier
+    IM_COL32(197, 148, 240, 255),  // Colors::kSyntaxKeyword
+    IM_COL32(98, 200, 190, 255),   // Colors::kSyntaxType
+    IM_COL32(240, 160, 100, 255),  // Colors::kSyntaxGpuQualifier
+    IM_COL32(125, 175, 250, 255),  // Colors::kSyntaxFunction
+    IM_COL32(160, 205, 130, 255),  // Colors::kSyntaxString
+    IM_COL32(230, 195, 120, 255),  // Colors::kSyntaxNumber
+    IM_COL32(140, 152, 170, 255),  // Colors::kSyntaxComment
+    IM_COL32(228, 140, 175, 255),  // Colors::kSyntaxPreprocessor
     // This must follow the ordering of Colors enum.
 };
 
@@ -308,10 +317,32 @@ constexpr std::array LIGHT_THEME_COLORS = {
     IM_COL32(163, 78, 43, 255),    // Colors::kIsaFlat
     IM_COL32(21, 111, 132, 255),   // Colors::kIsaLds
     IM_COL32(160, 65, 105, 255),   // Colors::kIsaBarrier
+    IM_COL32(122, 56, 176, 255),   // Colors::kSyntaxKeyword
+    IM_COL32(0, 105, 115, 255),    // Colors::kSyntaxType
+    IM_COL32(160, 70, 5, 255),     // Colors::kSyntaxGpuQualifier
+    IM_COL32(28, 84, 176, 255),    // Colors::kSyntaxFunction
+    IM_COL32(26, 108, 46, 255),    // Colors::kSyntaxString
+    IM_COL32(125, 84, 0, 255),     // Colors::kSyntaxNumber
+    IM_COL32(92, 101, 116, 255),   // Colors::kSyntaxComment
+    IM_COL32(160, 40, 102, 255),   // Colors::kSyntaxPreprocessor
     // This must follow the ordering of Colors enum.
 };
 static_assert(DARK_THEME_COLORS.size() == static_cast<size_t>(Colors::__kLastColor));
 static_assert(LIGHT_THEME_COLORS.size() == static_cast<size_t>(Colors::__kLastColor));
+
+// Must follow the SyntaxToken enum order.
+constexpr std::array SYNTAX_TOKEN_COLORS = {
+    Colors::kTextMain,            // SyntaxToken::kPlain
+    Colors::kSyntaxKeyword,       // SyntaxToken::kKeyword
+    Colors::kSyntaxType,          // SyntaxToken::kType
+    Colors::kSyntaxGpuQualifier,  // SyntaxToken::kGpuQualifier
+    Colors::kSyntaxFunction,      // SyntaxToken::kFunction
+    Colors::kSyntaxString,        // SyntaxToken::kString
+    Colors::kSyntaxNumber,        // SyntaxToken::kNumber
+    Colors::kSyntaxComment,       // SyntaxToken::kComment
+    Colors::kSyntaxPreprocessor,  // SyntaxToken::kPreprocessor
+};
+static_assert(SYNTAX_TOKEN_COLORS.size() == static_cast<size_t>(SyntaxToken::kCount));
 
 // Same hue order as origin/main, desaturated for the redesign.
 const std::vector<ImU32> DARK_FLAME_COLORS = {
@@ -689,6 +720,12 @@ ImU32
 SettingsManager::GetColor(Colors color) const
 {
     return (*m_color_store)[static_cast<int>(color)];
+}
+
+ImU32
+SettingsManager::GetSyntaxColor(SyntaxToken token) const
+{
+    return GetColor(SYNTAX_TOKEN_COLORS[static_cast<size_t>(token)]);
 }
 
 const std::vector<ImU32>&

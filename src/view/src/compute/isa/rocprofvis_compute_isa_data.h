@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "model/compute/rocprofvis_compute_model_types.h"
+#include "widgets/rocprofvis_syntax_highlighter.h"
 
 namespace RocProfVis
 {
@@ -200,8 +201,9 @@ public:
 
     struct SourceRow : SamplingRow
     {
-        std::string content;
-        uint64_t    line_number = 0;
+        std::string             content;
+        uint64_t                line_number = 0;
+        std::vector<SyntaxSpan> syntax_spans;  // Byte ranges of content.
     };
 
     [[nodiscard]] static std::vector<IsaRow> BuildInstructions(const PcSamplingData& data,

@@ -263,6 +263,8 @@ set(VIEW_FILES
     src/view/src/widgets/rocprofvis_markdown_layout.h
     src/view/src/widgets/rocprofvis_markdown_parser.cpp
     src/view/src/widgets/rocprofvis_markdown_parser.h
+    src/view/src/widgets/rocprofvis_syntax_highlighter.cpp
+    src/view/src/widgets/rocprofvis_syntax_highlighter.h
 )
 
 # TEMPORARY (trace compare): compare-files dialog. Remove this guard when the
@@ -537,12 +539,25 @@ if(BUILD_TESTING)
     add_executable(${ISA_DATA_TEST_NAME}
         ${ISA_VIEW_TEST_FILES}
         src/view/src/compute/isa/rocprofvis_compute_isa_data.cpp
-        src/view/src/compute/isa/rocprofvis_compute_isa_data.h)
+        src/view/src/compute/isa/rocprofvis_compute_isa_data.h
+        src/view/src/widgets/rocprofvis_syntax_highlighter.cpp
+        src/view/src/widgets/rocprofvis_syntax_highlighter.h)
     target_include_directories(${ISA_DATA_TEST_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/controller/inc)
     target_link_libraries(${ISA_DATA_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
     add_test(NAME ${ISA_DATA_TEST_NAME} COMMAND ${ISA_DATA_TEST_NAME})
+
+    # Splitting source code into colored spans needs no UI or trace.
+    set(SYNTAX_TEST_NAME ${TARGET_NAME}-syntax-highlighter-tests)
+    add_executable(${SYNTAX_TEST_NAME}
+        src/view/test/rocprofvis_syntax_highlighter_tests.cpp
+        src/view/src/widgets/rocprofvis_syntax_highlighter.cpp
+        src/view/src/widgets/rocprofvis_syntax_highlighter.h)
+    target_include_directories(${SYNTAX_TEST_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+    target_link_libraries(${SYNTAX_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
+    add_test(NAME ${SYNTAX_TEST_NAME} COMMAND ${SYNTAX_TEST_NAME})
 
     # View utilities (time formatting, paths) are plain functions with no UI or trace.
     set(UTILS_TEST_NAME ${TARGET_NAME}-utils-tests)

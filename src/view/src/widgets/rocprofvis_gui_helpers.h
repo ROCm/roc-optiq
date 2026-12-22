@@ -226,7 +226,7 @@ TableRowHeight();
 inline constexpr std::string_view COPY_DATA_NOTIFICATION     = "Cell data was copied";
 inline constexpr std::string_view COPY_ROW_DATA_NOTIFICATION = "Row data copied to clipboard";
 
-// An optional coloured byte range within single-line copyable text.
+// A coloured byte range within single-line copyable text.
 struct TextColorRange
 {
     size_t begin = 0;
@@ -241,12 +241,14 @@ struct TextColorRange
 // For items created in loops, the loop index or iterator is typically sufficient.
 // A custom menu callback runs while the identified interaction item is current;
 // it remains responsible for beginning and ending its context popup.
+// color_ranges must be ascending and not overlap; text between them keeps the
+// normal text color. Ranges that do not fit the text are all ignored.
 bool
 CopyableTextUnformatted(
     const char* text, std::string_view unique_id = "", std::string_view notification = "",
     bool one_click_copy = false, bool context_menu = false,
-    std::function<void(const char* value_to_copy)> menu_func   = nullptr,
-    const TextColorRange*                          color_range = nullptr);
+    std::function<void(const char* value_to_copy)> menu_func = nullptr,
+    const TextColorRange* color_ranges = nullptr, size_t color_range_count = 0);
 
 // Widest a tooltip holding a whole cell value grows before it wraps.
 inline constexpr float CELL_TOOLTIP_MAX_WIDTH = 600.0f;

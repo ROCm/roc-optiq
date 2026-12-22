@@ -902,6 +902,26 @@ same reason, however long it was held. Save writes the text as it was
 when Save was pressed, so an offer that lands while the dialog is open
 is not saved under the name the user picked for their own script.
 
+### 7.16 `rocprofvis_syntax_highlighter.{h,cpp}` - source code coloring
+
+`SyntaxHighlighter` splits source code into `SyntaxSpan`s (a byte range and a
+`SyntaxToken`), one line at a time. It has no ImGui or settings dependency, so
+it is unit tested on its own (`src/view/test/rocprofvis_syntax_highlighter_tests.cpp`).
+
+- `syntax_language_from_path(path)` picks the `SyntaxLanguage` from the file
+  extension. C and C++ (with HIP and CUDA names) are supported; anything else
+  is `kPlainText` and yields no spans.
+- Pass lines in file order. Block comments, raw strings, and backslash
+  continuations carry over to the next line. Call `Reset()` at a gap.
+- Highlight when the text loads and keep the spans, not once per frame. Resolve
+  colors while drawing with `SettingsManager::GetSyntaxColor(token)`, so a theme
+  change needs no rebuild. The palette is the `kSyntax*` entries in `Colors`.
+- Draw one-line text with `CopyableTextUnformatted` and its color ranges.
+- It is a lexer: user-defined types keep the normal text color, and any other
+  name followed by `(` is colored as a function.
+
+---
+
 ## 8. Track Item Hierarchy
 
 Tracks are the horizontal lanes in the timeline. They live in
@@ -1965,10 +1985,16 @@ checks. `SamplingStateRenderer::RenderColorLegend` and `ColorLegendEntry` provid
 the common legend layout used by both ISA and Sampling State headers. Developer
 header information remains behind `ROCPROFVIS_DEVELOPER_MODE`.
 
-`CopyableTextUnformatted` accepts an optional single-line `TextColorRange`. It
-keeps one full-text interaction item and the existing copy menu, then draws the
-prefix, coloured range, and suffix without inserting spacing. The original full
-string remains the clipboard value. Invalid or empty ranges use ordinary text.
+`CopyableTextUnformatted` accepts optional `TextColorRange`s for single-line text.
+It keeps one full-text interaction item and the existing copy menu, then draws the
+coloured ranges and the text between them without inserting spacing. The original
+full string remains the clipboard value. Ranges must be ascending and not overlap;
+if any range is invalid, the whole text is drawn in the ordinary colour.
+
+Source text is coloured by `SyntaxHighlighter` (section 7.16).
+`IsaDataBuilder::BuildSourceLines` highlights a file once when its rows are built
+and stores the spans on each `SourceRow`; `SourceCodeWidget` resolves the colours
+at render time. Missing line numbers reset the highlighter.
 
 Offset shows each instruction's byte offset inside the selected code object as
 uppercase hexadecimal, not an absolute runtime address. Right-clicking an offset,
@@ -3948,6 +3974,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Get a themed color                            | `settings.GetColor(Colors::kSomething)` / `ThemeColor(settings, Colors::..., alpha)`           |
 | Add a copyable text cell                      | `CopyableTextUnformatted(text, unique_id, COPY_DATA_NOTIFICATION)`                             |
 | Draw Markdown or selectable wrapped text      | an owned `MarkdownView`                                                                        |
+| Color source code                             | `SyntaxHighlighter` + `settings.GetSyntaxColor(token)`                                         |
 | Add consistent table cell/row copy menus      | `CellMenuTarget` + `RenderRowHitbox` + `BeginCellContextMenu` helpers                          |
 | Bind an ImGui input to `std::string`          | `InputTextString` / `InputTextStringWithHint`                                                  |
 | Truncate text with tooltip                    | `ElidedText(text, available_width, tooltip_width, alignment)`                                  |
@@ -4449,6 +4476,8 @@ All under `agenticprofiling/`, compiled only with
 - `DebugWindow` (dev only) -> `rocprofvis_debug_window.h`.
 - `LogViewer` -> `rocprofvis_log_viewer.h`.
 - `ScriptEditor` -> `rocprofvis_script_editor.h` (scripting flag).
+- `SyntaxHighlighter`, `SyntaxLanguage`, `SyntaxToken`, `SyntaxSpan`,
+  `syntax_language_from_path` -> `rocprofvis_syntax_highlighter.h`.
 
 ### Tree types and constants
 

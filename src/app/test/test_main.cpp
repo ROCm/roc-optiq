@@ -35,6 +35,9 @@ parse_command_line_args(int argc, char** argv, RocProfVis::App::CLIParser& cli_p
     result &= cli_parser.AddOption(
         "t", "run-tests",
         "Run all registered UI tests headlessly, print results, and exit", false);
+    result &= cli_parser.AddOption(
+        "s", "run-workload-source-sampling-test",
+        "Run the workload source sampling regression without a graphics backend", false);
     ROCPROFVIS_ASSERT(result);
 
     cli_parser.Parse(argc, argv);
@@ -55,6 +58,11 @@ main(int argc, char** argv)
     if(exit_app)
     {
         return app_result_code;
+    }
+
+    if(cli_parser.WasOptionFound("run-workload-source-sampling-test"))
+    {
+        return RunWorkloadSourceSamplingTest();
     }
 
     rocprofvis_imgui_backend_preference_t    backend_pref = kRPVBackendAuto;

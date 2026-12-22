@@ -50,13 +50,15 @@ Database interface
   
   `param` filename path of the database file <br />
   `param` type  type enumeration, kAutodetect for automatic detection  <br />
+  `param` use_profiler_hub true to let automatic detection select the profiler hub <br />
   `return` handler to database object <br />
   `note` Currently only old rocpd schema fully supported. Working on rocprof schema <br />
   
 ``` 
 rocprofvis_dm_database_t rocprofvis_db_open_database(
                                     rocprofvis_db_filename_t, 
-                                    rocprofvis_db_type_t);
+                                    rocprofvis_db_type_t,
+                                    bool);
 ```
 
 ---
@@ -447,21 +449,38 @@ The query use cases cover three groups:
 
 Call `rocprofvis_db_build_compute_query()` with the matching
 `rocprofvis_db_compute_use_case_enum_t`, then execute the returned SQL with
-`rocprofvis_db_execute_compute_query_async()`. Kernel-scoped queries take
-`kRPVComputeParamKernelId`; source-line retrieval takes
-`kRPVComputeParamSourceFileUuid`.
+`rocprofvis_db_execute_compute_query_async()`. Kernel queries take
+`kRPVComputeParamKernelId`. The query builder rejects a missing or malformed
+kernel ID. Pass a decimal unsigned integer with no whitespace.
+Workload queries take `kRPVComputeParamWorkloadId`.
+The source-line query takes `kRPVComputeParamSourceFileUuid`.
 
 `CallbackGetComputeGeneric` maps SQL aliases through `ColumnNameToEnum` and
 writes a temporary data-model `Table`. Each column carries its
 `rocprofvis_db_compute_column_enum_t`, and each cell is exposed as a raw string
-through the universal table property API. The controller is responsible for
-converting those strings into its typed PC-sampling handle and deleting the
-temporary table.
+through the universal table property API. The controller converts the strings
+into typed results and deletes the temporary table.
 
-Source-file discovery follows instruction/source correlations for the selected
-kernel. Source-line and correlation queries exclude NULL or zero line numbers;
-correlation rows include the owning source-file UUID for cross-file UI
-navigation.
+The kernel source-file query returns files reached by the kernel's
+instruction/source correlations. Kernel sample-state, stall-reason, and
+stall-reason-lookup queries return instruction-owned sampling for that kernel.
+
+`kRPVComputeFetchWorkloadSourceFiles` returns every source file in a workload
+on schema 2.2 or newer. Starting with schema 2.5.0 and a `source_line_uuid`
+column, the workload can also provide stored per-line sampling through
+`kRPVComputeFetchWorkloadSourceLinePcSampleStates`,
+`kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons`, and
+`kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups`. Those three
+queries return `kRocProfVisDmResultNotSupported` when the database has no
+source-line sampling support.
+
+In the state results, `pc_sample_state_source_line_uuid` is 0 for an
+instruction-owned row and `pc_sample_state_instruction_uuid` is 0 for a
+source-line-owned row.
+
+The source-line query returns every row of a file. A NULL or zero line number
+is reported as line 0. Correlation rows report source-line UUID 0 for such a
+line and include the owning source-file UUID for cross-file navigation.
 
 The authoritative model-layer reference is
 [`.agents/DATABASE.md`](../../.agents/DATABASE.md). Controller and UI behavior

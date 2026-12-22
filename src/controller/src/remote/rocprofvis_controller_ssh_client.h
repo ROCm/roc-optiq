@@ -55,6 +55,7 @@ namespace Controller
             void                 SetSession(LIBSSH2_SESSION* session) { m_session = session; };
             void                 SetSocket(socket_t socket) { m_socket = socket; };
             void                 SetConnected() { m_connected = true; }
+            // Cancels whatever is waiting on the bridge, then closes the transport.
             void                 Disconnect();
             bool                 IsConnected() { return m_connected; };
             bool                 IsValid() { return m_session != nullptr && m_socket != kInvalidSocket; };
@@ -134,6 +135,7 @@ namespace Controller
             SshConnection* connection,
             Future* future);
 
+        // All authentication methods use the supplied username on the verified session.
         static Result Authenticate(
             SshConnection * connection,
             const std::string& user, 
@@ -203,9 +205,9 @@ namespace Controller
 
         static bool MethodListed(const char* methods, const char* needle);
         static std::string ExpandTilde(const std::string& p);
-        static bool TryPublicKey(SshConnection * connection, const std::string& user,
-            const std::string& priv_path_in, const std::string& passphrase, Future* future);
-        static bool TryAgent(SshConnection * connection, const std::string& user, Future* future);
+        static bool TryPublicKey(SshConnection* connection, const std::string& user,
+            const std::string& priv_path_in, const std::string& passphrase);
+        static bool TryAgent(SshConnection* connection, const std::string& user);
         static std::vector<std::string> DefaultKeyPaths();
         static void KbdIntCallback(
             const char* name, 

@@ -33,41 +33,78 @@ IsaDataBuilder::FindCodeObject(const PcSamplingData& data, uint64_t code_object_
     return nullptr;
 }
 
-std::unordered_map<uint64_t, IsaDataBuilder::SourceLocation>
+IsaDataBuilder::SourceFramesByInstruction
 IsaDataBuilder::BuildSourceLocations(const PcSamplingData& data)
 {
-    std::unordered_map<uint64_t, SourceLocation> source_locations;
+    SourceFramesByInstruction source_locations;
     for(const InstructionSourceLine& dep : data.instruction_source_lines)
     {
-        if(dep.frame_index == 0)
-        {
-            // Keep the first mapping per instruction_uuid; duplicates at frame_index==0
-            // are unexpected but harmless — the first entry in the data is authoritative.
-            source_locations.emplace(
-                dep.instruction_uuid,
-                SourceLocation{ dep.source_line_uuid, dep.source_file_uuid });
-        }
+        source_locations[dep.instruction_uuid].push_back(dep);
+    }
+    for(auto& entry : source_locations)
+    {
+        std::stable_sort(entry.second.begin(), entry.second.end(), IsLowerSourceFrame);
     }
     return source_locations;
 }
 
+IsaDataBuilder::HighestSourceFrames
+IsaDataBuilder::BuildHighestSourceFrames(const PcSamplingData& data)
+{
+    HighestSourceFrames highest_frames;
+    for(const InstructionSourceLine& dep : data.instruction_source_lines)
+    {
+        const auto [entry, inserted] = highest_frames.emplace(dep.instruction_uuid, dep);
+        if(!inserted && IsLowerSourceFrame(entry->second, dep))
+        {
+            entry->second = dep;
+        }
+    }
+    return highest_frames;
+}
+
+bool
+IsaDataBuilder::IsLowerSourceFrame(const InstructionSourceLine& lhs,
+                                   const InstructionSourceLine& rhs)
+{
+    return lhs.frame_index < rhs.frame_index;
+}
+
+const InstructionSourceLine*
+IsaDataBuilder::HighestSourceFrame(const SourceFrames& frames)
+{
+    const auto frame = std::max_element(frames.begin(), frames.end(), IsLowerSourceFrame);
+    return frame != frames.end() ? &*frame : nullptr;
+}
+
+const InstructionSourceLine*
+IsaDataBuilder::FindSourceFrame(const SourceFrames& frames, uint64_t frame_index)
+{
+    const auto frame = std::find_if(frames.begin(), frames.end(),
+                                    [frame_index](const InstructionSourceLine& entry) {
+                                        return entry.frame_index == frame_index;
+                                    });
+    return frame != frames.end() ? &*frame : nullptr;
+}
+
 IsaDataBuilder::SampleAggregation
-IsaDataBuilder::AggregateSampleCounts(const PcSamplingData& data)
+IsaDataBuilder::AggregateSampleCounts(const std::vector<PcSampleState>& states,
+                                      SampleStateOwner                  owner)
 {
     SampleAggregation aggregation;
-    aggregation.counts_by_instruction.reserve(data.pc_sample_states.size());
-    aggregation.metrics_by_instruction.reserve(data.pc_sample_states.size());
-    aggregation.sample_state_by_uuid.reserve(data.pc_sample_states.size());
-    for(const PcSampleState& state : data.pc_sample_states)
+    aggregation.counts_by_owner.reserve(states.size());
+    aggregation.metrics_by_owner.reserve(states.size());
+    aggregation.sample_state_by_uuid.reserve(states.size());
+    for(const PcSampleState& state : states)
     {
-        SampleCounts& counts =
-            aggregation.counts_by_instruction
-                .try_emplace(state.instruction_uuid, SampleCounts{ 0, 0, 0 })
+        const uint64_t owner_uuid = state.*owner;
+        SampleCounts&  counts =
+            aggregation.counts_by_owner.try_emplace(owner_uuid, SampleCounts{ 0, 0, 0 })
                 .first->second;
         AccumulateSampleCounts(
             counts, { state.total_count, state.issue_count, state.stall_count });
         AccumulateSampleMetrics(
-            aggregation.metrics_by_instruction[state.instruction_uuid],
+            aggregation.metrics_by_owner[owner_uuid],
             { MakeSamplePercentage(state.total_count, state.wave_occupancy_percent),
               MakeSamplePercentage(state.total_count, state.active_thread_percent) });
         aggregation.sample_state_by_uuid.emplace(state.pc_sample_state_uuid, &state);
@@ -168,11 +205,11 @@ IsaDataBuilder::SummarizePercentage(const SamplePercentage& value)
 }
 
 std::unordered_map<uint64_t, std::string>
-IsaDataBuilder::BuildStallReasonText(const PcSamplingData& data)
+IsaDataBuilder::BuildStallReasonText(const std::vector<PcSampleStallReasonLookup>& lookups)
 {
     std::unordered_map<uint64_t, std::string> text_by_lookup;
-    text_by_lookup.reserve(data.pc_sample_stall_reason_lookups.size());
-    for(const PcSampleStallReasonLookup& lookup : data.pc_sample_stall_reason_lookups)
+    text_by_lookup.reserve(lookups.size());
+    for(const PcSampleStallReasonLookup& lookup : lookups)
     {
         text_by_lookup.emplace(lookup.pc_sample_stall_reason_lookup_uuid, lookup.text);
     }
@@ -199,11 +236,12 @@ IsaDataBuilder::MergeStallReasonCounts(StallReasonCounts&       total,
 }
 
 IsaDataBuilder::GroupedStallReasonCounts
-IsaDataBuilder::GroupStallReasonCountsBySampleState(const PcSamplingData& data)
+IsaDataBuilder::GroupStallReasonCountsBySampleState(
+    const std::vector<PcSampleStallReason>& reasons, size_t state_count)
 {
     GroupedStallReasonCounts counts_by_sample_state;
-    counts_by_sample_state.reserve(data.pc_sample_states.size());
-    for(const PcSampleStallReason& reason : data.pc_sample_stall_reasons)
+    counts_by_sample_state.reserve(state_count);
+    for(const PcSampleStallReason& reason : reasons)
     {
         AddStallReasonCount(counts_by_sample_state[reason.pc_sample_state_uuid],
                             reason.pc_sample_stall_reason_lookup_uuid, reason.count);
@@ -289,13 +327,13 @@ IsaDataBuilder::RemoveIssuedSamplesFromOtherWait(
 }
 
 IsaDataBuilder::GroupedStallReasonCounts
-IsaDataBuilder::AggregateStallReasonCountsByInstruction(
-    GroupedStallReasonCounts     counts_by_sample_state,
-    const SampleAggregation&     sample_aggregation,
+IsaDataBuilder::AggregateStallReasonCountsByOwner(
+    const GroupedStallReasonCounts& counts_by_sample_state,
+    const SampleAggregation& sample_aggregation, SampleStateOwner owner,
     const std::vector<uint64_t>& other_wait_lookup_uuids)
 {
-    GroupedStallReasonCounts counts_by_instruction;
-    for(auto& [sample_state_uuid, reason_counts] : counts_by_sample_state)
+    GroupedStallReasonCounts counts_by_owner;
+    for(const auto& [sample_state_uuid, state_reason_counts] : counts_by_sample_state)
     {
         const auto state_it =
             sample_aggregation.sample_state_by_uuid.find(sample_state_uuid);
@@ -313,22 +351,12 @@ IsaDataBuilder::AggregateStallReasonCountsByInstruction(
         // Stochastic profiles store an issued sample's irrelevant stall reason as
         // OTHER_WAIT. Only normalize states whose totals prove that reasons include
         // issued samples, preserving profiles that already store stall-only reasons.
+        StallReasonCounts reason_counts = state_reason_counts;
         RemoveIssuedSamplesFromOtherWait(state, other_wait_lookup_uuids, reason_counts);
 
-        MergeStallReasonCounts(counts_by_instruction[state.instruction_uuid],
-                               reason_counts);
+        MergeStallReasonCounts(counts_by_owner[state.*owner], reason_counts);
     }
-    return counts_by_instruction;
-}
-
-IsaDataBuilder::GroupedStallReasonCounts
-IsaDataBuilder::BuildStallReasonCounts(
-    const PcSamplingData& data, const SampleAggregation& sample_aggregation,
-    const std::unordered_map<uint64_t, std::string>& reason_text)
-{
-    return AggregateStallReasonCountsByInstruction(
-        GroupStallReasonCountsBySampleState(data), sample_aggregation,
-        FindOtherWaitLookupUuids(reason_text));
+    return counts_by_owner;
 }
 
 std::string
@@ -572,30 +600,58 @@ void
 IsaDataBuilder::UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data)
 {
-    const auto source_locations = BuildSourceLocations(data);
+    SourceFramesByInstruction source_locations = BuildSourceLocations(data);
     for(IsaRow& row : rows)
     {
-        row.source_line_id     = 0;
-        row.source_file_id     = 0;
+        row.source_frames.clear();
         const auto location_it = source_locations.find(row.id);
         if(location_it != source_locations.end())
         {
-            row.source_line_id = location_it->second.source_line_id;
-            row.source_file_id = location_it->second.source_file_id;
+            // Instruction UUIDs are unique per row, so each chain has one owner.
+            row.source_frames = std::move(location_it->second);
         }
     }
 }
 
 IsaDataBuilder::PreparedSamplingData
-IsaDataBuilder::PrepareSampling(const PcSamplingData& data)
+IsaDataBuilder::PrepareSampling(
+    const PcSamplingData& data, std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling)
 {
-    SampleAggregation    aggregation = AggregateSampleCounts(data);
     PreparedSamplingData sampling;
-    sampling.reason_text = BuildStallReasonText(data);
-    sampling.reasons_by_instruction =
-        BuildStallReasonCounts(data, aggregation, sampling.reason_text);
-    sampling.counts_by_instruction = std::move(aggregation.counts_by_instruction);
-    sampling.metrics_by_instruction = std::move(aggregation.metrics_by_instruction);
+    SampleAggregation instructions =
+        AggregateSampleCounts(data.pc_sample_states, &PcSampleState::instruction_uuid);
+    sampling.reason_text = BuildStallReasonText(data.pc_sample_stall_reason_lookups);
+    sampling.reasons_by_instruction = AggregateStallReasonCountsByOwner(
+        GroupStallReasonCountsBySampleState(data.pc_sample_stall_reasons,
+                                            data.pc_sample_states.size()),
+        instructions, &PcSampleState::instruction_uuid,
+        FindOtherWaitLookupUuids(sampling.reason_text));
+    sampling.counts_by_instruction  = std::move(instructions.counts_by_owner);
+    sampling.metrics_by_instruction = std::move(instructions.metrics_by_owner);
+    sampling.workload_sampling      = std::move(workload_sampling);
+    return sampling;
+}
+
+std::shared_ptr<const PreparedWorkloadSamplingData>
+IsaDataBuilder::PrepareWorkloadSampling(const WorkloadSourceSamplingData& workload_data)
+{
+    if(workload_data.source_line_sample_states.empty())
+    {
+        return {};
+    }
+
+    auto sampling = std::make_shared<PreparedWorkloadSamplingData>();
+    SampleAggregation source_lines = AggregateSampleCounts(
+        workload_data.source_line_sample_states, &PcSampleState::source_line_uuid);
+    sampling->reason_text =
+        BuildStallReasonText(workload_data.pc_sample_stall_reason_lookups);
+    sampling->reasons_by_source_line = AggregateStallReasonCountsByOwner(
+        GroupStallReasonCountsBySampleState(workload_data.pc_sample_stall_reasons,
+                                            workload_data.source_line_sample_states.size()),
+        source_lines, &PcSampleState::source_line_uuid,
+        FindOtherWaitLookupUuids(sampling->reason_text));
+    sampling->counts_by_source_line  = std::move(source_lines.counts_by_owner);
+    sampling->metrics_by_source_line = std::move(source_lines.metrics_by_owner);
     return sampling;
 }
 
@@ -665,11 +721,23 @@ IsaDataBuilder::UpdateSamplingRow(
     }
 }
 
+std::unordered_set<uint64_t>
+IsaDataBuilder::BuildKernelSourceFiles(const PcSamplingData& data)
+{
+    std::unordered_set<uint64_t> kernel_files;
+    for(const InstructionSourceLine& frame : data.instruction_source_lines)
+    {
+        kernel_files.insert(frame.source_file_uuid);
+    }
+    return kernel_files;
+}
+
 std::vector<IsaDataBuilder::SourceRow>
-IsaDataBuilder::BuildSourceLines(const PcSamplingData& data, uint64_t source_file_uuid)
+IsaDataBuilder::BuildSourceLines(const std::vector<SourceFile>& source_files,
+                                 uint64_t source_file_uuid)
 {
     std::vector<SourceRow> rows;
-    for(const SourceFile& file : data.source_files)
+    for(const SourceFile& file : source_files)
     {
         if(file.source_file_uuid != source_file_uuid)
         {
@@ -693,25 +761,21 @@ IsaDataBuilder::BuildSourceLines(const PcSamplingData& data, uint64_t source_fil
     return rows;
 }
 
-uint64_t
-IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
-                                     const PcSamplingData&       data,
-                                     uint64_t                    source_file_uuid,
-                                     const PreparedSamplingData& prepared)
+IsaDataBuilder::SourceSamplingScope
+IsaDataBuilder::ResolveSourceScope(const PreparedSamplingData& sampling,
+                                   SourceSamplingScope         requested)
 {
-    if(rows.empty())
-    {
-        return 0;
-    }
-    struct SourceSampling
-    {
-        SampleCounts      counts{ 0, 0, 0 };
-        SampleMetrics     metrics;
-        StallReasonCounts reasons;
-        bool              has_samples = false;
-    };
-    const auto                                   locations = BuildSourceLocations(data);
-    std::unordered_map<uint64_t, SourceSampling> sampling_by_line;
+    return sampling.workload_sampling ? requested : SourceSamplingScope::kKernel;
+}
+
+IsaDataBuilder::SourceSamplingByLine
+IsaDataBuilder::AggregateKernelSourceSampling(const std::vector<SourceRow>& rows,
+                                              const PcSamplingData&         data,
+                                              uint64_t                    source_file_uuid,
+                                              const PreparedSamplingData& prepared)
+{
+    const HighestSourceFrames locations = BuildHighestSourceFrames(data);
+    SourceSamplingByLine      sampling_by_line;
     for(const SourceRow& row : rows)
     {
         sampling_by_line.emplace(row.id, SourceSampling{});
@@ -720,11 +784,11 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
     {
         const auto location = locations.find(instruction_uuid);
         if(location == locations.end() ||
-           location->second.source_file_id != source_file_uuid)
+           location->second.source_file_uuid != source_file_uuid)
         {
             continue;
         }
-        const auto line = sampling_by_line.find(location->second.source_line_id);
+        const auto line = sampling_by_line.find(location->second.source_line_uuid);
         if(line == sampling_by_line.end())
         {
             continue;
@@ -743,17 +807,131 @@ IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
             MergeStallReasonCounts(sampling.reasons, reasons->second);
         }
     }
+    return sampling_by_line;
+}
+
+IsaDataBuilder::SourceSamplingByLine
+IsaDataBuilder::CollectWorkloadSourceSampling(
+    const std::vector<SourceRow>& rows, const PreparedWorkloadSamplingData& prepared)
+{
+    SourceSamplingByLine sampling_by_line;
+    for(const SourceRow& row : rows)
+    {
+        // The trace already holds one aggregated state per line; nothing is summed.
+        SourceSampling sampling;
+        if(const auto counts = prepared.counts_by_source_line.find(row.id);
+           counts != prepared.counts_by_source_line.end())
+        {
+            sampling.has_samples = true;
+            sampling.counts      = counts->second;
+        }
+        if(const auto metrics = prepared.metrics_by_source_line.find(row.id);
+           metrics != prepared.metrics_by_source_line.end())
+        {
+            sampling.metrics = metrics->second;
+        }
+        if(const auto reasons = prepared.reasons_by_source_line.find(row.id);
+           reasons != prepared.reasons_by_source_line.end())
+        {
+            sampling.reasons = reasons->second;
+        }
+        sampling_by_line.emplace(row.id, std::move(sampling));
+    }
+    return sampling_by_line;
+}
+
+IsaDataBuilder::SampleCounts
+IsaDataBuilder::SumWorkloadUnattributedSamples(
+    const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
+    const PreparedWorkloadSamplingData& prepared)
+{
+    SampleCounts total{ 0, 0, 0 };
+    for(const SourceFile& file : source_files)
+    {
+        if(file.source_file_uuid != source_file_uuid)
+        {
+            continue;
+        }
+        for(const SourceLine& line : file.source_lines)
+        {
+            const auto counts = prepared.counts_by_source_line.find(line.source_line_uuid);
+            if(line.line_number == 0 && counts != prepared.counts_by_source_line.end())
+            {
+                AccumulateSampleCounts(total, counts->second);
+            }
+        }
+        break;
+    }
+    return total;
+}
+
+IsaDataBuilder::SampleCounts
+IsaDataBuilder::SumKernelUnattributedSamples(const PcSamplingData&       data,
+                                             uint64_t                    source_file_uuid,
+                                             const PreparedSamplingData& prepared)
+{
+    SampleCounts total{ 0, 0, 0 };
+    for(const auto& [instruction_uuid, frame] : BuildHighestSourceFrames(data))
+    {
+        // A frame with an unknown line keeps its file and reports line UUID 0.
+        const auto counts = prepared.counts_by_instruction.find(instruction_uuid);
+        if(frame.source_file_uuid == source_file_uuid && frame.source_line_uuid == 0 &&
+           counts != prepared.counts_by_instruction.end())
+        {
+            AccumulateSampleCounts(total, counts->second);
+        }
+    }
+    return total;
+}
+
+IsaDataBuilder::SampleCounts
+IsaDataBuilder::SumUnattributedSourceSamples(
+    const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+    uint64_t source_file_uuid, const PreparedSamplingData& sampling, SourceSamplingScope scope)
+{
+    return ResolveSourceScope(sampling, scope) == SourceSamplingScope::kWorkload
+               ? SumWorkloadUnattributedSamples(source_files, source_file_uuid, *sampling.workload_sampling)
+               : SumKernelUnattributedSamples(data, source_file_uuid, sampling);
+}
+
+uint64_t
+IsaDataBuilder::ApplySourceSampling(
+    std::vector<SourceRow>& rows, const SourceSamplingByLine& sampling_by_line,
+    const std::unordered_map<uint64_t, std::string>& reason_text)
+{
     uint64_t hottest_source_samples = 0;
     for(SourceRow& row : rows)
     {
         const SourceSampling& sampling = sampling_by_line.at(row.id);
         UpdateSamplingRow(row, sampling.has_samples ? sampling.counts : SampleCounts{},
-                          sampling.metrics, sampling.reasons, prepared.reason_text);
+                          sampling.metrics, sampling.reasons, reason_text);
         if(row.sampling.availability != SamplingAvailability::kInvalid)
         {
             hottest_source_samples =
                 std::max(hottest_source_samples, row.sample_counts.total_count);
         }
+    }
+    return hottest_source_samples;
+}
+
+uint64_t
+IsaDataBuilder::UpdateSourceSampling(std::vector<SourceRow>&     rows,
+                                     const PcSamplingData&       data,
+                                     uint64_t                    source_file_uuid,
+                                     const PreparedSamplingData& prepared,
+                                     SourceSamplingScope         scope)
+{
+    uint64_t hottest_source_samples = 0;
+    if(!rows.empty())
+    {
+        const bool workload_scope =
+            ResolveSourceScope(prepared, scope) == SourceSamplingScope::kWorkload;
+        const SourceSamplingByLine sampling_by_line =
+            workload_scope ? CollectWorkloadSourceSampling(rows, *prepared.workload_sampling)
+                           : AggregateKernelSourceSampling(rows, data, source_file_uuid, prepared);
+        hottest_source_samples = ApplySourceSampling(
+            rows, sampling_by_line,
+            workload_scope ? prepared.workload_sampling->reason_text : prepared.reason_text);
     }
     return hottest_source_samples;
 }

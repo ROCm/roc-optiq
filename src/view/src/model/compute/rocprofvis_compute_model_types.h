@@ -19,6 +19,7 @@ namespace View
 {
 
 class ComputeTableRequestParams;
+struct PreparedWorkloadSamplingData;
 
 struct AvailableMetrics
 {
@@ -62,6 +63,8 @@ struct Point
     }
 };
 
+// A state has one owner: an instruction of the kernel, or a source line whose
+// counts cover the whole workload. The ID of the other owner stays 0.
 struct PcSampleState
 {
     uint64_t pc_sample_state_uuid = 0;
@@ -72,6 +75,8 @@ struct PcSampleState
     // Captured percentages; unset is distinct from a measured zero.
     std::optional<double> wave_occupancy_percent;
     std::optional<double> active_thread_percent;
+    // Last, so positional initialization of the fields above keeps its meaning.
+    uint64_t source_line_uuid = 0;
 };
 
 struct PcSampleStallReason
@@ -87,9 +92,12 @@ struct PcSampleStallReasonLookup
     std::string text;
 };
 
+// One frame of an instruction's inline chain: frame_index 0 is where the code
+// was written and the highest index is the line in the kernel.
 struct InstructionSourceLine
 {
     uint64_t instruction_uuid = 0;
+    // Zero when the frame's line number is unknown; the file is still set.
     uint64_t source_line_uuid = 0;
     uint64_t source_file_uuid = 0;
     uint64_t frame_index      = 0;
@@ -129,10 +137,10 @@ struct SourceFile
     uint64_t                source_file_uuid = 0;
     std::string             file_path;
     std::vector<SourceLine> source_lines;
+    bool                    source_lines_loaded = false;
 };
 
-// How far one layer of a kernel's PC samples has got. A layer can come back
-// empty, so emptiness alone cannot say whether it was ever read.
+// A sampling layer can return an empty result after a successful read.
 enum class PcSamplingLayerState : uint32_t
 {
     kNotRead,
@@ -143,12 +151,45 @@ enum class PcSamplingLayerState : uint32_t
     kUnsupported
 };
 
+struct WorkloadSourceSamplingData
+{
+    std::vector<SourceFile>                source_files;
+    std::vector<PcSampleState>              source_line_sample_states;
+    std::vector<PcSampleStallReason>        pc_sample_stall_reasons;
+    std::vector<PcSampleStallReasonLookup>  pc_sample_stall_reason_lookups;
+    PcSamplingLayerState                   state                = PcSamplingLayerState::kNotRead;
+    bool                                   source_files_loaded  = false;
+    bool                                   sample_states_loaded = false;
+    bool                                   stall_details_loaded = false;
+    std::shared_ptr<const PreparedWorkloadSamplingData> prepared_sampling;
+
+    const SourceFile* FindSourceFile(uint64_t source_file_uuid) const
+    {
+        for(const SourceFile& file : source_files)
+        {
+            if(file.source_file_uuid == source_file_uuid)
+            {
+                return &file;
+            }
+        }
+        return nullptr;
+    }
+
+    SourceFile* FindSourceFile(uint64_t source_file_uuid)
+    {
+        return const_cast<SourceFile*>(
+            static_cast<const WorkloadSourceSamplingData&>(*this).FindSourceFile(source_file_uuid));
+    }
+};
+
 struct PcSamplingData
 {
     std::vector<CodeObjectStore>            code_objects;
     std::unordered_map<uint64_t, std::string> instruction_type_lookup_map;
+    // Source files reached by this kernel's instructions.
     std::vector<SourceFile>                 source_files;
     std::vector<InstructionSourceLine>      instruction_source_lines;
+    // States owned by an instruction of this kernel.
     std::vector<PcSampleState>              pc_sample_states;
     std::vector<PcSampleStallReason>        pc_sample_stall_reasons;
     std::vector<PcSampleStallReasonLookup>  pc_sample_stall_reason_lookups;
@@ -158,10 +199,6 @@ struct PcSamplingData
     PcSamplingLayerState isa_state    = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState source_state = PcSamplingLayerState::kNotRead;
     PcSamplingLayerState stalls_state = PcSamplingLayerState::kNotRead;
-    // Files whose line text a read brought back. The source layer brings one
-    // file's lines per read. A failure is not recorded here: that would make a
-    // later call skip the file and then print its instructions with no line.
-    std::vector<uint64_t> source_files_read;
     // Files a source read tried and did not bring back. kernel_pc_samples
     // clears this at the start of a call, so a failure is retried then rather
     // than on every re-entry of the same call.
@@ -235,6 +272,7 @@ struct WorkloadInfo
     std::unordered_map<uint32_t, KernelInfo> kernels;
     std::vector<const KernelInfo*>           ordered_kernels;  // built from map values; never null
     Roofline                                 roofline;
+    WorkloadSourceSamplingData               source_sampling_data;
 };
 
 // Trace-level compute_metadata describing the profiler that produced the database.

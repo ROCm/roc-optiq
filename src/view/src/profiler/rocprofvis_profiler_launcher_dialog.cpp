@@ -46,6 +46,21 @@ constexpr ImGuiWindowFlags WINDOW_FLAGS =
     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
+// The ROCm profilers only run on Linux, so other hosts can only launch over SSH.
+#ifdef __linux__
+constexpr bool LOCAL_PROFILING_SUPPORTED = true;
+#else
+constexpr bool LOCAL_PROFILING_SUPPORTED = false;
+#endif
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+constexpr const char* LOCAL_PROFILING_UNSUPPORTED_REASON =
+    "Profiling on this machine requires Linux. Use Remote (SSH) to profile on a "
+    "Linux host.";
+#else
+constexpr const char* LOCAL_PROFILING_UNSUPPORTED_REASON =
+    "Profiling on this machine requires Linux.";
+#endif
+
 // One dim line cut to `width`, with the full text on hover when it was cut.
 void FittedDimText(std::string const& text, float width)
 {
@@ -60,6 +75,8 @@ void FittedDimText(std::string const& text, float width)
     }
 }
 }  // namespace
+
+constexpr const char* LAUNCHER_TITLE = "Launch Profiler";
 
 ProfilerLauncherDialog::ProfilerLauncherDialog(AppWindow* app_window)
     : m_app_window(app_window)
@@ -156,6 +173,15 @@ ProfilerLauncherDialog::ProfilerLauncherDialog(AppWindow* app_window)
 
 ProfilerLauncherDialog::~ProfilerLauncherDialog() = default;
 
+bool ProfilerLauncherDialog::IsAvailable()
+{
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+    return true;
+#else
+    return LOCAL_PROFILING_SUPPORTED;
+#endif
+}
+
 void ProfilerLauncherDialog::Show()
 {
     m_should_open = true;
@@ -173,7 +199,7 @@ void ProfilerLauncherDialog::Render()
     {
         m_show_window = true;
         m_should_open = false;
-        ImGui::SetWindowFocus("Launch Profiler");
+        ImGui::SetWindowFocus(LAUNCHER_TITLE);
     }
 
     if (!m_show_window)
@@ -212,7 +238,7 @@ void ProfilerLauncherDialog::Render()
                         m_settings.GetDefaultStyle().WindowRounding);
 
     bool window_open = true;
-    if(ImGui::Begin("Launch Profiler", &window_open,
+    if(ImGui::Begin(LAUNCHER_TITLE, &window_open,
                     m_bring_to_front_on_focus
                         ? WINDOW_FLAGS
                         : WINDOW_FLAGS | ImGuiWindowFlags_NoBringToFrontOnFocus))
@@ -430,6 +456,9 @@ ProfilerLauncherDialog::RenderStatusBar()
                                       state == kRPVProfilerStateCancelled;
     const bool        show_view_run = has_run_view && !m_output_text.empty();
     const std::string trace_path    = m_profile_orchestrator.GetTracePath();
+    const float       row_width     = ImGui::GetContentRegionAvail().x;
+    // SameLine below offsets from the start of the row. Measure that width
+    // before the badge, since GetContentRegionAvail() shrinks once it is drawn.
     if(!m_show_run_view)
     {
         StatusPill(is_running      ? "Profiling"
@@ -441,10 +470,12 @@ ProfilerLauncherDialog::RenderStatusBar()
                                            ? Colors::kAccent
                                        : can_launch ? Colors::kTextSuccess
                                                     : Colors::kTextError));
+        ImGui::SameLine(0.0f, m_settings.GetDefaultStyle().ItemSpacing.x);
     }
+    RenderTechPreview();
 
     ImGui::SameLine(
-        ImGui::GetContentRegionAvail().x -
+        row_width -
         ImGui::CalcTextSize("Back to ConfigurationOpen TraceLaunch Profiler").x -
         6.0f * m_settings.GetDefaultStyle().FramePadding.x -
         2.0f * m_settings.GetDefaultStyle().ItemSpacing.x);
@@ -1202,11 +1233,19 @@ void ProfilerLauncherDialog::RenderRemoteSection()
     ImGui::TableSetColumnIndex(1);
     bool is_local = (m_config.connection == ConnectionType::kLocal);
 
+    ImGui::BeginDisabled(!LOCAL_PROFILING_SUPPORTED);
     if (ImGui::RadioButton("This machine", is_local))
     {
         m_config.connection     = ConnectionType::kLocal;
         m_execution_cache_dirty = true;
         ApplyLaunchEnvironment();
+    }
+    ImGui::EndDisabled();
+    if (!LOCAL_PROFILING_SUPPORTED &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip |
+                             ImGuiHoveredFlags_AllowWhenDisabled))
+    {
+        SetTooltipStyled("%s", LOCAL_PROFILING_UNSUPPORTED_REASON);
     }
     ImGui::SameLine();
     if (ImGui::RadioButton("Remote (SSH)", !is_local))
@@ -1323,6 +1362,15 @@ ProfilerLauncherDialog::Update()
 {
     if (m_show_window)
     {
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+        // The default config, and profiles saved or imported on Linux, can
+        // still target this machine.
+        if (!LOCAL_PROFILING_SUPPORTED && !IsSshMode())
+        {
+            m_config.connection = ConnectionType::kSsh;
+            ApplyLaunchEnvironment();
+        }
+#endif
         // Rebuild the (allocation-heavy) execution cache / command preview only
         // when a control reported an actual change - every widget, including the
         // backend-owned settings tabs, ORs its ImGui return value into the dirty
@@ -1447,6 +1495,14 @@ void ProfilerLauncherDialog::OnLaunchClicked()
 
     // Sync typed settings to payload before launch/validation
     m_config.backend_payload = backend->SaveSettings();
+
+    // Ahead of Validate() so a missing target or output folder cannot hide that
+    // this machine can't run the profilers at all.
+    if (!LOCAL_PROFILING_SUPPORTED && m_config.connection != ConnectionType::kSsh)
+    {
+        m_error_message = std::string("Error: ") + LOCAL_PROFILING_UNSUPPORTED_REASON;
+        return;
+    }
 
     // Validate
     std::string err = backend->Validate(m_config);

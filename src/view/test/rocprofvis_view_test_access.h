@@ -10,6 +10,7 @@
 
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_analysis_view.h"
+#include "rocprofvis_data_provider.h"
 #include "rocprofvis_event_search.h"
 #include "rocprofvis_events_view.h"
 #include "rocprofvis_flame_track_item.h"
@@ -19,6 +20,7 @@
 #include "rocprofvis_project.h"
 #include "rocprofvis_sidebar.h"
 #include "rocprofvis_summary_view.h"
+#include "rocprofvis_timeline_selection.h"
 #include "rocprofvis_timeline_track_options.h"
 #include "rocprofvis_timeline_view.h"
 #include "rocprofvis_track_details.h"
@@ -30,6 +32,7 @@
 #include "compute/rocprofvis_compute_comparison.h"
 #include "compute/rocprofvis_compute_table_view.h"
 #include "compute/rocprofvis_compute_selection.h"
+#include "compute/isa/rocprofvis_compute_isa_view.h"
 #include "model/compute/rocprofvis_compute_model_types.h"
 #include "widgets/rocprofvis_infinite_scroll_table.h"
 #include "widgets/rocprofvis_tab_container.h"
@@ -252,6 +255,63 @@ struct ComputeComparisonTableTestPeer
         }
         return false;
     }
+};
+
+struct SourceCodeWidgetTestPeer
+{
+    const SourceCodeWidget& v;
+    const std::vector<IsaDataBuilder::SourceRow>& Lines() const { return v.m_lines; }
+    uint64_t SourceFileUuid() const { return v.m_source_file_uuid; }
+    IsaDataBuilder::SourceSamplingScope ShownScope() const { return v.GetShownSamplingScope(); }
+    bool MappingWarningShown() const { return v.m_mapping_missing && v.m_lines.empty(); }
+    // The count the "could not be attributed to a source line" strip shows.
+    uint64_t UnattributedSamples() const { return v.m_unattributed_samples.total_count; }
+};
+
+struct ComputeIsaViewTestPeer
+{
+    ComputeIsaView& v;
+    // A layer is settled once its fetch ended, whether it loaded or failed.
+    bool LayersSettled() const
+    {
+        return v.m_stalls.status != CodeLoadState::kLoading &&
+               v.m_source.fetch.status != CodeLoadState::kLoading &&
+               v.m_isa.fetch.status != CodeLoadState::kLoading &&
+               !v.m_data_provider.IsRequestPending(
+                   DataProvider::WorkloadSourceSamplingRequestId(v.m_current_workload_id));
+    }
+    bool SamplingLoaded() const { return v.m_stalls.status == CodeLoadState::kLoaded; }
+    bool SourceLoaded() const { return v.m_source.fetch.status == CodeLoadState::kLoaded; }
+    const SourceCodeWidget& SourceWidget() const { return *v.m_source.widget; }
+    const PreparedWorkloadSamplingData* PreparedWorkloadSampling() const
+    {
+        return v.m_sampling_data.workload_sampling.get();
+    }
+    SamplingStateRenderer::LoadState SourceSamplingState() const
+    {
+        return v.m_source.sampling_state;
+    }
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+    IsaDataBuilder::SourceSamplingScope RequestedScope() const { return v.m_source_scope; }
+    void SetSourceScope(IsaDataBuilder::SourceSamplingScope scope) { v.SetSourceScope(scope); }
+#endif
+    bool IsKernelSourceFile(uint64_t uuid) const { return v.IsKernelSourceFile(uuid); }
+    // The first listed file no instruction of the current kernel reaches, or 0.
+    uint64_t FirstOtherKernelFile() const
+    {
+        for(const auto& [path, uuid] : v.m_source.files_by_path)
+        {
+            if(!v.IsKernelSourceFile(uuid))
+            {
+                return uuid;
+            }
+        }
+        return 0;
+    }
+    size_t SourceFileCount() const { return v.m_source.files_by_path.size(); }
+    bool   HasKernelSourceFiles() const { return !v.m_source.kernel_file_uuids.empty(); }
+    // What choosing the file in the dropdown does.
+    void SelectSourceFile(uint64_t uuid) { v.SelectSourceFile(uuid); }
 };
 
 struct ComputeTableViewTestPeer
@@ -576,6 +636,44 @@ struct AssistantPanelTestPeer
         line.speaker = AssistantPanel::Speaker::kUser;
         line.text    = text;
         v.ConversationFor(project_id).lines.push_back(line);
+    }
+    // Lands an answer in a trace's conversation the way a finished turn does,
+    // without sending anything.
+    void AddAnswer(const std::string& project_id, const std::string& text)
+    {
+        const std::string previous = v.m_turn_project_id;
+        v.m_turn_project_id = project_id;
+        v.AppendLine(AssistantPanel::Speaker::kAssistant, text);
+        v.m_turn_project_id = previous;
+    }
+    // Sets up a busy turn without contacting an endpoint.
+    std::string BeginScrollTestTurn(const std::string& project_id)
+    {
+        const std::string previous = v.m_turn_project_id;
+        v.m_turn_project_id = project_id;
+        v.m_phase = AssistantPanel::Phase::kHttpWait;
+        return previous;
+    }
+    void EndScrollTestTurn(const std::string& previous_project_id)
+    {
+        v.ResetTurn();
+        v.m_turn_project_id = previous_project_id;
+    }
+    void FollowToolActivity() { v.FollowTranscript(v.TurnConversation()); }
+    void CancelViewedScroll() { v.CancelTranscriptScroll(v.ViewConversation()); }
+    bool FollowingAnswer(const std::string& project_id) const
+    {
+        const auto it = v.m_conversations.find(project_id);
+        return it != v.m_conversations.end() && it->second->scroll_to_answer;
+    }
+    // Whether a trace's transcript still has somewhere to scroll to.
+    bool ScrollPending(const std::string& project_id) const
+    {
+        const std::unordered_map<
+            std::string, std::unique_ptr<AssistantPanel::Conversation>>::const_iterator
+            it = v.m_conversations.find(project_id);
+        return it != v.m_conversations.end() &&
+               (it->second->scroll_to_bottom || it->second->scroll_to_answer);
     }
     void DropConversation(const std::string& project_id)
     {

@@ -82,6 +82,27 @@ std::string AssistantUrlOrigin(const std::string& url);
 // conversation would cross the network unencrypted.
 bool AssistantUrlIsCleartext(const std::string& url);
 
+// True when a chat request needs a model name. A stock OpenAI URL puts the
+// name in the body. An Azure base whose path does not already contain
+// /deployments/<id> or /engines/<id> copies the name into the path. A path
+// that already names a deployment does not read the name.
+bool AssistantUrlNeedsModel(const std::string& url);
+
+// The deployment id an Azure path already names, the segment after the first
+// /deployments/ or /engines/, or empty when the path does not name one.
+std::string AssistantNamedDeployment(const std::string& url);
+
+// The header pill's label: the model name, trimmed, or the deployment id the
+// URL already names when the name is blank. Empty when neither is set.
+std::string AssistantModelCaption(const std::string& url, const std::string& model);
+
+// Why a blank model name cannot start a turn, or empty when it can.
+// models_listed is true when that endpoint's names are in the header's model
+// editor, so the OpenAI sentence says to pick one from the list. An Azure base
+// that still needs a deployment id keeps the deployment sentence instead.
+std::string AssistantBlankModelReason(const std::string& url, const std::string& model,
+                                      bool models_listed);
+
 // Overwrites the whole buffer of a copy of the key before it is emptied or
 // freed, so the bytes do not sit in released memory.
 void AssistantWipeSecret(std::string& text);
@@ -98,9 +119,9 @@ void AssistantRedactKey(const std::string& api_token, std::string& text);
  * /chat/completions appended, names the model in the body, and sends the key as
  * Authorization: Bearer. An Azure-style base - Azure OpenAI itself, or an
  * API-management gateway in front of it - additionally takes the deployment
- * from the Model field into the path, and sends the key as
- * Ocp-Apim-Subscription-Key. TLS is in-process through cpp-httplib so the GUI
- * never shells out to curl.
+ * from the model name into the path when the path does not already name one,
+ * and sends the key as Ocp-Apim-Subscription-Key. TLS is in-process through
+ * cpp-httplib so the GUI never shells out to curl.
  *
  * Send() blocks on a worker thread until the endpoint answers, which is minutes
  * if the server is wedged. Cancel() closes the socket out from under it, so the
@@ -111,6 +132,11 @@ void AssistantRedactKey(const std::string& api_token, std::string& text);
  * failed straight away is tried once more after a short wait, which Cancel()
  * also cuts short. A peer that resets the connection while the request is
  * still being written fails the request rather than raising SIGPIPE.
+ *
+ * A route that refuses function tools beside the reasoning effort it applies by
+ * default is asked once more with reasoning_effort set to none. Once that
+ * works, the route and model send it from the first try for the rest of the
+ * session.
  */
 class AssistantChatCall
 {

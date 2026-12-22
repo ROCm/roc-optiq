@@ -10,6 +10,7 @@
 
 #include "imgui_internal.h"
 
+#include "icons/rocprovfis_icon_defines.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 
 namespace RocProfVis
@@ -132,11 +133,10 @@ BaseCodeWidget::SetLoadState(CodeLoadState state)
 }
 
 void
-BaseCodeWidget::SetSamplingLoadState(SamplingStateRenderer::LoadState state)
+BaseCodeWidget::SetSamplingLoadState(SamplingStateRenderer::LoadState state, bool can_retry)
 {
-    m_sampling_renderer.SetLoadState(state);
-    if(state != SamplingStateRenderer::LoadState::kFailed &&
-       state != SamplingStateRenderer::LoadState::kTotalsOnly)
+    m_sampling_renderer.SetLoadState(state, can_retry);
+    if(!can_retry)
     {
         m_retry_sampling = false;
     }
@@ -308,31 +308,139 @@ BaseCodeWidget::RenderClippedRows(size_t row_count, std::optional<uint32_t> scro
     }
 }
 
-SourceCodeWidget::SourceCodeWidget(LineSelection& selection)
+constexpr const char* UNATTRIBUTED_WORKLOAD_LABEL =
+    "%s samples had an unknown inline frame";
+constexpr const char* UNATTRIBUTED_KERNEL_LABEL = "%s samples not attributed";
+
+SourceCodeWidget::SourceCodeWidget(LineSelection&        selection,
+                                   std::function<void()> retry_workload_sampling)
 : BaseCodeWidget(selection)
+, m_retry_workload_sampling(std::move(retry_workload_sampling))
 {}
 
 void
-SourceCodeWidget::Load(const PcSamplingData& data, uint64_t source_file_uuid,
+SourceCodeWidget::Load(const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+                       uint64_t source_file_uuid,
                        const IsaDataBuilder::PreparedSamplingData& sampling)
 {
     m_source_file_uuid = source_file_uuid;
-    m_lines            = IsaDataBuilder::BuildSourceLines(data, source_file_uuid);
+    m_lines            = IsaDataBuilder::BuildSourceLines(source_files, source_file_uuid);
     RebuildRowIndex(m_lines.size(), [this](uint32_t i) { return m_lines[i].id; });
     m_largest_line_number = 0;
     for(const SourceRow& row : m_lines)
     {
         m_largest_line_number = std::max(m_largest_line_number, row.line_number);
     }
-    UpdateSampling(data, sampling);
+    UpdateSampling(data, source_files, sampling);
 }
 
 void
-SourceCodeWidget::UpdateSampling(const PcSamplingData&                       data,
+SourceCodeWidget::UpdateSampling(const PcSamplingData& data,
+                                 const std::vector<SourceFile>& source_files,
                                  const IsaDataBuilder::PreparedSamplingData& sampling)
 {
-    m_hottest_samples =
-        IsaDataBuilder::UpdateSourceSampling(m_lines, data, m_source_file_uuid, sampling);
+    m_shown_scope     = IsaDataBuilder::ResolveSourceScope(sampling, m_sampling_scope);
+    m_hottest_samples = IsaDataBuilder::UpdateSourceSampling(
+        m_lines, data, m_source_file_uuid, sampling, m_shown_scope);
+    m_unattributed_samples = IsaDataBuilder::SumUnattributedSourceSamples(
+        data, source_files, m_source_file_uuid, sampling, m_shown_scope);
+}
+
+void
+SourceCodeWidget::RenderUnattributedNotice()
+{
+    const uint64_t unattributed = m_unattributed_samples.total_count;
+    if(unattributed == 0)
+    {
+        return;
+    }
+    const std::string count          = IsaDataBuilder::FormatSampleCount(unattributed);
+    const bool        whole_workload = m_shown_scope == SourceSamplingScope::kWorkload;
+    const ImGuiStyle& style          = ImGui::GetStyle();
+    const ImU32       warn_color     = m_settings.GetColor(Colors::kTextWarning);
+
+    ImGui::BeginGroup();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warn_color),
+                       whole_workload ? UNATTRIBUTED_WORKLOAD_LABEL : UNATTRIBUTED_KERNEL_LABEL,
+                       count.c_str());
+    ImGui::EndGroup();
+    if(m_unattributed_samples.issue_count && m_unattributed_samples.stall_count &&
+       !m_unattributed_samples.invalid_counts &&
+       ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        BeginTooltipStyled();
+        ImGui::Text("Issued: %s, stalled: %s",
+                    IsaDataBuilder::FormatSampleCount(*m_unattributed_samples.issue_count)
+                        .c_str(),
+                    IsaDataBuilder::FormatSampleCount(*m_unattributed_samples.stall_count)
+                        .c_str());
+        EndTooltipStyled();
+    }
+}
+
+#ifdef ROCPROFVIS_DEVELOPER_MODE
+void
+SourceCodeWidget::SetSamplingScope(IsaDataBuilder::SourceSamplingScope scope)
+{
+    m_sampling_scope = scope;
+}
+#endif
+
+void
+SourceCodeWidget::SetSourceMappingMissing(bool missing)
+{
+    m_mapping_missing = missing;
+}
+
+void
+SourceCodeWidget::RenderMappingWarning()
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    PanelIcon(ICON_INFORMATION, Colors::kTextWarning, &m_settings, style.FontSizeBase);
+    ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, m_settings.GetColor(Colors::kTextWarning));
+    ImGui::TextUnformatted(MAPPING_MISSING_TITLE);
+    ImGui::PopStyleColor();
+    ImGui::TextUnformatted(MAPPING_MISSING_ADVICE);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+}
+
+void
+SourceCodeWidget::RenderWorkloadSamplingRetry()
+{
+    constexpr const char* RETRY_PREFIX = "Try to";
+    constexpr const char* RETRY_LINK   = "refetch";
+    constexpr const char* RETRY_SUFFIX = "source data again.";
+
+    const float spacing = ImGui::CalcTextSize(" ").x;
+    const float right_edge =
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const auto same_line_if_fits = [spacing, right_edge](float width) {
+        if(ImGui::GetItemRectMax().x + spacing + width <= right_edge)
+        {
+            ImGui::SameLine(0.0f, spacing);
+        }
+    };
+    const float link_width   = ImGui::CalcTextSize(RETRY_LINK).x;
+    const float suffix_width = ImGui::CalcTextSize(RETRY_SUFFIX).x;
+    same_line_if_fits(ImGui::CalcTextSize(RETRY_PREFIX).x + link_width + suffix_width +
+                      spacing * 2.0f);
+    ImGui::TextDisabled("%s", RETRY_PREFIX);
+    same_line_if_fits(link_width);
+    if(ImGui::TextLink(RETRY_LINK))
+    {
+        m_retry_workload_sampling();
+    }
+    same_line_if_fits(suffix_width);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", RETRY_SUFFIX);
+    ImGui::PopTextWrapPos();
 }
 
 void
@@ -340,7 +448,20 @@ SourceCodeWidget::Render()
 {
     if(m_lines.empty())
     {
-        RenderEmptyState("source code", "No file loaded");
+        if(m_mapping_missing)
+        {
+            RenderMappingWarning();
+        }
+        else
+        {
+            RenderEmptyState("source code", m_source_file_uuid != 0
+                                                ? "No source lines."
+                                                : "No file loaded");
+        }
+        if(m_can_retry_workload_sampling)
+        {
+            RenderWorkloadSamplingRetry();
+        }
         return;
     }
 
@@ -414,8 +535,11 @@ SourceCodeWidget::RenderHeaders()
         CenterNextTextItem("#");
         ImGui::TableHeader("#");
     }
-    m_sampling_renderer.RenderHeaders(ColumnIndex(SourceColumn::kSamplingState),
-                                      SamplingStateRenderer::CodePane::kSource);
+    m_sampling_renderer.RenderHeaders(
+        ColumnIndex(SourceColumn::kSamplingState),
+        m_shown_scope == SourceSamplingScope::kWorkload
+            ? SamplingStateRenderer::CodePane::kSourceWorkload
+            : SamplingStateRenderer::CodePane::kSource);
     SamplingStateRenderer::RenderHeaderWithTooltip(ColumnIndex(SourceColumn::kSourceText),
                                                    "Source code",
                                                    SOURCE_CODE_HEADER_TOOLTIP);
@@ -471,8 +595,11 @@ void
 IsaCodeWidget::UpdateSourceLocations(const PcSamplingData& data)
 {
     IsaDataBuilder::UpdateSourceLocations(m_entries, data);
-    RebuildRowIndex(m_entries.size(),
-                    [this](uint32_t i) { return m_entries[i].source_line_id; });
+    RebuildRowIndex(m_entries.size(), [this](uint32_t i) {
+        const InstructionSourceLine* frame =
+            IsaDataBuilder::HighestSourceFrame(m_entries[i].source_frames);
+        return frame != nullptr ? frame->source_line_uuid : LineSelection::UNSELECTED;
+    });
 }
 
 void
@@ -576,8 +703,12 @@ IsaCodeWidget::RenderHeaders()
 void
 IsaCodeWidget::RenderLine(uint32_t index)
 {
-    const IsaRow& isa_row     = m_entries[index];
-    bool          row_clicked = BeginCodeRow(isa_row.id, isa_row.source_line_id);
+    const IsaRow&                isa_row = m_entries[index];
+    const InstructionSourceLine* frame =
+        IsaDataBuilder::HighestSourceFrame(isa_row.source_frames);
+    bool row_clicked =
+        BeginCodeRow(isa_row.id, frame != nullptr ? frame->source_line_uuid
+                                                  : LineSelection::UNSELECTED);
 
     ImGui::TextColored(m_line_num_color, "%*u", static_cast<int>(m_line_num_digits),
                        index + 1);
@@ -618,11 +749,12 @@ IsaCodeWidget::RenderLine(uint32_t index)
         ImGui::PopID();
     }
 
-    if(row_clicked && isa_row.source_line_id != LineSelection::UNSELECTED)
+    if(row_clicked && frame != nullptr &&
+       frame->source_line_uuid != LineSelection::UNSELECTED)
     {
-        m_line_selection.selected_line      = isa_row.source_line_id;
-        m_line_selection.source_scroll_line = isa_row.source_line_id;
-        m_line_selection.source_scroll_file = isa_row.source_file_id;
+        m_line_selection.selected_line      = frame->source_line_uuid;
+        m_line_selection.source_scroll_line = frame->source_line_uuid;
+        m_line_selection.source_scroll_file = frame->source_file_uuid;
     }
 }
 

@@ -720,6 +720,8 @@ Use these instead of inlining their logic anywhere new.
   `LoadingIndicatorCentering` enum =
   `kCenterNone | kCenterHorizontal | kCenterVertical | kCenterBoth`.
 - `ApplyAlpha(color, alpha)` - mix alpha into an `ImU32`.
+- `ToggleSwitch(label, &value)` / `ToggleSwitchWidth()` - animated on/off
+  switch with a trailing label, shared by the profiler launcher and ISA View.
 - `ThemeColor(settings, Colors color, alpha)` - fetch a themed color
   with alpha applied. Use this rather than reading
   `settings.GetColor(...)` then composing alpha by hand.
@@ -1589,6 +1591,26 @@ Each frame `Render()`:
    e.g. `3.x` Memory Chart, `17.x` L2 Cache) for the selected kernel;
    unresolved refs render as `N/A`.
 
+Two optional annotations:
+- **Scope** (`MemChartLayout::scopes`): labelled brackets drawn as
+  `|---- label ----|` in a band of their own just above the main row
+  (below rows stacked above it, such as xGMI), each across a column range.
+  Version 1 layouts write `"scope": { "labels": [...], "split": "<block id>" }`
+  (each split block starts the next label's columns); later versions write
+  `"scope": [ { "label": ..., "columns": [first, last] } ]`. The parser turns
+  both into column ranges and reads `version` as a major number (`"1.0.0"`
+  is 1). A scope it can't resolve is dropped rather than failing the layout.
+- **Arrow group** (`MemChartArrow::group`): adjacent-column arrows between
+  the same two columns with the same group name are drawn inside one titled
+  box (`BuildArrowGroupBoxes`, after `ResolveLabelOverlaps`). The port fan
+  keeps a group's arrows together and leaves room for each box's title.
+
+Arrow labels and group titles use the systems table's `ElideWithEllipsis`
+helper. Layout measures the shortened captions so long names do not widen
+the chart indefinitely. Arrow labels reserve room for the metric value;
+hovering a shortened caption shows the full text, alongside existing
+metric details for arrows. Grouping still uses the original names.
+
 To change the chart: edit the per-arch JSON under `resources/memory_chart/`
 (or the DB blob). C++ only needs to change for new routing behavior, not
 new blocks.
@@ -1736,9 +1758,15 @@ The ISA implementation is organized as follows:
   projection with no ImGui or settings dependency. It builds instruction rows,
   updates source mappings and sampling independently, and prepares count validity,
   percentages, reason identities, formatted legend counts, and reason/bar shares.
-  `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
-  normalized reason counts, and lookup names. It holds no pointers into controller
-  result vectors. ISA and source projections consume the same const prepared data.
+  `PrepareSampling` builds the kernel's instruction counts, normalized reason
+  counts, and lookup names. The result shares the workload's prepared source-line
+  maps. `WorkloadInfo::source_sampling_data` owns that snapshot alongside the
+  source files, line text, stored states, stall reasons, lookups, and layer state.
+  `DataProvider` prepares a new workload snapshot when source-line states or
+  stall details arrive. Both scopes match stall reasons by state UUID and use
+  their own lookup text. They use the same aggregation helpers to populate the
+  `*_by_instruction` and `*_by_source_line` maps. An empty workload snapshot
+  selects the kernel fallback.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
   `SampleCounts::invalid_counts` preserves invalid contributors and saturated
@@ -1751,12 +1779,22 @@ The ISA implementation is organized as follows:
   grouping reuse the same checked accumulator; progress-count validity does not
   determine whether either sampled metric is available.
   `roc-optiq-isa-data-tests` exercises this interpretation under `BUILD_TESTING`
-  without a database or GPU.
+  without a database or GPU. With `ROCPROFVIS_ENABLE_UI_TESTS` enabled,
+  `roc-optiq-workload-source-sampling-tests` drives workload and kernel
+  selection against a private schema 2.5 fixture without a graphics backend.
+  It checks that the second kernel starts no workload sampling request and
+  shows the cached workload sample counts and source text. It also clicks the
+  source pane's refetch link with an empty source file selected and verifies
+  that the workload samples reload.
 
-Layer completions refresh only their owned data: ISA completion builds instruction
-rows, source completion updates correlations and selected source text, and stalls
-completion prepares sampling once and updates both panes from the same snapshot.
-`ComputeIsaView::m_sampling_data` owns that snapshot and is cleared on selection
+ISA completion builds instruction rows, and kernel source completion
+updates correlations and selected source text. Kernel stalls completion
+prepares the instruction maps, shares the cached workload snapshot, and updates
+both panes. A later workload sampling completion updates the source pane with
+the new workload snapshot. The ISA pane reports readiness from kernel stalls.
+The source pane waits for both reads to settle, then uses the displayed scope's
+load state.
+`ComputeIsaView::m_sampling_data` owns the snapshot and is cleared on selection
 reset. Later source/ISA layer arrivals and cached source-file changes reuse it,
 without rebuilding sample counts or normalizing OTHER_WAIT again. Source mappings
 are taken from current source-layer data rather than frozen in the sampling
@@ -1770,6 +1808,27 @@ both measurement and drawing. `SamplingStateRenderer::CodePane` identifies the
 headers' ISA/source context explicitly. Single-argument widget
 constructors are explicit; value-producing APIs and click/status results use `[[nodiscard]]`.
 Source selection is shared through `LineSelection`, with no unused forwarding getters.
+The source-file dropdown uses the workload file list and the kernel's
+source mappings. File text is reused from the workload cache by UUID.
+The current kernel's own files come first. The "Files from other kernels"
+separator introduces the remaining files (`RenderSourceFileItems`). A file is the
+kernel's own when one of its instruction/source frames reaches it
+(`IsaDataBuilder::BuildKernelSourceFiles`, kept in
+`SourcePane::kernel_file_uuids`); the separator is omitted when there are no
+other files. The pane opens on a kernel file when the kernel has any. A file of
+another kernel shows samples only in the whole-workload scope.
+When the source layer has loaded and no instruction of the kernel maps to a
+source file (`ComputeIsaView::SourceMappingMissing()`), the pane opens no file.
+`SourceCodeWidget::RenderMappingWarning()` replaces the "No file loaded" empty
+state with a persistent warning (`MAPPING_MISSING_TITLE` / `MAPPING_MISSING_ADVICE`)
+that recommends compiling the kernel with debug symbols. It is not a toast: it
+would repeat on every kernel switch. The dropdown still offers the files from
+other kernels, and picking one replaces the warning. While the pane is hidden,
+`RenderSourceVisibilityButton()` draws a warning-tinted icon with the same text
+as a tooltip before the "Show Source Code" button. The source layer is fetched
+only while the pane is visible, so the icon appears only for a kernel whose
+source layer was loaded before the pane was hidden. Instructions that lack a
+mapping in a kernel that has some are not flagged.
 Source-file dropdown items use the complete source UUID in their ImGui ID scope,
 so equal basenames remain independently selectable without truncating 64-bit IDs.
 Hovering an entry or the closed selector shows the full source path.
@@ -1784,8 +1843,28 @@ After trace metadata loads, `ComputeView` disables the ISA View tab and
 shows a tooltip without constructing its widget when no kernel in the database
 has ISA lines. The availability flag is initialized once with the other
 data-dependent tab states.
-`RenderControlPanel()` hosts the source-file dropdown, an always-visible
-Experimental notice, and the source-code visibility control, in that order.
+`RenderControlPanel()` hosts the source-file dropdown, the source scope toggle,
+an always-visible Experimental notice, and the source-code visibility control,
+in that order.
+The source scope toggle is developer-only: `RenderSourceScopeToggle()`,
+`SetSourceScope`, `m_source_scope`, the toggle strings and
+`SourceCodeWidget::SetSamplingScope` are compiled only with
+`ROCPROFVIS_DEVELOPER_MODE`. Without the flag the source pane always requests
+`kWorkload` and relies on the `ResolveSourceScope` fallback below; the kernel
+aggregation in `IsaDataBuilder` stays in every build because that fallback
+needs it.
+`RenderSourceScopeToggle()` draws the "Aggregated mode" `ToggleSwitch`
+next to the dropdown while the source pane is visible. It selects
+`IsaDataBuilder::SourceSamplingScope` for the source pane only: off (default,
+`kWorkload`) shows the states the trace stores per source line for the whole
+workload; on (`kKernel`) shows the current kernel's instruction states grouped
+by highest frame. The switch between the two happens only in the View: both
+arrive with the stalls layer, so `SetSourceScope` re-runs
+`SourceCodeWidget::UpdateSampling` and issues no fetch. `m_source_scope` survives
+kernel changes and is not saved with the project. When the trace stores no
+source-line states the toggle is disabled, shown on, and explains why in its
+tooltip; `IsaDataBuilder::ResolveSourceScope` is the single place that applies
+this fallback. The ISA pane is never affected by the scope.
 `RenderDevelopmentNotice(button_width)` owns the notice text, icon, tooltip,
 and layout. It groups the `ICON_INFORMATION` glyph (`PanelIcon`, dim text
 color) with the label and places that group immediately after the source-file
@@ -1797,9 +1876,9 @@ displayed values, layout, and controls may change in future releases. The notice
 remains visible when no source file is available or the source pane is hidden.
 The button wraps to another row when the notice would overlap it. Each pane's
 sampling-column header selects Sampling State, Wave occupancy %, or Active threads %;
-there is no sampling-details button or global selection flag. PC-sampling data is fetched
-through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling` in three
-independent layers:
+there is no sampling-details button or global selection flag. Kernel PC-sampling
+data is fetched through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling`
+in three independent layers:
 
 - `kIsa` runs when the view opens or its kernel changes and loads only the
   code-object, kernel-symbol, ISA instruction, instruction-type, and
@@ -1821,12 +1900,27 @@ independent layers:
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
-request for the same layer cancels and replaces the older one. Controller data
-is cached on the kernel-owned `PcSampling` object, including source lines by
-source-file UUID. `DataProvider` updates only the view-model portion owned by
-the completed layer. `ComputeIsaView` accepts the callback only when its layer,
-kernel, selection generation, request token, and (for source) selected file
-still match. Do not query the controller or model directly from this view.
+request for the same kernel layer cancels and replaces the older one.
+`ComputeIsaView` accepts the callback only when its layer, kernel, selection
+generation, request token, and (for source) selected file still match. Do not
+query the controller or model directly from this view.
+
+`ComputeIsaView::SelectWorkload` submits the workload fetch on
+`kComputeWorkloadSelectionChanged`, including the initial selection.
+`DataProvider::FetchWorkloadSourceSampling` uses a separate request ID per
+workload and reuses pending or successful reads. Kernel selection cancels only
+kernel layer requests, so the workload fetch can finish. Its completion
+projects the source files, source-line sample states, stall reasons, and lookup
+text into `WorkloadInfo::source_sampling_data`. Kernel source requests pass the
+selected workload ID to the controller and store line text on workload file
+entries by UUID. They keep ISA/source correlations and kernel file metadata on
+`PcSamplingData`. `OnWorkloadSourceSamplingReady`
+refreshes the file list and sampling snapshot for the selected workload.
+When there are no displayable source lines and workload sampling can be retried,
+`SourceCodeWidget` links the word **refetch** in the source pane message. The link
+calls `DataProvider::FetchWorkloadSourceSampling` for the selected workload and is
+hidden while a request is pending. The source table's **Refetch sampling data**
+action can also retry failed sampling layers.
 
 The ISA table defaults to `# | Sampling State | Offset | ISA`. Sampling State
 aggregates sample states and stall reasons by instruction UUID. The former Samples,
@@ -1965,8 +2059,10 @@ reason totals include all samples. The reason identity resolver recognizes
 Equivalent lookup entries are normalized in lookup-ID order. Reason counts are
 aggregated across sample states and sorted by descending count, then reason name.
 
-The Sampling State header's user-facing tooltip contains only a compact color
-legend with small swatches, tight spacing, and no prose, table headings, or grid.
+The Sampling State header tooltip identifies the scope in every build. It
+describes samples from the selected kernel in the ISA pane and identifies the
+source pane's resolved scope as the selected kernel or the whole workload.
+The compact color legend uses small swatches and tight spacing.
 Issued uses the success green, every supported reason uses its live theme color,
 and gray is labeled `Unknown / unclassified / N/A`. Canonical identities and names
 live once in `IsaDataBuilder::STALL_REASONS`; the resolver and header legend both
@@ -2003,11 +2099,39 @@ and Source code, hidden by default, and independently enabled through the header
 context menu. Source text remains selectable and copyable with any visible metrics.
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
-numbers). `UpdateSourceSampling` sums all sampled instructions with the same primary
-source line in the selected file, using the first `frame_index == 0` mapping per
-instruction, consistently with ISA correlation. Duplicate mappings and inline
-frames cannot double-count observations. Instructions without a primary mapping
-or belonging to other files do not contribute. Source aggregation operates on
+numbers). Samples that the profile maps to the file without a line number have no
+row, so `SourceCodeWidget::RenderUnattributedNotice()` shows their total above
+the table for the current scope. The tooltip shows the issued/stalled breakdown
+when both counts are present and valid. The notice is hidden when the total is
+zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
+for the resolved scope: in the workload scope the stored states owned by the
+file's line-0 rows, in the kernel scope the kernel's instructions whose highest
+frame points into the file with line UUID 0. `UpdateSourceSampling` fills the lines from the resolved
+`SourceSamplingScope`. In the kernel scope it sums all sampled instructions with the
+same primary source line in the selected file, using the highest `frame_index` mapping
+per instruction, consistently with ISA correlation. In the workload scope it copies the
+stored state of each line and sums nothing; a line without a stored state shows no
+samples even when the kernel has instructions on it. The source header tooltips name
+the scope in effect (`SamplingStateRenderer::CodePane::kSource` or `kSourceWorkload`).
+`BuildSourceLocations` groups all
+recorded `InstructionSourceLine` values into owned `SourceFrames` vectors,
+stable-sorted by ascending `frame_index`, in a `SourceFramesByInstruction` map.
+Each `IsaRow::source_frames` owns its complete chain, including file/line UUIDs
+and sparse frame indices, so source-layer replacement cannot invalidate it.
+`HighestSourceFrame` chooses the current display and attribution default;
+`FindSourceFrame` resolves any recorded frame index for future frame selection.
+`BuildHighestSourceFrames` owns only each instruction's highest frame, for
+source sampling and Ask Optiq, which need no chain. All three share one frame
+ordering and keep the first recorded mapping when indices tie; the two pointer
+lookups stay valid until their owning frame vector changes. Frame 0 is where the
+code was written and the highest index is the line in the kernel. A frame whose
+line number is unknown stays in the chain with its file UUID and source-line
+UUID 0. When that is the highest frame the instruction is unmapped; it does not
+fall back to an inlined frame. Widgets use the highest frame for highlighting,
+scroll indexing, and clicks; they do not cache a second pair of source IDs.
+Sampling attributes each instruction to that one frame, so duplicate mappings
+and inline frames cannot double-count observations. Instructions without a
+primary mapping or belonging to other files do not contribute. Source aggregation operates on
 source correlations and sample states, so it also works when these layers arrive
 before the ISA instruction text. Issued-sample normalization occurs per sample
 state before reasons are combined. Source counts and reason counts are summed,
@@ -2054,21 +2178,22 @@ shared `SamplingStateRenderer` metric cells and headers.
 Instruction-sample metadata and dispatch UUID remain available only on the
 controller handle.
 
-`PcSamplingData` also records how far each layer has got -
-`PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`
-for a compute schema older than 2.2, which the controller reports as
-`kRocProfVisResultNotSupported`) per layer, plus
-`source_files_read` for files whose line text landed and
-`source_files_failed` for files a source read tried and did not bring
-back - set in `ProcessPcSamplingRequest` for every completion that was
-not cancelled. A successful read of a file removes it from the failed
-list and never takes back one that already landed. A layer can come
-back empty, so emptiness cannot say whether it was ever read.
+`PcSamplingData` tracks the state of each kernel layer using
+`PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`).
+`ProcessPcSamplingRequest` records failed source reads in the kernel's
+`source_files_failed` list. It records successful reads using
+`SourceFile::source_lines_loaded` on the workload's file entry, including
+files that contain zero lines. A successful read also clears that file's
+failure entry on the requesting kernel. If a successful controller read leaves
+the requested file uncached, the source pane shows its Retry state.
+Cancellation preserves the current layer and file state.
 
-Ask Optiq's `kernel_pc_samples` reads through the same three request slots,
-under two rules. It never submits while a slot is pending: a same-layer
-submit cancels the request in flight, and the view would then wait forever
-for a reply it goes on to drop. And its requests carry generation
+Ask Optiq's `kernel_pc_samples` waits for the kernel request slots used by the
+report. Kernel source reads populate the shared file and line cache. ISA View
+loads workload-wide sample states and stall details when a workload is selected.
+The tool waits while a kernel slot is pending because a same-layer submit
+cancels the request in flight, and the view would then wait forever for the
+canceled reply. The tool's requests carry generation
 `UINT32_MAX`, which `OnPcSamplingReady` never matches, so the view ignores
 their completions while the model data they load stays shared. The tool
 counts stall reasons the way `IsaDataBuilder` does: a sample state without
@@ -2121,9 +2246,10 @@ column controls are retained, and a failed sampling layer adds Refetch sampling 
 Normal table headers open this menu on right-click. Retry
 requests are consumed during Update, and only the failed layer is queued. No
 sampling-details visibility toggle is restored.
-Source records with unknown or zero line numbers are omitted. ISA instructions
-that lack a valid source line remain visible and mouse-hoverable but cannot be
-selected for source correlation; hovering them clears the source-line hover.
+Source lines with unknown or zero line numbers are omitted from the source pane.
+ISA instructions with no mapping, or whose highest frame has an unknown line,
+remain visible and mouse-hoverable but cannot be selected for source
+correlation; hovering them clears the source-line hover.
 The row selectable allows overlap so text cells can receive their copy-menu
 interactions. Both widgets combine the selectable's click with the
 `CopyableTextUnformatted` return value, so clicking instruction text, offsets,
@@ -2723,8 +2849,9 @@ Layered, transport at the bottom and the panel at the top:
   `annotate`, `bookmark`, `measure`, `reset_view`, and
   `offer_next_steps`. Every one goes through `OptiqActions` and answers
   in the same call, so none of them park a fetch or touch a request id.
-  `offer_next_steps` is a UI side-effect rather than a read: it fills
-  the stacked follow-up buttons under the chat. Unprompted UI mutation
+  `offer_next_steps` is a UI side-effect rather than a read: it chooses
+  the stacked follow-up buttons under the chat, which the panel shows
+  with the answer. Unprompted UI mutation
   is `goto` (zoom and select events) plus `flow_arrows` with
   `visible=true` alongside a selection, since the arrows only draw for
   a selected event and would otherwise stay invisible to a user who had
@@ -2805,7 +2932,9 @@ Layered, transport at the bottom and the panel at the top:
   `scope="workload"`.
   `kernel_pc_samples` reads one kernel's PC samples - instructions ranked
   by samples, issued against stalled, the profiler's reasons, and the
-  `frame_index == 0` source line the ISA View would show - or says none
+  highest-`frame_index` source line the ISA View would show, through the shared
+  `IsaDataBuilder::BuildHighestSourceFrames` map (a highest frame with an
+  unknown line prints as `file:?`) - or says none
   were found, which is what a counter capture gives. A trace whose compute
   schema predates PC sampling (`kUnsupported`) is also reported as having
   none. A read that failed, whether it was this tool's or the ISA View's,
@@ -2816,12 +2945,10 @@ Layered, transport at the bottom and the panel at the top:
   per call, and only a read the call actually submitted counts as that
   retry. There is no flag for it: PC sampling is a separate
   rocprof-compute capture, so a trace simply has it or not. It reads a
-  layer per run (counts, then ISA, then the source index, then line
-  tables for the files its listed instructions map to, capped at
-  `ASSISTANT_PC_MAX_SOURCE_FILES`), parking each read as someone else's
-  fetch so the panel runs it again once the slot clears; see
-  `ComputeIsaView` for the slot rules it keeps. Every way a call ends -
-  `FinishCurrentTool` or `ResetTurn` - clears its retry marks through
+  layer per run (kernel counts, ISA, source mappings, and line tables for the
+  files its listed instructions map to, capped at `ASSISTANT_PC_MAX_SOURCE_FILES`).
+  Each kernel read parks the tool until its slot clears. See `ComputeIsaView`
+  for the slot rules. `FinishCurrentTool` and `ResetTurn` clear the retry marks through
   `ResetAssistantPcRead`. **Its body compiles only
   under `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**; with that off the file is
   the stubs described under the compute gate above.
@@ -2864,8 +2991,8 @@ panel shows as a status line.
   singleton like `LogViewer`. Owns the per-trace conversations, the
   docked column, and the turn loop. The composer shows **Explain this
   view** on an empty chat, then replaces it with up to three stacked
-  next-step buttons from `offer_next_steps`. Clicking a step sends that
-  text as the next user message.
+  next-step buttons from `offer_next_steps`, shown together with the
+  answer. Clicking a step sends that text as the next user message.
 
 Integration points:
 
@@ -2873,11 +3000,13 @@ Integration points:
   `Update()` once a frame, reserves `DockedWidth()` on the right of the
   main view, and renders it with `RenderDocked()`. The View menu binds
   `VisiblePtr()`; the `TraceView` toolbar calls `RenderToolbarButton()`.
-- The model name in the header pill opens Preferences on the Assistant
-  page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`). With no
-  endpoint set, a `Not configured` pill takes its place and does the
-  same. When the endpoint lists models, the arrow beside the name opens
-  that list.
+- The model name in the header pill opens the model editor: a text
+  name, the endpoint's list under it when one came back, and
+  `Edit URL and key...`, which opens Preferences on the
+  Assistant page (`AppWindow::ShowSettings(SettingsPanel::Assistant)`).
+  With no endpoint set, a `Not configured` pill takes the name's place
+  and opens that page directly. An empty model reads `No model`, or the
+  deployment id when the URL already names one.
 - `TraceView` and `AnalysisView` expose the plain accessors
   `OptiqActions` needs (`ResetView`, `SelectAnalysisTab`,
   `ListBookmarks`, and friends). Reuse those rather than reaching into
@@ -2904,6 +3033,15 @@ Rules that are easy to get wrong here:
   tools-off round. A batch that read data, or in which an action
   missed, still gets its round. A UI tool sets `settled` only on the
   path where it did exactly what was asked.
+- **Next-step buttons wait for the answer.** The model calls
+  `offer_next_steps` before it writes the answer, so `RunNextTool` keeps
+  the steps in `m_turn_next_steps` rather than the conversation, and
+  `HandleHttpResult` moves them in with the answer, in the same frame.
+  Shown as soon as the tool ran, they sat greyed out under a turn still
+  being written. `ResetTurn` drops them, so a stopped, failed or cleared
+  turn shows none. `BeginFinalAnswer` lists them in its write-up nudge,
+  so the answer does not spell them out again or drift from the threads
+  they leave open.
 - **The summary preload waits ten seconds, not for the summary.** Past
   `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
   says the summary is still loading instead of printing zero totals,
@@ -3005,9 +3143,20 @@ Rules that are easy to get wrong here:
   itself, a play-by-play of each tool call) plus the required closing
   `Checked:` line, which gives tool attribution in one line instead of
   narration throughout.
-- **The settings page is URL, model, and API key.** There is no
-  shipped endpoint URL. The default model is `ASSISTANT_DEFAULT_MODEL`
-  (`gpt-5.6-luna`). Nothing about the endpoint shape is persisted:
+- **The settings page is URL and API key.** The model is set from the
+  Ask Optiq header, not from Preferences. OK saves the draft without
+  waiting on the network; connection errors appear when a question is
+  sent. There is no shipped endpoint URL or model. A turn will not
+  start with a blank model if the URL needs one: stock OpenAI sends
+  the name in the body, and a bare Azure base copies it into the path
+  as the deployment id. A path that already contains
+  `/deployments/<id>` or `/engines/<id>` does not read the name, and
+  the header pill shows that id instead of `No model` when the saved
+  model is blank. Saving a different endpoint clears the model, so a
+  name from the previous endpoint is not sent. Older settings may still
+  hold `gpt-5.6-luna`, which earlier builds wrote in on their own; that name
+  is dropped once on load, and choosing it again afterwards keeps it.
+  Nothing about the endpoint shape is persisted:
   `AssistantProvider` holds only name, URL, and model, and the client
   works the rest out from the URL.
 - **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI
@@ -3015,24 +3164,51 @@ Rules that are easy to get wrong here:
   `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
   bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
   segment in the URL or by a path that is `/openai` alone, take the
-  deployment from the Model field into the path, send
+  deployment from the model name into the path, send
   `Ocp-Apim-Subscription-Key`, omit `model` from the body, and use
   `max_tokens` at a lower cap - that is all their API version accepts,
   and it counts visible output only. `/azure` posts
   to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
   `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
+  A path that already contains `/engines/<id>` or `/deployments/<id>`
+  keeps that id and does not read the model name.
   A longer path that merely ends in `/openai`, such as Gemini's
   `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
   Everything that differs between the two keys off the flavour in one
   place, rather than being sniffed at each use.
-- **`temperature` and `reasoning_effort` are never sent.** Reasoning
-  models reject a non-default temperature, and each model's own default
-  effort is what we want. Keeping the body free of model-specific
-  parameters is what lets any chat model be configured without the
-  client knowing anything about it.
+- **`temperature` is never sent, and `reasoning_effort` only when a
+  route asks for it.** Reasoning models reject a non-default
+  temperature, and each model's own default effort is what we want.
+  Some reasoning models fill in an effort when the request names none,
+  and their chat route then refuses function tools with a 400 that
+  names `reasoning_effort` and tools. That request is sent once more
+  with `reasoning_effort` set to `none`, and once that works the route
+  and model send it from the first try for the rest of the session
+  (`RefusesToolsBesideReasoning`, `RouteNeedsToolsWithoutReasoning`).
+  The write-up round has no tools, so it keeps the model's own effort.
+  It is recognised by what the error says, not by model name, which is
+  what lets any chat model be configured without the client knowing
+  anything about it.
 - **Tools only ever run from `Update()`.** They toggle panel
   visibility and rebuild layout, so running them from `Render()` would
   mutate widgets halfway through the frame that draws them.
+- **Moving to new transcript content takes several frames.**
+  Non-answer activity calls `FollowTranscript` and stays at the bottom;
+  a complete assistant answer calls `ShowAnswerStart` and puts that
+  card's first line at the top, so a long answer is read from its
+  beginning rather than its conclusion. Both keep their scroll target
+  alive while `RenderTranscript` requests the next few frames. ImGui
+  applies `SetScrollHereY` on the following frame, and a message's child
+  height settles after that. Next-step buttons enlarge the composer when
+  the answer arrives; keeping the answer's scroll target alive lets the
+  transcript follow it as the available height shrinks. Scrolling upward
+  or clicking the scrollbar cancels either target. If that transcript owns
+  the active turn, it also pauses bottom follow for tool activity until the
+  turn ends. The completed answer still sets its own scroll target.
+  `SetStatus` only extends an active bottom follow on the visible transcript;
+  off screen it can start a follow if the turn was not paused. The target is
+  `Conversation` state: a turn can write to a trace that is not in front,
+  and its target is spent when that transcript is next drawn.
 - **A tool only formats rows from a fetch it started.** Several table
   request IDs and result slots are shared with the normal UI. If a tool
   finds one busy, it waits for that owner and retries its own query
@@ -3093,10 +3269,9 @@ Rules that are easy to get wrong here:
   out only while the endpoint's URL still has that origin. A key saved
   before keys were bound is bound at its first read, and not handed out
   while the store refuses that write: left unbound, it would follow an
-  edited URL. In Preferences, a draft URL receives the stored key only
-  while it has the saved URL's origin, and accepting another origin
-  clears the old key before saving the new URL; if that clear fails, the
-  URL change is rejected.
+  edited URL. Preferences uses a draft that is not used for any network
+  request. Accepting another origin clears the old key before saving the
+  new URL; if that clear fails, the URL change is rejected.
 - **Nothing the model reads, and nothing it sends back, may carry the
   key.** `AssistantRedactKey` blanks the turn's key in the question
   before it is shown or kept (`SendCurrentInput`), in every tool reply
@@ -3108,21 +3283,22 @@ Rules that are easy to get wrong here:
   user's own message, which is what unlocks notes, bookmarks and tab
   switches, so `PrintableStep` removes the `##` that would hide part of
   a button label.
-- **One model list, two pickers.** The panel owns the
+- **One model editor, on the header pill.** The panel owns the
   `AssistantModelCatalog` and polls it in `Update()`, requesting a render
   while a lookup runs, since the app draws on demand. The header asks for
-  the saved endpoint each time the panel opens; the settings page asks when
-  the dialog opens, after Cancel, and after the URL or key changes.
-  Preferences keeps the Model field a text field and adds an arrow only
-  when this URL listed models; the arrow on the header pill opens the
-  same list, saved through `SettingsManager::SetActiveAssistantModel`,
-  and is dimmed mid-turn so one answer stays on one model. The model
-  name itself still opens Preferences. Both lists take their width from
-  `AssistantPanel::ModelNameWidth()`, which measures the names again only
-  when the catalog's `Revision()`, the font face, or the size changes, so
-  neither picker measures the list every frame. A turn pins its endpoint,
-  model, and key before any summary warmup, so Preferences edits cannot
-  move later rounds of that answer to another host.
+  models each time the panel opens and after a URL or key change is saved.
+  Clicking the model name opens a text field. Azure deployment ids usually
+  do not appear in a model list, and some servers do not answer it, so the
+  field stays free text. When this URL did list models, they are drawn
+  under the field and the arrow beside the name opens the same editor. A
+  pick, Enter, or closing the editor saves the name through
+  `SettingsManager::SetActiveAssistantModel`,
+  and the editor is refused mid-turn so one answer stays on one model.
+  The list's width comes from `AssistantPanel::ModelNameWidth()`, which
+  measures the names again only when the catalog's `Revision()`, the font
+  face, or the size changes. A turn pins its endpoint, model, and key
+  before any summary warmup, so a later edit cannot move the rest of that
+  answer to another host.
 
 ## 13. Remote / SSH and Profiler Launch UI
 
@@ -3185,8 +3361,19 @@ so a worker never sees a freed connection.
 
 Downloaded traces are cached under
 `{config}/remote_cache/<connection-and-path-hash>/<filename>`.
+`<filename>` is not the remote name as is: the server chooses that name
+(a directory listing, or a path scraped from profiler output), and on
+Windows `\`, `:` and a drive prefix in it are path syntax.
+`remote_cache_file_name` in `rocprofvis_utils.cpp` replaces path syntax and
+control characters on all platforms. Only on Windows, it also prefixes
+reserved device names with `_`, so `NUL.db` downloads as `_NUL.db`.
+`RemoteUri::GetLocalResultPathString()` is the only place a remote name
+becomes a local path. Do not join a remote name onto a local folder
+anywhere else.
 Permanent host-key trust uses the platform user's standard
-`.ssh/known_hosts`.
+`.ssh/known_hosts`, filed per host and port as OpenSSH does: the bare host
+for port 22 and `[host]:port` otherwise. Trusting a host appends that one
+entry without rewriting the file.
 
 ### 13.2 Profiler launch stack (`src/view/src/profiler/`)
 
@@ -3322,7 +3509,9 @@ connection-mode selector and SSH UI live in the dialog
 an `ExecutionCache` (lazy `FlattenToExecution` result + command
 preview, rebuilt on a dirty flag). `AppWindow::ShowProfilerLauncher()`
 lazily creates it; the only entry point is `File > Launch Profiler...`
-(`#ifdef ROCPROFVIS_ENABLE_PROFILER`). Closing the window **hides** it:
+(`#ifdef ROCPROFVIS_ENABLE_PROFILER`), hidden when
+`ProfilerLauncherDialog::IsAvailable()` is false (a non-Linux build without
+`ROCPROFVIS_ENABLE_REMOTE`, which has nowhere to launch). Closing the window **hides** it:
 the orchestrator and last-run console stay, `Update()` is still pumped
 every frame from `AppWindow`, and reopen lands on the configure screen
 so **View Last Run** / **View Run** still bind to that session. A new
@@ -3767,7 +3956,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Drive a virtualized table                     | Subclass `InfiniteScrollTable`                                                                 |
 | Pick a metric (Compute)                       | `QueryBuilder` + `KernelMetricTable::SetExternalQuery`                                         |
 | Display SOL / pinned compute metrics          | `MetricTable` / `PinnedMetricTable` / `MetricTableWidget`                                      |
-| Fetch data for ISA View                       | `PcSamplingRequestParams` + `DataProvider::FetchPcSampling`; extend `PcSamplingData` for new rendered fields |
+| Fetch data for ISA View                       | `DataProvider::FetchPcSampling` for kernel layers and `DataProvider::FetchWorkloadSourceSampling` for shared source sampling |
 | Add a bookmark or save view state             | The `Project` + `ProjectSetting` system, JSON keys in `rocprofvis_project.h`                   |
 | Save user-customizable layouts (Compute)      | `PresetComponent` + `PresetManager` + `PresetBrowser`                                          |
 | Save profiler launch profiles                 | `LaunchPresetManager` + `ProfilesDocument`                                                     |
@@ -4063,8 +4252,9 @@ All under `agenticprofiling/`, compiled only with
   reads. All but the last three answer from the tree loaded at trace
   open; `kernel_triage` and `get_metrics` go through
   `DataProvider::FetchMetrics` under `ASSISTANT_CLIENT_ID`, and
-  `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the
-  ISA View's slots. Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
+  `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the ISA
+  View's kernel request slots.
+  Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
   by default with Ask Optiq); the table is empty otherwise, and a compute
   tab is refused.
 - `run_analysis_script` -> `agenticprofiling/rocprofvis_ai_script_tools.cpp`
@@ -4164,7 +4354,10 @@ All under `agenticprofiling/`, compiled only with
   `compute/isa/rocprofvis_compute_code_widgets.h`.
 - `SamplingStateRenderer`, `HeaderTooltipText`, and static header renderer ->
   `compute/isa/rocprofvis_compute_sampling_state_renderer.h`.
-- `IsaDataBuilder` -> `compute/isa/rocprofvis_compute_isa_data.h`.
+- `IsaDataBuilder`, `IsaDataBuilder::SourceFrames`,
+  `IsaDataBuilder::SourceFramesByInstruction`,
+  `IsaDataBuilder::HighestSourceFrames` ->
+  `compute/isa/rocprofvis_compute_isa_data.h`.
 - `ComputeDataProvider`, `ComputeTableModel`, `ComputeTableCellModel`,
   `ComputePlotModel`, `ComputePlotAxisModel`, `ComputePlotSeriesModel`,
   `ComputeMetricModel` -> `compute/rocprofvis_compute_data_provider.h`.
@@ -4173,7 +4366,8 @@ All under `agenticprofiling/`, compiled only with
 - `AvailableMetrics`, `PcSampleState`, `PcSampleStallReason`,
   `PcSampleStallReasonLookup`, `PcSamplingLayerState`, `InstructionSourceLine`,
   `InstructionLine`, `KernelSymbol`, `CodeObjectStore`, `SourceLine`,
-  `SourceFile`, `PcSamplingData`, `KernelInfo`, `WorkloadInfo`,
+  `SourceFile`, `PcSamplingData`, `WorkloadSourceSamplingData`, `KernelInfo`,
+  `WorkloadInfo`,
   `MetricValue`, `MetricId`, `MetricIdHash`, `Point`, `ComputeTableInfo` ->
   `model/compute/rocprofvis_compute_model_types.h`.
 

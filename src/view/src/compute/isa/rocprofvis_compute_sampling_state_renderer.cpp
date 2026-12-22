@@ -33,6 +33,8 @@ struct SampleMetricPresentation
     const char* title;
     const char* isa_description;
     const char* source_description;
+    // Source lines showing the trace's stored whole-workload states.
+    const char* source_workload_description;
     const char* developer_information;
 };
 
@@ -49,7 +51,11 @@ get_sample_metric_presentation(SamplingStateRenderer::Metric metric)
         "Average across instructions mapped to this source line,\n"
         "weighted by sample count.\n"
         "Bar scale: 0-100%, independent of the hottest source line.",
+        "Wave occupancy (%) the profiler stored for this source line\n"
+        "across the whole workload.\n"
+        "Bar scale: 0-100%, independent of the hottest source line.",
         "DB: compute_pc_sample_state.wave_occupancy_percent\n"
+        "Whole-workload source lines: the stored value of the state owned by the line.\n"
         "ISA: group by instruction_uuid. Source: first primary mapping per instruction\n"
         "in the selected file; duplicate mappings and inline frames do not add weight.\n"
         "SUM(total_count * percent) / SUM(total_count), ignoring zero-sample states.\n"
@@ -67,7 +73,11 @@ get_sample_metric_presentation(SamplingStateRenderer::Metric metric)
         "Average across instructions mapped to this source line,\n"
         "weighted by sample count.\n"
         "Separate from issued/stalled sample shares; bar scale: 0-100%.",
+        "Active-thread percentage the profiler stored for this source line\n"
+        "across the whole workload.\n"
+        "Separate from issued/stalled sample shares; bar scale: 0-100%.",
         "DB: compute_pc_sample_state.active_thread_percent\n"
+        "Whole-workload source lines: the stored value of the state owned by the line.\n"
         "ISA: group by instruction_uuid. Source: first primary mapping per instruction\n"
         "in the selected file; duplicate mappings and inline frames do not add weight.\n"
         "SUM(total_count * percent) / SUM(total_count), ignoring zero-sample states.\n"
@@ -169,7 +179,7 @@ stall_reason_presentations_in_enum_order()
 static_assert(stall_reason_presentations_in_enum_order());
 
 constexpr HeaderTooltipText SAMPLING_STATE_HEADER_TOOLTIP{
-    nullptr,
+    "Samples for each ISA instruction in the selected kernel.",
     "DB: compute_pc_sample_state; group by instruction_uuid.\n"
     "T = SUM(total_count), I = SUM(issue_count), S = SUM(stall_count).\n"
     "H = MAX(T) across displayed instructions excluding invalid counts.\n"
@@ -191,10 +201,12 @@ constexpr HeaderTooltipText SAMPLING_STATE_HEADER_TOOLTIP{
 };
 
 constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
-    nullptr,
+    "Samples from the selected kernel mapped to each source line.",
     "DB: compute_pc_sample_state + compute_pc_sample_stall_reason and reason lookup.\n"
-    "Map instruction_uuid through compute_instruction_source_line (frame_index = 0).\n"
-    "Use the first mapping per instruction; include only the selected file's lines.\n"
+    "Map instruction_uuid through compute_instruction_source_line (highest "
+    "frame_index).\n"
+    "Equal indices keep the first mapping; include only the selected file's lines.\n"
+    "A highest frame with an unknown line number maps to no line.\n"
     "Sum total/issued/stalled counts and normalized reasons across mapped instructions.\n"
     "Normalize issued samples out of OTHER_WAIT per sample state before summing.\n"
     "T/I/S = line total/issued/stalled counts.\n"
@@ -206,6 +218,26 @@ constexpr HeaderTooltipText SOURCE_SAMPLING_STATE_HEADER_TOOLTIP{
     "Invalid counts do not set the scale or draw a bar.\n"
     "Missing counts propagate; any invalid contributing sample state invalidates the "
     "line.\n"
+    "Cell tooltip: count/T * 100 for Issued and each reason; zero denominator gives 0%.\n"
+    "Failed stall details retain total-only bars; failed sample loading disables the "
+    "column."
+};
+
+constexpr HeaderTooltipText SOURCE_WORKLOAD_SAMPLING_STATE_HEADER_TOOLTIP{
+    "Samples across the whole workload for each source line.",
+    "Turn on \"Aggregated mode\" to see samples from the selected kernel.\n"
+    "DB: compute_pc_sample_state rows owned by a source line (source_line_uuid),\n"
+    "with compute_pc_sample_stall_reason and the reason lookup.\n"
+    "The profiler stores one state per line, covering every kernel and every inline\n"
+    "frame on that line. Nothing is summed here; include only the selected file's "
+    "lines.\n"
+    "T/I/S = line total/issued/stalled counts.\n"
+    "H = hottest displayed source line excluding invalid counts.\n"
+    "R = line normalized reason total. Bar fractions: total T/H, issued I/H.\n"
+    "Each stall reason: (S/H) * reason_count / max(S, R).\n"
+    "Order: issued first; reasons by descending count, then ascending name.\n"
+    "Gray: unclassified stalls and progress; missing progress is neutral.\n"
+    "Invalid counts do not set the scale or draw a bar.\n"
     "Cell tooltip: count/T * 100 for Issued and each reason; zero denominator gives 0%.\n"
     "Failed stall details retain total-only bars; failed sample loading disables the "
     "column."
@@ -958,7 +990,7 @@ SamplingStateRenderer::RenderTableContextMenu()
     if(ImGui::TableBeginContextMenuPopup(table))
     {
         ImGui::TableDrawDefaultContextMenu(table, table->Flags);
-        if(m_load_state == LoadState::kFailed || m_load_state == LoadState::kTotalsOnly)
+        if(m_can_retry)
         {
             ImGui::Separator();
             retry = ImGui::MenuItem("Refetch sampling data");
@@ -981,16 +1013,29 @@ SamplingStateRenderer::RenderHeaders(int first_column, CodePane pane)
 void
 SamplingStateRenderer::RenderHeader(int column, Metric metric, CodePane pane)
 {
-    HeaderTooltipText tooltip = pane == CodePane::kSource
-                                    ? SOURCE_SAMPLING_STATE_HEADER_TOOLTIP
-                                    : SAMPLING_STATE_HEADER_TOOLTIP;
+    HeaderTooltipText tooltip = SAMPLING_STATE_HEADER_TOOLTIP;
+    if(pane == CodePane::kSource)
+    {
+        tooltip = SOURCE_SAMPLING_STATE_HEADER_TOOLTIP;
+    }
+    else if(pane == CodePane::kSourceWorkload)
+    {
+        tooltip = SOURCE_WORKLOAD_SAMPLING_STATE_HEADER_TOOLTIP;
+    }
     if(metric != Metric::kSamplingState)
     {
         const SampleMetricPresentation& presentation =
             get_sample_metric_presentation(metric);
-        tooltip = { pane == CodePane::kSource ? presentation.source_description
-                                              : presentation.isa_description,
-                    presentation.developer_information };
+        const char* description = presentation.isa_description;
+        if(pane == CodePane::kSource)
+        {
+            description = presentation.source_description;
+        }
+        else if(pane == CodePane::kSourceWorkload)
+        {
+            description = presentation.source_workload_description;
+        }
+        tooltip = { description, presentation.developer_information };
     }
     if(IsDisabled())
     {

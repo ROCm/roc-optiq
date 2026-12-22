@@ -124,6 +124,8 @@ typedef enum rocprofvis_controller_object_type_t
     kRPVControllerObjectTypePCSampling = 29,
     // Result of a Python analysis script
     kRPVControllerObjectTypeScriptResult = 30,
+    // Source sampling object owned by a compute workload
+    kRPVControllerObjectTypeWorkloadSourceSampling = 31,
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     // Remote connection object
     kRPVControllerObjectTypeRemoteConnection = 205,
@@ -909,6 +911,9 @@ typedef enum rocprofvis_event_data_category_enum_t
 
     // Event argument data
     kRocProfVisEventArgumentData,
+    // What the event did: launch dimensions, segment sizes, transfer sizes and
+    // addresses
+    kRocProfVisEventWorkloadData,
 
 } rocprofvis_event_data_category_enum_t;
 
@@ -971,6 +976,8 @@ typedef enum rocprofvis_controller_workload_properties_t : uint32_t
     kRPVControllerWorkloadKernelIndexed,
     kRPVControllerWorkloadKernelById,
     kRPVControllerWorkloadMemoryChartLayout,
+    // Borrowed workload source-sampling handle, using PC-sampling data properties.
+    kRPVControllerWorkloadSourceSampling,
     __kRPVControllerWorkloadPropertiesLast
 } rocprofvis_controller_workload_properties_t;
 
@@ -1076,6 +1083,10 @@ typedef enum rocprofvis_controller_pc_sampling_data_properties_t
     // Completed query groups remain readable after a later sampling query fails.
     kRPVControllerPCSamplingSampleStatesLoaded,
     kRPVControllerPCSamplingStallDetailsLoaded,
+
+    // Source line that owns a sample state, or 0 when an instruction owns it.
+    // Appended to preserve the numeric values of the properties above.
+    kRPVControllerPCSamplingPcSampleStateSourceLineUuid,
 
     __kRPVControllerPCSamplingPropertiesLast
 
@@ -1249,6 +1260,7 @@ typedef enum rocprofvis_controller_roofline_ceiling_bandwidth_type_t : uint32_t
     kRPVControllerRooflineCeilingTypeBandwidthL2,
     kRPVControllerRooflineCeilingTypeBandwidthL1,
     kRPVControllerRooflineCeilingTypeBandwidthLDS,
+    kRPVControllerRooflineCeilingTypeBandwidthL0,
     __KRPVControllerRooflineCeilingBandwidthTypeLast
 } rocprofvis_controller_roofline_ceiling_bandwidth_type_t;
 
@@ -1262,6 +1274,7 @@ typedef enum rocprofvis_controller_roofline_kernel_intensity_type_t : uint32_t
     kRPVControllerRooflineKernelIntensityTypeL2,
     kRPVControllerRooflineKernelIntensityTypeL1,
     kRPVControllerRooflineKernelIntensityTypeLDS,
+    kRPVControllerRooflineKernelIntensityTypeL0,
     __kRPVControllerRooflineKernelIntensityTypeLast,
 } rocprofvis_controller_roofline_kernel_intensity_type_t;
 

@@ -5,10 +5,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "model/compute/rocprofvis_compute_model_types.h"
@@ -147,13 +149,23 @@ public:
     };
     using GroupedStallReasonCounts = std::unordered_map<uint64_t, StallReasonCounts>;
 
-    // Owns normalized instruction sampling independently of source/ISA layer arrival.
+    // Which samples a source line shows.
+    enum class SourceSamplingScope : uint32_t
+    {
+        // States the trace stores per source line, covering the whole workload.
+        kWorkload,
+        // Instruction states of the current kernel, grouped by their highest frame.
+        kKernel
+    };
+
+    // Owns normalized sampling independently of source/ISA layer arrival.
     struct PreparedSamplingData
     {
-        std::unordered_map<uint64_t, SampleCounts> counts_by_instruction;
+        std::unordered_map<uint64_t, SampleCounts>  counts_by_instruction;
         std::unordered_map<uint64_t, SampleMetrics> metrics_by_instruction;
-        GroupedStallReasonCounts                   reasons_by_instruction;
-        std::unordered_map<uint64_t, std::string>  reason_text;
+        GroupedStallReasonCounts                    reasons_by_instruction;
+        std::unordered_map<uint64_t, std::string>    reason_text;
+        std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling;
     };
 
     struct SamplingRow
@@ -170,17 +182,20 @@ public:
         std::vector<StallReason> stall_reasons;
     };
 
+    using SourceFrames              = std::vector<InstructionSourceLine>;
+    using SourceFramesByInstruction = std::unordered_map<uint64_t, SourceFrames>;
+    using HighestSourceFrames       = std::unordered_map<uint64_t, InstructionSourceLine>;
+
     struct IsaRow : SamplingRow
     {
         std::string     instruction;
         std::string     instruction_type_name;
         InstructionKind instruction_kind = InstructionKind::kUnknown;
         // Byte offsets remain valid when rows and their owning strings move.
-        size_t      mnemonic_begin     = 0;
-        size_t      mnemonic_end       = 0;
-        uint64_t    code_object_offset = 0;
-        uint64_t    source_line_id     = 0;
-        uint64_t    source_file_id     = 0;
+        size_t       mnemonic_begin     = 0;
+        size_t       mnemonic_end       = 0;
+        uint64_t     code_object_offset = 0;
+        SourceFrames source_frames;
     };
 
     struct SourceRow : SamplingRow
@@ -191,20 +206,54 @@ public:
 
     [[nodiscard]] static std::vector<IsaRow> BuildInstructions(const PcSamplingData& data,
                                                                uint64_t code_object_uuid);
+    // Own every recorded frame, ordered from innermost to outermost by frame_index.
+    [[nodiscard]] static SourceFramesByInstruction BuildSourceLocations(
+        const PcSamplingData& data);
+    // Own only each instruction's highest frame, for callers that need no chain.
+    [[nodiscard]] static HighestSourceFrames BuildHighestSourceFrames(
+        const PcSamplingData& data);
+    // Returned pointers refer to frames and remain valid until that vector changes.
+    // Equal indices keep the first recorded mapping in every lookup. A highest
+    // frame with an unknown line (source_line_uuid 0) leaves the instruction unmapped.
+    [[nodiscard]] static const InstructionSourceLine* HighestSourceFrame(
+        const SourceFrames& frames);
+    [[nodiscard]] static const InstructionSourceLine* FindSourceFrame(
+        const SourceFrames& frames, uint64_t frame_index);
     static void UpdateSourceLocations(std::vector<IsaRow>&  rows,
                                       const PcSamplingData& data);
-    // Prepares owned counts and normalized reasons once for both panes.
-    [[nodiscard]] static PreparedSamplingData PrepareSampling(const PcSamplingData& data);
+    // Prepares the kernel's instruction sampling and shares the workload's snapshot.
+    [[nodiscard]] static PreparedSamplingData PrepareSampling(
+        const PcSamplingData& data,
+        std::shared_ptr<const PreparedWorkloadSamplingData> workload_sampling = {});
+    // Returns an empty pointer when the trace has no stored source-line states.
+    [[nodiscard]] static std::shared_ptr<const PreparedWorkloadSamplingData>
+    PrepareWorkloadSampling(const WorkloadSourceSamplingData& workload_data);
     // Updates row sampling and returns the largest usable instruction sample count.
     static uint64_t                             UpdateSampling(std::vector<IsaRow>&        rows,
                                                                const PreparedSamplingData& sampling);
+    // Files the current kernel's instructions reach through any inline frame.
+    [[nodiscard]] static std::unordered_set<uint64_t> BuildKernelSourceFiles(
+        const PcSamplingData& data);
     [[nodiscard]] static std::vector<SourceRow> BuildSourceLines(
-        const PcSamplingData& data, uint64_t source_file_uuid);
-    // Aggregates mapped instructions per line; returns the largest usable sample count.
-    static uint64_t UpdateSourceSampling(std::vector<SourceRow>&     rows,
-                                         const PcSamplingData&       data,
-                                         uint64_t                    source_file_uuid,
-                                         const PreparedSamplingData& sampling);
+        const std::vector<SourceFile>& source_files, uint64_t source_file_uuid);
+    // The scope the source pane can show: the workload scope needs stored
+    // source-line states, so a trace without them falls back to the kernel scope.
+    [[nodiscard]] static SourceSamplingScope ResolveSourceScope(
+        const PreparedSamplingData& sampling, SourceSamplingScope requested);
+    // Fills each line from the resolved scope: the stored whole-workload state,
+    // or the current kernel's mapped instructions aggregated per line. Returns
+    // the largest usable sample count.
+    static uint64_t UpdateSourceSampling(
+        std::vector<SourceRow>& rows, const PcSamplingData& data,
+        uint64_t source_file_uuid, const PreparedSamplingData& sampling,
+        SourceSamplingScope scope = SourceSamplingScope::kKernel);
+    // Samples of the file that have no line number, in the resolved scope: the
+    // stored states of its line-less rows, or the kernel's instructions whose
+    // highest frame points into the file without a line. No source row shows them.
+    [[nodiscard]] static SampleCounts SumUnattributedSourceSamples(
+        const PcSamplingData& data, const std::vector<SourceFile>& source_files,
+        uint64_t source_file_uuid,
+        const PreparedSamplingData& sampling, SourceSamplingScope scope);
     [[nodiscard]] static SamplingSummary SummarizeSampling(const SampleCounts& counts);
     [[nodiscard]] static StallReasonKind ResolveStallReasonKind(std::string_view text);
     [[nodiscard]] static const char*     GetStallReasonName(StallReasonKind kind);
@@ -217,19 +266,24 @@ public:
 private:
     static constexpr double MAX_PERCENTAGE = 100.0;
 
-    // Temporary lookup tables used by the corresponding layer update.
-    struct SourceLocation
-    {
-        uint64_t source_line_id = 0;
-        uint64_t source_file_id = 0;
-    };
+    // The owner ID of a state: its instruction or its source line.
+    using SampleStateOwner = uint64_t PcSampleState::*;
 
     struct SampleAggregation
     {
-        std::unordered_map<uint64_t, SampleCounts>         counts_by_instruction;
-        std::unordered_map<uint64_t, SampleMetrics>        metrics_by_instruction;
+        std::unordered_map<uint64_t, SampleCounts>         counts_by_owner;
+        std::unordered_map<uint64_t, SampleMetrics>        metrics_by_owner;
         std::unordered_map<uint64_t, const PcSampleState*> sample_state_by_uuid;
     };
+
+    struct SourceSampling
+    {
+        SampleCounts      counts{ 0, 0, 0 };
+        SampleMetrics     metrics;
+        StallReasonCounts reasons;
+        bool              has_samples = false;
+    };
+    using SourceSamplingByLine = std::unordered_map<uint64_t, SourceSampling>;
 
     static bool AddSampleCount(uint64_t& total, uint64_t count);
     static InstructionKind ResolveInstructionKind(std::string_view text);
@@ -252,31 +306,55 @@ private:
 
     static const CodeObjectStore* FindCodeObject(const PcSamplingData& data,
                                                  uint64_t              code_object_uuid);
-    static std::unordered_map<uint64_t, SourceLocation> BuildSourceLocations(
-        const PcSamplingData& data);
-    static SampleAggregation AggregateSampleCounts(const PcSamplingData& data);
+    // The one frame ordering shared by chain sorting and highest-frame selection.
+    static bool              IsLowerSourceFrame(const InstructionSourceLine& lhs,
+                                                const InstructionSourceLine& rhs);
+    static SampleAggregation AggregateSampleCounts(
+        const std::vector<PcSampleState>& states, SampleStateOwner owner);
     static std::unordered_map<uint64_t, std::string> BuildStallReasonText(
-        const PcSamplingData& data);
-    static GroupedStallReasonCounts BuildStallReasonCounts(
-        const PcSamplingData& data, const SampleAggregation& sample_aggregation,
-        const std::unordered_map<uint64_t, std::string>& reason_text);
+        const std::vector<PcSampleStallReasonLookup>& lookups);
     static GroupedStallReasonCounts GroupStallReasonCountsBySampleState(
-        const PcSamplingData& data);
+        const std::vector<PcSampleStallReason>& reasons, size_t state_count);
     static std::vector<uint64_t> FindOtherWaitLookupUuids(
         const std::unordered_map<uint64_t, std::string>& reason_text);
     static void RemoveIssuedSamplesFromOtherWait(
         const PcSampleState& state, const std::vector<uint64_t>& other_wait_lookup_uuids,
         StallReasonCounts& reason_counts);
-    static GroupedStallReasonCounts AggregateStallReasonCountsByInstruction(
-        GroupedStallReasonCounts     counts_by_sample_state,
-        const SampleAggregation&     sample_aggregation,
+    // Groups the reasons of the aggregated states by owner. States of the other
+    // owner are absent from the aggregation and are skipped.
+    static GroupedStallReasonCounts AggregateStallReasonCountsByOwner(
+        const GroupedStallReasonCounts& counts_by_sample_state,
+        const SampleAggregation& sample_aggregation, SampleStateOwner owner,
         const std::vector<uint64_t>& other_wait_lookup_uuids);
+    static SourceSamplingByLine AggregateKernelSourceSampling(
+        const std::vector<SourceRow>& rows, const PcSamplingData& data,
+        uint64_t source_file_uuid, const PreparedSamplingData& prepared);
+    static SourceSamplingByLine CollectWorkloadSourceSampling(
+        const std::vector<SourceRow>& rows, const PreparedWorkloadSamplingData& prepared);
+    static SampleCounts SumWorkloadUnattributedSamples(
+        const std::vector<SourceFile>& source_files, uint64_t source_file_uuid,
+        const PreparedWorkloadSamplingData& prepared);
+    static SampleCounts SumKernelUnattributedSamples(
+        const PcSamplingData& data, uint64_t source_file_uuid,
+        const PreparedSamplingData& prepared);
+    static uint64_t ApplySourceSampling(
+        std::vector<SourceRow>& rows, const SourceSamplingByLine& sampling_by_line,
+        const std::unordered_map<uint64_t, std::string>& reason_text);
     static std::vector<StallReason> BuildStallReasons(
         const StallReasonCounts&                         reason_counts,
         const std::unordered_map<uint64_t, std::string>& reason_text);
     static std::string ResolveStallReasonText(
         const std::unordered_map<uint64_t, std::string>& reason_text,
         uint64_t                                         lookup_uuid);
+};
+
+// Source-line counts, metrics, and normalized reasons shared across kernels.
+struct PreparedWorkloadSamplingData
+{
+    std::unordered_map<uint64_t, IsaDataBuilder::SampleCounts>  counts_by_source_line;
+    std::unordered_map<uint64_t, IsaDataBuilder::SampleMetrics> metrics_by_source_line;
+    IsaDataBuilder::GroupedStallReasonCounts                   reasons_by_source_line;
+    std::unordered_map<uint64_t, std::string>                   reason_text;
 };
 
 }  // namespace View

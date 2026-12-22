@@ -3,6 +3,7 @@
 
 #include "rocprofvis_ssh_uri.h"
 #include "../rocprofvis_settings_manager.h"
+#include "../rocprofvis_utils.h"
 #include "rocprofvis_core_string_utils.h"
 
 #include <cstdint>
@@ -35,6 +36,7 @@ namespace View
             std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(v));
             return buf;
         }
+
     }  // namespace
 
     RemoteUri::RemoteUri()
@@ -126,9 +128,7 @@ namespace View
     std::string
     RemoteUri::GetLocalResultPathString()
     {
-        std::string remote   = GetRemoteResultPathString();
-        auto        pos      = remote.rfind('/');
-        std::string filename = pos == std::string::npos ? remote : remote.substr(pos + 1);
+        std::string filename = remote_cache_file_name(GetRemoteResultPathString());
         std::string const& dest =
             SettingsManager::GetInstance().GetUserSettings().remote_cache_path;
         std::filesystem::path key_root =

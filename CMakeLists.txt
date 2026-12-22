@@ -8,9 +8,9 @@ project(${TARGET_NAME})
 
 # Define the version numbers
 set(PROJECT_VERSION_MAJOR 1)
-set(PROJECT_VERSION_MINOR 2)
+set(PROJECT_VERSION_MINOR 3)
 set(PROJECT_VERSION_PATCH 0)
-set(PROJECT_VERSION_BUILD 2)
+set(PROJECT_VERSION_BUILD 0)
 
 # Name and path of the icon font header
 set(ICON_HEADER ${CMAKE_SOURCE_DIR}/src/view/src/icons/rocprofvis_icon_data.h)
@@ -33,6 +33,9 @@ option(USE_NATIVE_FILE_DIALOG "Use the OS native file dialog instead of ImGui fi
 option(GLFW_LINK_STATIC "Link GLFW statically instead of dynamically" ON)
 option(BUILD_TESTING "Build the testing tree" ON)
 option(ROCPROFVIS_ENABLE_UI_TESTS "Build view-layer Dear ImGui UI tests" OFF)
+set(ROCPROFVIS_UI_TEST_BACKEND "auto" CACHE STRING
+    "Graphics backend the UI tests run with (auto, vulkan, opengl)")
+set_property(CACHE ROCPROFVIS_UI_TEST_BACKEND PROPERTY STRINGS auto vulkan opengl)
 
 # Umbrella switch for every in-development feature below. It only changes their
 # defaults, so an explicit -DROCPROFVIS_ENABLE_<X>=OFF still wins. The CI
@@ -49,9 +52,9 @@ endif()
 # release builds exclude their UI and dependent sources (for remote, also the
 # libssh2/mbedtls stack and its submodules). Remove an option and unwrap its
 # guards when the feature graduates.
-option(ROCPROFVIS_ENABLE_PROFILER "Build with in-app profiler launch support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
-option(ROCPROFVIS_ENABLE_REMOTE "Build with remote/SSH support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
-option(ROCPROFVIS_ENABLE_AGENTIC_PROFILING "Build with the Ask Optiq assistant (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
+option(ROCPROFVIS_ENABLE_PROFILER "Build with in-app profiler launch support (Tech Preview)" ON)
+option(ROCPROFVIS_ENABLE_REMOTE "Build with remote/SSH support (Tech Preview)" ON)
+option(ROCPROFVIS_ENABLE_AGENTIC_PROFILING "Build with the Ask Optiq assistant (Tech Preview)" ON)
 option(ROCPROFVIS_ENABLE_SCRIPTING "Build with embedded Python analysis scripts (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 # Only meaningful with scripting: downloads a pinned CPython and ships it with
 # the app. OFF builds against this machine's Python, which then only runs here.
@@ -63,7 +66,7 @@ cmake_dependent_option(ROCPROFVIS_ENABLE_VENDOR_PYTHON
 # traces. OFF compiles the compute tools out, and Ask Optiq turns a compute tab
 # away.
 cmake_dependent_option(ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-    "Let the Ask Optiq assistant read compute traces (in development)" ON
+    "Let the Ask Optiq assistant read compute traces (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT}
     "ROCPROFVIS_ENABLE_AGENTIC_PROFILING" OFF)
 
 # The two flags are independent: profiler launch builds without remote (the
@@ -75,12 +78,10 @@ cmake_dependent_option(ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
 option(ROCPROFVIS_ENABLE_TRACE_COMPARE "Build with trace comparison support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 option(ROCPROFVIS_MULTI_WINDOW "Build with multi-window support (in development)" ${ROCPROFVIS_EXPERIMENTAL_DEFAULT})
 
-# Deliberately NOT under the umbrella: the Hub is unstable (its system tests
-# abort with std::future_error and a filter error when it is on), and it clones
-# rocm-systems at configure time. Default OFF until it is stable; pass
-# -DROCPROFVIS_ENABLE_PROFILER_HUB=ON to build it, then move it under the
-# umbrella by defaulting it to ${ROCPROFVIS_EXPERIMENTAL_DEFAULT}.
-option(ROCPROFVIS_ENABLE_PROFILER_HUB "Build with Profiler Hub trace support (in development)" OFF)
+# TEMPORARY: gate the in-development Profiler Hub trace backend until it ships.
+# Default OFF so builds do not clone rocm-systems at configure time. Remove
+# this option and unwrap its guards when the feature graduates.
+option(ROCPROFVIS_ENABLE_PROFILER_HUB "Build with Profiler Hub trace support (in development)" ON)
 
 if(ROCPROFVIS_DEVELOPER_MODE)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DROCPROFVIS_DEVELOPER_MODE")
@@ -109,6 +110,9 @@ endif(ROCPROFVIS_ENABLE_TRACE_COMPARE)
 if(ROCPROFVIS_MULTI_WINDOW)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DROCPROFVIS_MULTI_WINDOW")
 endif(ROCPROFVIS_MULTI_WINDOW)
+if(ROCPROFVIS_ENABLE_PROFILER_HUB)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DROCPROFVIS_PROFILER_HUB_ENABLED")
+endif(ROCPROFVIS_ENABLE_PROFILER_HUB)
 
 # Set GLFW library type based on option
 if(GLFW_LINK_STATIC)
@@ -540,6 +544,16 @@ if(BUILD_TESTING)
     target_link_libraries(${ISA_DATA_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
     add_test(NAME ${ISA_DATA_TEST_NAME} COMMAND ${ISA_DATA_TEST_NAME})
 
+    # View utilities (time formatting, paths) are plain functions with no UI or trace.
+    set(UTILS_TEST_NAME ${TARGET_NAME}-utils-tests)
+    add_executable(${UTILS_TEST_NAME}
+        src/view/test/rocprofvis_utils_tests.cpp
+        src/view/src/rocprofvis_utils.cpp)
+    target_include_directories(${UTILS_TEST_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+    target_link_libraries(${UTILS_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
+    add_test(NAME ${UTILS_TEST_NAME} COMMAND ${UTILS_TEST_NAME})
+
     # Parsing is its own translation unit and does not call ImGui. The tests
     # also read text through MarkdownView and lay it out headless on Dear
     # ImGui's null backend.
@@ -632,7 +646,8 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     # against imgui_te (not the clean imgui). Uses test_main.cpp (the engine-wired copy of
     # main.cpp) so production main.cpp stays pristine and free of any test references.
     set(TEST_TARGET ${TARGET_NAME}-tests)
-    add_executable(${TEST_TARGET} ${APP_FILES} src/app/test/test_main.cpp ${VIEW_FILES} src/app/test/app_tests.cpp)
+    add_executable(${TEST_TARGET} ${APP_FILES} src/app/test/test_main.cpp ${VIEW_FILES}
+        src/app/test/app_tests.cpp src/app/test/rocprofvis_workload_source_sampling_tests.cpp)
     add_dependencies(${TEST_TARGET} generate_icon_header)
     add_dependencies(${TEST_TARGET} generate_memory_chart_layouts)
     target_compile_options(${TEST_TARGET} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
@@ -649,6 +664,7 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/icons
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/test
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/controller/tests
         ${Vulkan_INCLUDE_DIRS}
         ${Vulkan_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src/model/inc
@@ -661,6 +677,7 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     target_link_libraries(${TEST_TARGET} PRIVATE
         imgui_te
         imgui_test_engine
+        Catch2::Catch2
         implot
         glfw
         ${TARGET_NAME}-controller
@@ -683,10 +700,16 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     if(APPLE)
         target_link_libraries(${TEST_TARGET} PRIVATE "-framework AppKit")
     endif()
-    add_test(NAME roc-optiq-ui-tests-trace COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocpd-transpose.db")
+    add_test(NAME roc-optiq-ui-tests-trace COMMAND roc-optiq-tests --backend ${ROCPROFVIS_UI_TEST_BACKEND} --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocpd-transpose.db")
     set_tests_properties(roc-optiq-ui-tests-trace PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-trace PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    add_test(NAME roc-optiq-ui-tests-compute COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocprof_compute_23ed6f36.db")
+    # Drive compute selection and data loading without a window or graphics backend.
+    add_test(NAME roc-optiq-workload-source-sampling-tests
+        COMMAND ${TEST_TARGET} --run-workload-source-sampling-test)
+    set_tests_properties(roc-optiq-workload-source-sampling-tests PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "LOCALAPPDATA=${CMAKE_CURRENT_BINARY_DIR}/test-config;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config;HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config")
+    add_test(NAME roc-optiq-ui-tests-compute COMMAND roc-optiq-tests --backend ${ROCPROFVIS_UI_TEST_BACKEND} --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocprof_compute_23ed6f36.db")
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()

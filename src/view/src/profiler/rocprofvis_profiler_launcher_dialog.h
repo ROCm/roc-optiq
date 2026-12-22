@@ -44,6 +44,10 @@ public:
     ProfilerLauncherDialog(AppWindow* app_window);
     ~ProfilerLauncherDialog();
 
+    // False when this build has nowhere to launch: the ROCm profilers only run
+    // on Linux, and other hosts can only reach one over SSH.
+    static bool IsAvailable();
+
     void Show();
     void Render();
     void Update();

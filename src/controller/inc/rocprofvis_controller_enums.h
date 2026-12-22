@@ -734,8 +734,9 @@ typedef enum rocprofvis_controller_remote_status_t : uint32_t
     kRPVControllerSshDownloadProgress,
     kRPVControllerSshBrowsingProgress,
     kRPVControllerSshCancelled,
-    kRPVControllerSshFailed,
-    kRPVControllerSshCompleted
+    kRPVControllerSshFailedRecoverable,
+    kRPVControllerSshFailedUnrecoverable,
+    kRPVControllerSshCompleted,
 } rocprofvis_controller_remote_status_t;
 
 typedef enum rocprofvis_controller_remote_properties_t : uint32_t
@@ -783,6 +784,16 @@ typedef enum rocprofvis_controller_remote_properties_t : uint32_t
     kRPVControllerRemoteFileAttrs,
     // Absolute path of the browsed directory, resolved server-side (SFTP realpath)
     kRPVControllerRemoteResolvedPath,
+    // 1 while the connection's transport can carry another operation, 0 once it
+    // has failed. Independent of kRPVControllerRemoteStatus, so an operation that
+    // ended as cancelled can still report that its connection died.
+    kRPVControllerRemoteConnectionReusable,
+    // 1 while a controller job is using the connection's SSH session, including
+    // a remote profiler run, which the UI does not see as one of its operations.
+    kRPVControllerRemoteConnectionBusy,
+    // 1 while the connection's socket and SSH session are open, 0 before it has
+    // connected and once it has been closed.
+    kRPVControllerRemoteConnectionOpen,
     __kRPVControllerRemotePropertiesLast
 }rocprofvis_controller_remote_properties_t;
 

@@ -179,8 +179,12 @@ RemoteFileBrowser::Open(const std::string& seed_path, PickMode mode,
 
     // Fresh browsing session: reset navigation, filter and selection state, then
     // seed the initial directory from the seed path's parent (or the remote home
-    // when empty).
-    m_orchestrator.reset();
+    // when empty). An idle orchestrator is kept so its authenticated session
+    // (e.g. one handed in through SetSession) lists the first folder.
+    if (m_orchestrator && m_orchestrator->IsRunning())
+    {
+        m_orchestrator.reset();
+    }
     m_history_back.clear();
     m_history_forward.clear();
     m_remote_file_filter.clear();
@@ -268,22 +272,56 @@ RemoteFileBrowser::CommitPath(const std::string& path)
     {
         m_on_pick(path);
     }
-    m_orchestrator.reset();
+    // An idle orchestrator is kept so its authenticated session can be taken
+    // over through TakeSession().
+    if (m_orchestrator && m_orchestrator->IsRunning())
+    {
+        m_orchestrator.reset();
+    }
+    HandBackAuthModal();
     m_browser_busy                 = false;
     m_should_close_browser_popup   = true;
     m_show_remote_filesystem_popup = false;
 }
 
-std::unique_ptr<RemoteTraceOrchestrator>
-RemoteFileBrowser::TakeSession()
+void
+RemoteFileBrowser::HandBackAuthModal()
 {
-    // Its prompts were drawn nested in this modal; the new owner relies on the
-    // centralized path again.
     if (m_orchestrator && m_orchestrator->GetSession())
     {
         m_orchestrator->GetSession()->SetAuthModalSelfManaged(false);
     }
+}
+
+std::unique_ptr<RemoteTraceOrchestrator>
+RemoteFileBrowser::TakeOrchestrator()
+{
+    HandBackAuthModal();
     return std::move(m_orchestrator);
+}
+
+std::unique_ptr<SshSession>
+RemoteFileBrowser::TakeSession()
+{
+    std::unique_ptr<SshSession> session;
+    if (m_orchestrator)
+    {
+        session = m_orchestrator->TakeSession();
+    }
+    // Its prompts were drawn nested in this modal; the new owner relies on the
+    // centralized path again.
+    if (session)
+    {
+        session->SetAuthModalSelfManaged(false);
+    }
+    return session;
+}
+
+bool
+RemoteFileBrowser::SetSession(std::unique_ptr<SshSession> session)
+{
+    EnsureBrowseOrchestrator();
+    return m_orchestrator->SetSession(std::move(session));
 }
 
 void
@@ -295,7 +333,11 @@ RemoteFileBrowser::SetConnectionAction(std::function<void()> action)
 void
 RemoteFileBrowser::CloseForConnectionChange()
 {
-    m_orchestrator.reset();
+    if (m_orchestrator && m_orchestrator->IsRunning())
+    {
+        m_orchestrator.reset();
+    }
+    HandBackAuthModal();
     m_browser_busy                 = false;
     m_should_close_browser_popup   = true;
     m_show_remote_filesystem_popup = false;
@@ -578,12 +620,6 @@ void RemoteFileBrowser::Render()
             }
             if (nav_button(ICON_ARROWS_CYCLE, "Refresh", !busy))
             {
-                // A failed listing keeps the connection, so refresh over a new
-                // one in case the connection is what failed.
-                if (m_orchestrator && m_orchestrator->HasFailed())
-                {
-                    m_orchestrator.reset();
-                }
                 NavigateBrowserTo(m_browser_dir, false);
             }
             if (nav_button(ICON_HOME, "Home", !busy))
@@ -813,7 +849,7 @@ void RemoteFileBrowser::Render()
 
             const bool  show_connect = !connecting && static_cast<bool>(m_connection_action);
             const bool  show_retry   = !connecting && has_host;
-            const float button_w     = 140.0f;
+            const float button_w     = ImGui::CalcTextSize("Edit Connection").x + 2.0f * style.FramePadding.x;
             const float buttons_w =
                 (show_connect ? button_w : 0.0f) + (show_retry ? button_w : 0.0f) +
                 ((show_connect && show_retry) ? style.ItemSpacing.x : 0.0f);
@@ -844,7 +880,7 @@ void RemoteFileBrowser::Render()
                 {
                     ImGui::SetCursorPosX(std::max(0.0f, (avail.x - buttons_w) * 0.5f));
                     if (show_connect &&
-                        AccentButton(has_host ? "Edit Connection..." : "Connect...",
+                        AccentButton(has_host ? "Edit Connection" : "Connect",
                                      ImVec2(button_w, 0.0f), &settings))
                     {
                         CloseForConnectionChange();
@@ -855,9 +891,12 @@ void RemoteFileBrowser::Render()
                     }
                     if (show_retry && ImGui::Button("Retry", ImVec2(button_w, 0.0f)))
                     {
-                        // Start over on a new connection, in case the old one is
-                        // what failed.
-                        m_orchestrator.reset();
+                        // Start over on a new connection only when there is no
+                        // signed-in one; a signed-in session lists again.
+                        if (m_orchestrator && !m_orchestrator->IsAuthenticated())
+                        {
+                            m_orchestrator.reset();
+                        }
                         NavigateBrowserTo(m_start_dir, false);
                     }
                 }
@@ -1227,7 +1266,11 @@ void RemoteFileBrowser::Render()
 
         if (ImGui::Button("Cancel", ImVec2(button_width, 0)))
         {
-            m_orchestrator.reset();
+            if (m_orchestrator && m_orchestrator->IsRunning())
+            {
+                m_orchestrator.reset();
+            }
+            HandBackAuthModal();
             m_browser_busy = false;
             ImGui::CloseCurrentPopup();
             m_show_remote_filesystem_popup = false;

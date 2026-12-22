@@ -637,6 +637,34 @@ rocprofvis_result_t rocprofvis_controller_remote_connect_async(
     return error;
 }
 
+rocprofvis_result_t rocprofvis_controller_remote_keepalive_async(
+    rocprofvis_controller_future_t* future,
+    rocprofvis_controller_connection_t* connection)
+{
+    rocprofvis_result_t error = kRocProfVisResultInvalidArgument;
+    RocProfVis::Controller::FutureRef future_ref(future);
+    RocProfVis::Controller::ConnectionRef connection_ref(connection);
+    if (future_ref.IsValid() && connection_ref.IsValid())
+    {
+        error = RocProfVis::Controller::Remote::AsyncKeepAlive(*future_ref, *connection_ref);
+    }
+    return error;
+}
+
+rocprofvis_result_t rocprofvis_controller_remote_disconnect_async(
+    rocprofvis_controller_future_t* future,
+    rocprofvis_controller_connection_t* connection)
+{
+    rocprofvis_result_t error = kRocProfVisResultInvalidArgument;
+    RocProfVis::Controller::FutureRef future_ref(future);
+    RocProfVis::Controller::ConnectionRef connection_ref(connection);
+    if (future_ref.IsValid() && connection_ref.IsValid())
+    {
+        error = RocProfVis::Controller::Remote::AsyncDisconnect(*future_ref, *connection_ref);
+    }
+    return error;
+}
+
 rocprofvis_result_t rocprofvis_controller_remote_authenticate_async(
     rocprofvis_controller_future_t* future,
     rocprofvis_controller_connection_t* connection,

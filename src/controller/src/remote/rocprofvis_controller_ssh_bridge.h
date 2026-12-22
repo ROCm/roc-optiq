@@ -8,6 +8,7 @@
 #include "rocprofvis_c_interface.h"
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <condition_variable>
@@ -58,6 +59,23 @@ public:
     // Actions (called by SSH layer)
     void AddStdOut(const char* buffer, uint64_t count);
     void SaveError(const std::string& err);
+    // As SaveError, but latches kRPVControllerSshFailedUnrecoverable: the connection
+    // itself failed, not just the operation.
+    void SaveUnrecoverableError(const std::string& err);
+    // Records a transport failure without touching the status or error, for
+    // failures found while an operation is already ending, such as a cancel.
+    void MarkUnreusable();
+    // Re-arms reusability for a freshly initialised libssh2 session.
+    void MarkReusable();
+    // False once the transport has failed, for the rest of the libssh2
+    // session's life. Neither status updates nor Reset() clear it.
+    bool IsReusable();
+    // Claims the connection for one job's use of its libssh2 session, which is
+    // not safe to use from two threads at once. Waits up to `timeout` for a job
+    // that is still letting go; false when the connection stays claimed.
+    // Reset() does not release a claim.
+    bool TryClaim(std::chrono::milliseconds timeout);
+    void ReleaseClaim();
     void SetFileStat(std::string name, uint64_t size, uint64_t time, uint64_t downloaded);
     void SetDownloaded(uint64_t size);
     void SetFileInfo(std::string name, uint64_t size, uint64_t time, uint64_t attrs);
@@ -91,6 +109,9 @@ private:
     std::mutex                                           m_mutex;
     std::condition_variable                              m_worker_cv;
     bool                                                 m_cancelled = false;
+    bool                                                 m_reusable = true;
+    bool                                                 m_claimed  = false;
+    std::condition_variable                              m_claim_cv;
     std::optional<std::vector<std::string>>              m_prompt_responses;
     std::optional<HostKeyDecision>                       m_hostkey_decision;
 };

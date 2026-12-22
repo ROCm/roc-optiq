@@ -46,7 +46,53 @@ void SshBridge::SaveError(const std::string& err)
     std::lock_guard<std::mutex> lock(m_mutex);
     m_error_str = err;
     // Latch the terminal failure status so it cannot be missed.
-    m_ssh_status = kRPVControllerSshFailed;
+    m_ssh_status = kRPVControllerSshFailedRecoverable;
+}
+
+void SshBridge::SaveUnrecoverableError(const std::string& err)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_error_str  = err;
+    m_reusable   = false;
+    m_ssh_status = kRPVControllerSshFailedUnrecoverable;
+}
+
+void SshBridge::MarkUnreusable()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_reusable = false;
+}
+
+void SshBridge::MarkReusable()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_reusable = true;
+}
+
+bool SshBridge::IsReusable()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_reusable;
+}
+
+bool SshBridge::TryClaim(std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (!m_claim_cv.wait_for(lock, timeout, [this]() { return !m_claimed; }))
+    {
+        return false;
+    }
+    m_claimed = true;
+    return true;
+}
+
+void SshBridge::ReleaseClaim()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_claimed = false;
+    }
+    m_claim_cv.notify_all();
 }
 
 void SshBridge::Clear()
@@ -180,6 +226,14 @@ rocprofvis_result_t SshBridge::GetUInt64(
             // waiters are woken by SubmitPromptResponses/SubmitHostKeyDecision/
             // Cancel, not by this read.
             *value = m_ssh_status.load();
+            return kRocProfVisResultSuccess;
+
+        case kRPVControllerRemoteConnectionReusable:
+            *value = m_reusable ? 1 : 0;
+            return kRocProfVisResultSuccess;
+
+        case kRPVControllerRemoteConnectionBusy:
+            *value = m_claimed ? 1 : 0;
             return kRocProfVisResultSuccess;
 
         case kRPVControllerRemoteUserPromptType:

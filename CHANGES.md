@@ -44,6 +44,7 @@ These features are in progress and available for preview only (build from source
 - Fixed empty filtered tables displaying incorrectly.
 - Fixed unknown saved hotkeys and hotkey restoration after cancelling Preferences.
 - Fixed ISA View source correlation for inlined code.
+- Fixed repeated ISA View source-sampling queries when switching kernels in the same workload.
 - Fixed several profiler launch, remote download, and Ask Optiq reliability issues.
 
 ## ROCm Optiq 1.2.0

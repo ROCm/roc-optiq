@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_controller_kernel.h"
+#include "rocprofvis_controller_workload.h"
 
 namespace RocProfVis
 {
@@ -151,7 +152,15 @@ rocprofvis_result_t Kernel::SetUInt64(rocprofvis_property_t property, uint64_t i
     {
         case kRPVControllerKernelId:
         {
-            m_id = (uint32_t)value;
+            const uint32_t id = static_cast<uint32_t>(value);
+            if(id != m_id)
+            {
+                m_id = id;
+                if(m_workload)
+                {
+                    m_workload->RebuildKernelIndex();
+                }
+            }
             result = kRocProfVisResultSuccess;
             break;
         }

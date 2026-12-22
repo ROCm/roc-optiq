@@ -67,7 +67,11 @@ public:
                                   size_t count);
 
     void SetupColumns();
-    void SetLoadState(LoadState state) { m_load_state = state; }
+    void SetLoadState(LoadState state, bool can_retry)
+    {
+        m_load_state = state;
+        m_can_retry  = can_retry;
+    }
     // Extends the native column menu; returns whether sampling should be retried.
     [[nodiscard]] bool RenderTableContextMenu();
     void               RenderHeaders(int first_column, CodePane pane = CodePane::kIsa);
@@ -138,6 +142,7 @@ private:
 
     SettingsManager& m_settings;
     LoadState        m_load_state = LoadState::kReady;
+    bool             m_can_retry  = false;
 };
 
 }  // namespace View

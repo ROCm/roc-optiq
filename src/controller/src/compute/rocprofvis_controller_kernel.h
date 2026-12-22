@@ -13,6 +13,8 @@ namespace RocProfVis
 namespace Controller
 {
 
+class Workload;
+
 class Kernel : public Handle
 {
 public:
@@ -32,6 +34,9 @@ public:
     bool QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocprofvis_property_t& property, rocprofvis_controller_primitive_type_t& type) const;
 
 private:
+    friend class Workload;
+
+    Workload* m_workload = nullptr;
     uint32_t m_id;
     std::string m_name;
     uint64_t m_invocation_count;

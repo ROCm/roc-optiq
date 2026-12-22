@@ -6,10 +6,8 @@ root: index
 subtrees:
 
 - entries:
-    - file: release-notes.rst
-      title: Release notes
-
-  entries:
+  - file: release-notes.rst
+    title: Release notes
   - file: what-is-optiq.rst
     title: What is ROCm Optiq?
 

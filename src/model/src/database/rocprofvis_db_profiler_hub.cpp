@@ -516,6 +516,12 @@ ProfilerHub::ProcessTrack(rocprofvis_dm_track_params_t& track_params)
         else if(GpuAndPMCTracks(track_params.track_indentifiers.category))
         {
             if(CachedTables(db_instance->GuidIndex())
+                ->PopulateTrackExtendedDataTemplate(
+                    this, db_instance->GuidIndex(), "Process",
+                    track_params.track_indentifiers.process_id) !=
+                kRocProfVisDmResultSuccess)
+                return kRocProfVisDmResultUnknownError;
+            if(CachedTables(db_instance->GuidIndex())
                    ->PopulateTrackExtendedDataTemplate(
                        this, db_instance->GuidIndex(), "Agent",
                        track_params.track_indentifiers.id[TRACK_ID_AGENT]) !=
@@ -545,7 +551,6 @@ ProfilerHub::ProcessTrack(rocprofvis_dm_track_params_t& track_params)
             }
             else
             {
-                if(track_params.track_indentifiers.id[TRACK_ID_QUEUE] > 0)
                     if(CachedTables(db_instance->GuidIndex())
                            ->PopulateTrackExtendedDataTemplate(
                                this, db_instance->GuidIndex(), "PMC",

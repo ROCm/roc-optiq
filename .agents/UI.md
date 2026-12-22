@@ -909,16 +909,20 @@ is not saved under the name the user picked for their own script.
 it is unit tested on its own (`src/view/test/rocprofvis_syntax_highlighter_tests.cpp`).
 
 - `syntax_language_from_path(path)` picks the `SyntaxLanguage` from the file
-  extension. C and C++ (with HIP and CUDA names) are supported; anything else
-  is `kPlainText` and yields no spans.
-- Pass lines in file order. Block comments, raw strings, and backslash
-  continuations carry over to the next line. Call `Reset()` at a gap.
+  extension. C, C++ (with HIP and CUDA names), OpenCL C, and Fortran are
+  supported; anything else is `kPlainText` and yields no spans. The C family
+  shares one scanner. Fortran has its own, for both the free (`.f90`) and the
+  fixed (`.f`) layout.
+- Pass lines in file order. Block comments, strings, and continued lines carry
+  over to the next line. Call `Reset()` at a gap.
 - Highlight when the text loads and keep the spans, not once per frame. Resolve
   colors while drawing with `SettingsManager::GetSyntaxColor(token)`, so a theme
   change needs no rebuild. The palette is the `kSyntax*` entries in `Colors`.
 - Draw one-line text with `CopyableTextUnformatted` and its color ranges.
-- It is a lexer: user-defined types keep the normal text color, and any other
-  name followed by `(` is colored as a function.
+- It is a lexer: user-defined types keep the normal text color. In the C family
+  any other name followed by `(` is colored as a function. In Fortran that could
+  be an array, so only built-ins, `hip*` and `omp_*` names, and names after
+  `call`, `function`, or `subroutine` are.
 
 ---
 

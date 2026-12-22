@@ -40,6 +40,20 @@ highlight_cpp(std::string_view line)
     return highlight(highlighter, line);
 }
 
+static Tokens
+highlight_fortran(std::string_view line)
+{
+    SyntaxHighlighter highlighter(SyntaxLanguage::kFortran);
+    return highlight(highlighter, line);
+}
+
+static Tokens
+highlight_fixed(std::string_view line)
+{
+    SyntaxHighlighter highlighter(SyntaxLanguage::kFortranFixed);
+    return highlight(highlighter, line);
+}
+
 TEST_CASE("Languages are picked from the file extension", "[syntax]")
 {
     CHECK(syntax_language_from_path("kernel.c") == SyntaxLanguage::kC);
@@ -47,7 +61,12 @@ TEST_CASE("Languages are picked from the file extension", "[syntax]")
     CHECK(syntax_language_from_path("C:\\src\\Kernel.HIP") == SyntaxLanguage::kCpp);
     CHECK(syntax_language_from_path("kernel.C") == SyntaxLanguage::kCpp);
     CHECK(syntax_language_from_path("vector.h") == SyntaxLanguage::kCpp);
-    CHECK(syntax_language_from_path("kernel.f90") == SyntaxLanguage::kPlainText);
+    CHECK(syntax_language_from_path("kernel.cl") == SyntaxLanguage::kOpenCl);
+    CHECK(syntax_language_from_path("solver.f90") == SyntaxLanguage::kFortran);
+    CHECK(syntax_language_from_path("solver.F90") == SyntaxLanguage::kFortran);
+    CHECK(syntax_language_from_path("solver.f") == SyntaxLanguage::kFortranFixed);
+    CHECK(syntax_language_from_path("solver.FOR") == SyntaxLanguage::kFortranFixed);
+    CHECK(syntax_language_from_path("kernel.py") == SyntaxLanguage::kPlainText);
     CHECK(syntax_language_from_path("/src.cpp/Makefile") == SyntaxLanguage::kPlainText);
     CHECK(syntax_language_from_path("kernel.") == SyntaxLanguage::kPlainText);
     CHECK(syntax_language_from_path("") == SyntaxLanguage::kPlainText);
@@ -206,4 +225,204 @@ TEST_CASE("Unusual bytes are left alone", "[syntax]")
     CHECK(highlight_cpp("\xCE\xB1 = 1") == Tokens{ { "1", Token::kNumber } });
     CHECK(highlight_cpp(std::string_view("a\0b 1", 5)) ==
           Tokens{ { "1", Token::kNumber } });
+}
+
+TEST_CASE("OpenCL C adds its qualifiers and wider vectors to C", "[syntax][opencl]")
+{
+    SyntaxHighlighter highlighter(SyntaxLanguage::kOpenCl);
+    CHECK(highlight(highlighter, "__kernel void add(__global const float16* a)") ==
+          Tokens{ { "__kernel", Token::kGpuQualifier },
+                  { "void", Token::kType },
+                  { "add", Token::kFunction },
+                  { "__global", Token::kGpuQualifier },
+                  { "const", Token::kKeyword },
+                  { "float16", Token::kType } });
+    CHECK(highlight(highlighter, "size_t i = get_global_id(0);") ==
+          Tokens{ { "size_t", Token::kType },
+                  { "get_global_id", Token::kGpuQualifier },
+                  { "0", Token::kNumber } });
+    CHECK(highlight(highlighter, "local half8 image2d_t uint2") ==
+          Tokens{ { "local", Token::kGpuQualifier },
+                  { "half8", Token::kType },
+                  { "image2d_t", Token::kType },
+                  { "uint2", Token::kType } });
+    CHECK(highlight(highlighter, "float5 class threadIdx").empty());
+    CHECK(highlight(highlighter, "/* open") == Tokens{ { "/* open", Token::kComment } });
+    CHECK(highlight(highlighter, "*/") == Tokens{ { "*/", Token::kComment } });
+    // The bare names are ordinary in C++.
+    CHECK(highlight_cpp("kernel local float16").empty());
+}
+
+TEST_CASE("Fortran ignores case", "[syntax][fortran]")
+{
+    for(const std::string word : { "do", "DO", "Do", "EndDo" })
+    {
+        CAPTURE(word);
+        CHECK(highlight_fortran(word) == Tokens{ { word, Token::kKeyword } });
+    }
+    CHECK(highlight_fortran("REAL(Real64), INTENT(IN) :: x(n) ! input") ==
+          Tokens{ { "REAL", Token::kType },
+                  { "Real64", Token::kType },
+                  { "INTENT", Token::kKeyword },
+                  { "IN", Token::kKeyword },
+                  { "! input", Token::kComment } });
+}
+
+TEST_CASE("Fortran calls are told apart from array elements", "[syntax][fortran]")
+{
+    CHECK(highlight_fortran("a(i) = b(i) + sqrt(c(i))") ==
+          Tokens{ { "sqrt", Token::kFunction } });
+    CHECK(highlight_fortran("call saxpy(n, x)") ==
+          Tokens{ { "call", Token::kKeyword }, { "saxpy", Token::kFunction } });
+    CHECK(highlight_fortran("call grid%level%update(x)") ==
+          Tokens{ { "call", Token::kKeyword }, { "update", Token::kFunction } });
+    CHECK(highlight_fortran("end subroutine saxpy") ==
+          Tokens{ { "end", Token::kKeyword },
+                  { "subroutine", Token::kKeyword },
+                  { "saxpy", Token::kFunction } });
+    CHECK(highlight_fortran("pure function norm(x) result(y)") ==
+          Tokens{ { "pure", Token::kKeyword },
+                  { "function", Token::kKeyword },
+                  { "norm", Token::kFunction },
+                  { "result", Token::kKeyword } });
+    CHECK(highlight_fortran("stat = hipMalloc(p) + omp_get_wtime()") ==
+          Tokens{ { "hipMalloc", Token::kFunction },
+                  { "omp_get_wtime", Token::kFunction } });
+}
+
+TEST_CASE("Fortran names may be spelled like keywords", "[syntax][fortran]")
+{
+    CHECK(highlight_fortran("data(i) = value + target(j)").empty());
+    CHECK(highlight_fortran("result(i) = x%type + size").empty());
+    CHECK(highlight_fortran("if = 1; in(i) = out(i)") ==
+          Tokens{ { "1", Token::kNumber } });
+    CHECK(highlight_fortran("integer, value, target :: data") ==
+          Tokens{ { "integer", Token::kType },
+                  { "value", Token::kKeyword },
+                  { "target", Token::kKeyword } });
+    CHECK(highlight_fortran("data x /1/") ==
+          Tokens{ { "data", Token::kKeyword }, { "1", Token::kNumber } });
+    CHECK(highlight_fortran("if (bad) error stop") ==
+          Tokens{ { "if", Token::kKeyword },
+                  { "error", Token::kKeyword },
+                  { "stop", Token::kKeyword } });
+}
+
+TEST_CASE("A continued Fortran line is not a new statement", "[syntax][fortran]")
+{
+    SyntaxHighlighter free_form(SyntaxLanguage::kFortran);
+    CHECK(highlight(free_form, "call & ! why") ==
+          Tokens{ { "call", Token::kKeyword }, { "! why", Token::kComment } });
+    CHECK(highlight(free_form, "  copy(n, &") == Tokens{ { "copy", Token::kFunction } });
+    CHECK(highlight(free_form, "  ! note") == Tokens{ { "! note", Token::kComment } });
+    CHECK(highlight(free_form, "  data, value)").empty());
+    CHECK(highlight(free_form, "data x") == Tokens{ { "data", Token::kKeyword } });
+
+    SyntaxHighlighter fixed_form(SyntaxLanguage::kFortranFixed);
+    CHECK(highlight(fixed_form, "      call copy(n,") ==
+          Tokens{ { "call", Token::kKeyword }, { "copy", Token::kFunction } });
+    CHECK(highlight(fixed_form, "     & data, value)").empty());
+    CHECK(highlight(fixed_form, "      data x") == Tokens{ { "data", Token::kKeyword } });
+}
+
+TEST_CASE("Fortran numbers stop at dotted operators", "[syntax][fortran]")
+{
+    for(const std::string number :
+        { "42", "1.", ".5", "1.0d0", "1.e-3_dp", "2D+4", "3_int64" })
+    {
+        CAPTURE(number);
+        CHECK(highlight_fortran("x=" + number + "*y") ==
+              Tokens{ { number, Token::kNumber } });
+    }
+    CHECK(highlight_fortran("i.eq.1.AND.j.ne.2..or..true.") ==
+          Tokens{ { ".eq.", Token::kKeyword },
+                  { "1", Token::kNumber },
+                  { ".AND.", Token::kKeyword },
+                  { ".ne.", Token::kKeyword },
+                  { "2.", Token::kNumber },
+                  { ".or.", Token::kKeyword },
+                  { ".true.", Token::kKeyword } });
+    CHECK(highlight_fortran("a .cross. b").empty());
+}
+
+TEST_CASE("Fortran strings double their quotes and ignore backslashes",
+          "[syntax][fortran]")
+{
+    CHECK(highlight_fortran(R"(print *, 'don''t ! \', "it's" // s)") ==
+          Tokens{ { "print", Token::kKeyword },
+                  { R"('don''t ! \')", Token::kString },
+                  { R"("it's")", Token::kString } });
+
+    SyntaxHighlighter highlighter(SyntaxLanguage::kFortran);
+    CHECK(highlight(highlighter, "s = 'one & ") ==
+          Tokens{ { "'one & ", Token::kString } });
+    CHECK(highlight(highlighter, "  ! between") ==
+          Tokens{ { "! between", Token::kComment } });
+    CHECK(highlight(highlighter, "").empty());
+    CHECK(highlight(highlighter, "  &two' // 'x'") ==
+          Tokens{ { "&two'", Token::kString }, { "'x'", Token::kString } });
+    CHECK(highlight(highlighter, "s = 'open") == Tokens{ { "'open", Token::kString } });
+    CHECK(highlight(highlighter, "return") == Tokens{ { "return", Token::kKeyword } });
+
+    highlighter.HighlightLine("s = 'one &");
+    highlighter.Reset();
+    CHECK(highlight(highlighter, "return") == Tokens{ { "return", Token::kKeyword } });
+}
+
+TEST_CASE("Fortran compiler directives are not comments", "[syntax][fortran]")
+{
+    CHECK(highlight_fortran("  !$omp target teams map(to: x) ! offload") ==
+          Tokens{ { "!$omp target teams map(to: x) ", Token::kPreprocessor },
+                  { "! offload", Token::kComment } });
+    CHECK(highlight_fortran("!$OMP& private(i)") ==
+          Tokens{ { "!$OMP& private(i)", Token::kPreprocessor } });
+    CHECK(highlight_fortran("!DIR$ IVDEP") ==
+          Tokens{ { "!DIR$ IVDEP", Token::kPreprocessor } });
+    CHECK(highlight_fortran("!$Id: solver.f90 $") ==
+          Tokens{ { "!$Id: solver.f90 $", Token::kComment } });
+    CHECK(highlight_fortran("x = 1 !$omp") ==
+          Tokens{ { "1", Token::kNumber }, { "!$omp", Token::kComment } });
+    CHECK(highlight_fixed("c$omp parallel do") ==
+          Tokens{ { "c$omp parallel do", Token::kPreprocessor } });
+    CHECK(highlight_fortran("#ifdef USE_GPU") ==
+          Tokens{ { "#ifdef", Token::kPreprocessor } });
+}
+
+TEST_CASE("Fixed-form Fortran gives meaning to columns", "[syntax][fortran]")
+{
+    for(const std::string line : { "c call me", "C call", "* call", "! call" })
+    {
+        CAPTURE(line);
+        CHECK(highlight_fixed(line) == Tokens{ { line, Token::kComment } });
+    }
+    CHECK(highlight_fortran("c = 1") == Tokens{ { "1", Token::kNumber } });
+    CHECK(highlight_fixed("   10 continue") ==
+          Tokens{ { "10", Token::kNumber }, { "continue", Token::kKeyword } });
+    // The mark in the sixth column is not code, whatever it is.
+    CHECK(highlight_fixed("     1 return") == Tokens{ { "return", Token::kKeyword } });
+    CHECK(highlight_fixed("     ! return") == Tokens{ { "return", Token::kKeyword } });
+    CHECK(highlight_fixed("\t1return") == Tokens{ { "return", Token::kKeyword } });
+
+    SyntaxHighlighter highlighter(SyntaxLanguage::kFortranFixed);
+    CHECK(highlight(highlighter, "      s = 'one") ==
+          Tokens{ { "'one", Token::kString } });
+    CHECK(highlight(highlighter, "     & two' // t") ==
+          Tokens{ { " two'", Token::kString } });
+    CHECK(highlight(highlighter, "      s = 'open") ==
+          Tokens{ { "'open", Token::kString } });
+    CHECK(highlight(highlighter, "      return") ==
+          Tokens{ { "return", Token::kKeyword } });
+}
+
+TEST_CASE("Unusual Fortran input is left alone", "[syntax][fortran]")
+{
+    for(const std::string line :
+        { "", "\r\n", "   ", "&", ".", "..", "%", "\t", "     " })
+    {
+        CAPTURE(line);
+        CHECK(highlight_fortran(line).empty());
+        CHECK(highlight_fixed(line).empty());
+    }
+    CHECK(highlight_fortran("!") == Tokens{ { "!", Token::kComment } });
+    CHECK(highlight_fortran("'") == Tokens{ { "'", Token::kString } });
 }

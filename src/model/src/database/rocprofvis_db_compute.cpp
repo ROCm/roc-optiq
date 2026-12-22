@@ -57,7 +57,7 @@ namespace DataModel
 		{"total_flops", kRPVComputeColumnRooflineTotalFlops},
 		{"l1_cache_data", kRPVComputeColumnRooflineL1CacheData},
 		{"l2_cache_data", kRPVComputeColumnRooflineL2CacheData},
-		{"device_memory_data", kRPVComputeColumnRooflineHBMCacheData},
+		{"device_memory_data", kRPVComputeColumnRooflineDeviceMemoryData},
 		{"lds_cache_data", kRPVComputeColumnRooflineLDSCacheData},
 		{"l0_cache_data", kRPVComputeColumnRooflineL0CacheData},
 		{"table_id", kRPVComputeColumnTableId},

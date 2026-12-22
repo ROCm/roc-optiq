@@ -1146,7 +1146,7 @@ rocprofvis_result_t ComputeTrace::LoadRocpd(Future* future)
                                                     { kRPVComputeColumnRooflineTotalFlops, std::nullopt },
                                                     { kRPVComputeColumnRooflineL1CacheData, std::nullopt },
                                                     { kRPVComputeColumnRooflineL2CacheData, std::nullopt },
-                                                    { kRPVComputeColumnRooflineHBMCacheData, std::nullopt },
+                                                    { kRPVComputeColumnRooflineDeviceMemoryData, std::nullopt },
                                                 },
                                                 {}
                                             };

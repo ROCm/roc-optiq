@@ -209,8 +209,6 @@ private:
     string_index_map_t m_string_index_map;
     // ProfilerHubTableRowArray m_table_rows_cache;
 
-    friend class ProfilerHubClientMethods;
-
 private:
     // A track published from the hub source stored in an event's node field.
     // Correlation, call stack, and details use it to open that file.

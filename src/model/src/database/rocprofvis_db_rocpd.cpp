@@ -379,6 +379,9 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadTraceMetadata(Future* future)
                     sqlite3_bind_int64(
                         stmt, 3,
                         m_event_levels[kRocProfVisDmOperationLaunch][DbInstancePtrAt(0)->GuidIndex()][index].parent_id);
+                    sqlite3_bind_int64(
+                        stmt, 4,
+                        m_event_levels[kRocProfVisDmOperationLaunch][DbInstancePtrAt(0)->GuidIndex()][index].event_duration);
                 });
             m_event_levels[kRocProfVisDmOperationLaunch].clear();
             m_event_levels_id_to_index[kRocProfVisDmOperationLaunch].clear();
@@ -395,6 +398,9 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadTraceMetadata(Future* future)
                     sqlite3_bind_int64(
                         stmt, 3,
                         m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()][index].parent_id);
+                    sqlite3_bind_int64(
+                        stmt, 4,
+                        m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()][index].event_duration);
                 });
             m_event_levels[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()].clear();
             m_event_levels_id_to_index[kRocProfVisDmOperationDispatch][DbInstancePtrAt(0)->GuidIndex()].clear();
@@ -972,7 +978,8 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadExtEventInfo(
                     Builder::SpaceSaver(0), 
                     Builder::QParam("pid", Builder::PID_SERVICE_NAME),
                     Builder::QParam("L.level"),
-                    Builder::SpaceSaver(0)},
+                    Builder::SpaceSaver(0),
+                    Builder::QParam("L.event_duration")},
                   { Builder::From("rocpd_api", MultiNode::No),
                     Builder::LeftJoin(Builder::LevelTable("api"), "L", "id = L.eid", MultiNode::No) },
                   { Builder::Where(
@@ -1022,7 +1029,8 @@ rocprofvis_dm_result_t  RocpdDatabase::ReadExtEventInfo(
                         Builder::SpaceSaver(0), 
                         Builder::SpaceSaver(0),
                         Builder::QParam("L.level"),
-                        Builder::SpaceSaver(0) },
+                        Builder::SpaceSaver(0),
+                        Builder::QParam("L.event_duration") },
                       { Builder::From("rocpd_op", MultiNode::No),
                         Builder::LeftJoin(Builder::LevelTable("op"), "L", "id = L.eid", MultiNode::No) },
                       { Builder::Where(

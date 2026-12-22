@@ -446,7 +446,7 @@ int ProfileDatabase::CallbackAddEssentialInfo(void* data, int argc, sqlite3_stmt
     rocprofvis_db_sqlite_track_service_data_t service_data{};
     uint64_t event_id = callback_params->future->GetRuntimeStorageValue(kRPVFutureStorageEventId, (uint64_t)0);
 
-    for(int i = 0; i < argc-2; i++)
+    for(int i = 0; i < argc-3; i++)
     {
         std::string column = azColName[i];
         CollectTrackServiceData(db, stmt, i, azColName, service_data);
@@ -482,7 +482,7 @@ int ProfileDatabase::CallbackAddEssentialInfo(void* data, int argc, sqlite3_stmt
         record.category = "Track";
         record.name = "levelForTrack";
         record.type = kRPVDataTypeInt;
-        column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 2));
+        column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 3));
         record.data = column_data.c_str();
         record.category_enum = kRocProfVisEventEssentialDataLevel;
         record.db_instance = callback_params->db_instance->GuidIndex();
@@ -517,7 +517,7 @@ int ProfileDatabase::CallbackAddEssentialInfo(void* data, int argc, sqlite3_stmt
         record.category = "Track";
         record.name = "levelForStreamTrack";
         record.type = kRPVDataTypeInt;
-        column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 1));
+        column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 2));
         record.data = column_data.c_str();
         record.category_enum = kRocProfVisEventEssentialDataStreamLevel;
         record.db_instance = callback_params->db_instance->GuidIndex();
@@ -525,6 +525,17 @@ int ProfileDatabase::CallbackAddEssentialInfo(void* data, int argc, sqlite3_stmt
             kRocProfVisDmResultSuccess)
             return 1;
     }
+
+    record.category = "Properties";
+    record.name = "selfDuration";
+    record.type = kRPVDataTypeInt;
+    column_data = std::to_string(db->Sqlite3ColumnInt64(func, stmt, azColName, argc - 1));
+    record.data = column_data.c_str();
+    record.category_enum = kRocProfVisEventEssentialDataSelfDuration;
+    record.db_instance = callback_params->db_instance->GuidIndex();
+    if (db->BindObject()->FuncAddExtDataRecord(callback_params->handle, record) !=
+        kRocProfVisDmResultSuccess)
+        return 1;
 
     callback_params->future->CountThisRow();
     return 0;
@@ -846,6 +857,9 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
     DbInstance* db_instance = (DbInstance*)params->track_indentifiers.db_instance;
     ROCPROFVIS_ASSERT_MSG_RETURN(db_instance != nullptr, ERROR_NODE_KEY_CANNOT_BE_NULL, 1);
     uint64_t parent_id = 0;
+    uint32_t parent_op = 0;
+    uint64_t parent_end_time = 0;
+    bool     has_parent = false;
     auto it = params->m_active_events.begin();
     while(it != params->m_active_events.end())
     {   
@@ -862,7 +876,12 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
             }
 
             level = static_cast<uint8_t>(it->level + 1);
-            parent_id = ((rocprofvis_dm_event_id_t*)&it->id)->bitfield.event_id;
+            rocprofvis_dm_event_id_t parent_event_id;
+            parent_event_id.value = it->id;
+            parent_id             = parent_event_id.bitfield.event_id;
+            parent_op             = parent_event_id.bitfield.event_op;
+            parent_end_time       = it->end_time;
+            has_parent            = true;
         }
         it = next_it;
     }
@@ -873,6 +892,7 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
     params->m_active_events.push_back({id_value.value, start_time, end_time, level});
     params->m_active_events.sort([](const rocprofvis_event_timing_params_t& a, const rocprofvis_event_timing_params_t& b) { return a.level < b.level;});
     callback_params->future->CountThisRow();
+    uint64_t duration = (end_time > start_time) ? (end_time - start_time) : 0;
     {
         std::lock_guard<std::mutex> lock(db->m_level_lock);
         auto                        level_it = db->m_event_levels_id_to_index[op][db_instance->GuidIndex()].find(id);
@@ -881,7 +901,7 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
         {
             index = static_cast<int>(db->m_event_levels[op][db_instance->GuidIndex()].size());
             db->m_event_levels_id_to_index[op][db_instance->GuidIndex()][id] = index;
-            db->m_event_levels[op][db_instance->GuidIndex()].push_back({id, parent_id,0,0});
+            db->m_event_levels[op][db_instance->GuidIndex()].push_back({id, parent_id, 0, 0, duration});
         }
         else
         {
@@ -894,6 +914,17 @@ int ProfileDatabase::CalculateEventLevels(void* data, int argc, sqlite3_stmt* st
         else
         {
             db->m_event_levels[op][db_instance->GuidIndex()][index].level_for_queue = level;
+            if(has_parent)
+            {
+                auto parent_it = db->m_event_levels_id_to_index[parent_op][db_instance->GuidIndex()].find(parent_id);
+                if(parent_it != db->m_event_levels_id_to_index[parent_op][db_instance->GuidIndex()].end())
+                {
+                    uint64_t overlap_end = std::min(end_time, parent_end_time);
+                    uint64_t overlap     = (overlap_end > start_time) ? (overlap_end - start_time) : 0;
+                    uint64_t& parent_dur = db->m_event_levels[parent_op][db_instance->GuidIndex()][parent_it->second].event_duration;
+                    parent_dur           = (parent_dur > overlap) ? (parent_dur - overlap) : 0;
+                }
+            }
         }
 
     }

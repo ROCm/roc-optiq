@@ -1382,6 +1382,9 @@ rocprofvis_dm_result_t  RocprofDatabase::ReadTraceMetadata(Future* future)
                             sqlite3_bind_int(
                                 stmt, 4,
                                 static_cast<int>(m_event_levels[prop.second][guid_info.first.GuidIndex()][index].parent_id));
+                            sqlite3_bind_int64(
+                                stmt, 5,
+                                m_event_levels[prop.second][guid_info.first.GuidIndex()][index].event_duration);
                         }, guid_info.first.FileIndex());
                     m_event_levels[prop.second][guid_info.first.GuidIndex()].clear();
                     m_event_levels_id_to_index[prop.second][guid_info.first.GuidIndex()].clear();

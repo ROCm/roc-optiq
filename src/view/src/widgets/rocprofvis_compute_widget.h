@@ -194,7 +194,7 @@ private:
     std::string m_table_id_str;
 
     std::vector<HeaderCell> m_header_cells;
-    // Where the sticky header was drawn last frame; rows under it take no hover.
+    // Where the sticky header was drawn last frame; rows under it take no input.
     bool                    m_sticky_shown = false;
     ImVec2                  m_sticky_min;
     ImVec2                  m_sticky_max;

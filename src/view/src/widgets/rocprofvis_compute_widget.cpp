@@ -493,8 +493,14 @@ MetricTableBase::Render()
     // (the current window's view).
     const bool  sticky_header = m_embedded && (table_flags & ImGuiTableFlags_ScrollY) == 0;
     const float view_top      = ImGui::GetWindowDrawList()->GetClipRectMin().y;
+    // Not while a popup is open or over it: a row's context menu is submitted with
+    // the row, and must stay usable where it overlaps the header.
     const bool  sticky_hovered =
-        m_sticky_shown && ImGui::IsMouseHoveringRect(m_sticky_min, m_sticky_max, false);
+        m_sticky_shown &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                               ImGuiHoveredFlags_NoPopupHierarchy |
+                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseHoveringRect(m_sticky_min, m_sticky_max, false);
     const bool  can_be_pinned = CanBePinned();
     // Each column layout is a table of its own: when one table id changes its
     // columns, ImGui carries the columns it can match by name (e.g. Unit) over
@@ -525,6 +531,14 @@ MetricTableBase::Render()
         const float header_top =
             RenderHeaderRow(num_columns, sticky_header ? view_top : -FLT_MAX);
         float first_row_top = header_top;
+
+        // The sticky header is only drawn over the rows, so the ones under it must
+        // not take its clicks, tooltips or context menus. They keep their look.
+        if(sticky_hovered)
+        {
+            ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+            ImGui::BeginDisabled();
+        }
 
         // Only the rows in view are submitted: a full-height table can be long,
         // and every shown table renders each frame.
@@ -584,6 +598,11 @@ MetricTableBase::Render()
                 }
                 ImGui::PopID();
             }
+        }
+        if(sticky_hovered)
+        {
+            ImGui::EndDisabled();
+            ImGui::PopStyleVar();
         }
         // Rows are all one height (the clipper relies on it), so the last row's
         // bottom follows even when it was not submitted.

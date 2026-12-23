@@ -181,13 +181,15 @@ private:
     int32_t        ActiveSlotOf(ComputePane pane) const;
     void           AssignSlot(int32_t slot, ComputePane pane);
     void           SwapSlots(int32_t a, int32_t b);
-    // Gives every box without a panel one in no box yet, panels with data first.
+    // Gives every box without a panel, or repeating an earlier box's, one in no box
+    // yet, panels with data first.
     void           FillEmptySlots();
     void           SetTemplate(ComputeLayoutTemplate layout);
     void           ResetLayout();
 
     // Split tree.
     LayoutState CurrentLayoutState() const;
+    // Places the rail and workspace; the box tree is only rebuilt for a new template.
     void        RebuildLayout(const LayoutState& state);
     // Builds `layout`'s tree into m_layout_nodes; returns the root node.
     int32_t     BuildTemplate(ComputeLayoutTemplate layout);

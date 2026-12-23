@@ -1597,7 +1597,8 @@ box count and unit rectangles (the Layout menu thumbnails). Each box shows one `
 `kPinnedMetrics`; append only); a panel lives in one box at most, so `AssignSlot` swaps when the
 panel is shown elsewhere. Boxes are never left empty: `FillEmptySlots()` (on
 construction, `SetTemplate`, `ResetLayout` and preset load) gives every box
-whose value names no panel (all of them after a reset) the first panel in no
+whose value names no panel (all of them after a reset) or repeats an earlier
+box's (an edited preset file) the first panel in no
 box, panels with data first, so the default layout opens on data. A box keeps
 its panel whether or not the database has data for it. There are more panels
 than boxes, so every template in the Layout menu can be picked. The
@@ -1626,9 +1627,10 @@ Panels are placed only through the boxes (drag, the header's panel picker);
 there is no hide or maximize - fewer panels means a template with fewer boxes.
 The rail's split ratio is kept per `RailMode` (List, Table left, Table top;
 `m_rail_sizes`, saved by `SetKernelRailMode` before switching), so switching
-modes returns each to the size it was dragged to. `RebuildLayout()` rebuilds
-the tree only when the template, the rail's visibility or its placement
-change; box contents change without a rebuild. Box headers
+modes returns each to the size it was dragged to. `RebuildLayout()` runs when
+the template, the rail's visibility or its placement change, and rebuilds the
+tree only for a new template or after `ResetLayout`, so the boxes keep the sizes
+they were dragged to; box contents change without a rebuild. Box headers
 (`RenderPaneHeader`): the title and the free space after the panel picker's
 arrow are drag handles (`PaneDragSource`, ImGui drag-drop payload
 `PANE_DRAG_PAYLOAD`), then the panel's own buttons, right-aligned. The title is
@@ -1884,7 +1886,8 @@ the child's view while rows remain under it, a copy is drawn at the top of the
 view (cells as `RenderHeaderRow` last placed them, so column widths, frozen
 columns and horizontal scroll match), and the last row pushes it out. The copy
 is appended to the table's own draw list after `EndTable`, so it covers the
-rows but not popups, and creates no scroll region; rows under it take no hover. `FetchAllMetrics()` still fetches every table so turning one on needs no
+rows but not popups, and creates no scroll region; rows are submitted
+disabled (at full alpha) while the mouse is over it, so they take no input. `FetchAllMetrics()` still fetches every table so turning one on needs no
 round trip; `m_metrics_loading` separates "Loading..." from "No data". Pinning
 is delegated to `PinnedMetricTable`, shown as a "Pinned Metrics" header while
 anything is pinned, fixed between the toolbar and the scrolling list and at

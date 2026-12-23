@@ -367,6 +367,10 @@ void
 MultiNodeTraceDialog::Render()
 {
     AppWindow* app = AppWindow::GetInstance();
+    if(app == nullptr)
+    {
+        return;
+    }
     if(m_should_open)
     {
         ImGui::OpenPopup(MULTINODE_DIALOG_NAME);

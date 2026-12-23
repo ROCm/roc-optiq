@@ -1,6 +1,10 @@
 FROM ubuntu:22.04
 
-RUN apt-get update && apt-get install -y \
+# Build image that runs as root by design.
+# trivy:ignore:DS-0002
+USER root
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
     git python3 python3-pip python3.10-venv curl gcc g++ \
     && rm -rf /var/lib/apt/lists/*
 

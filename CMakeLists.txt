@@ -33,6 +33,9 @@ option(USE_NATIVE_FILE_DIALOG "Use the OS native file dialog instead of ImGui fi
 option(GLFW_LINK_STATIC "Link GLFW statically instead of dynamically" ON)
 option(BUILD_TESTING "Build the testing tree" ON)
 option(ROCPROFVIS_ENABLE_UI_TESTS "Build view-layer Dear ImGui UI tests" OFF)
+set(ROCPROFVIS_UI_TEST_BACKEND "auto" CACHE STRING
+    "Graphics backend the UI tests run with (auto, vulkan, opengl)")
+set_property(CACHE ROCPROFVIS_UI_TEST_BACKEND PROPERTY STRINGS auto vulkan opengl)
 
 # Umbrella switch for every in-development feature below. It only changes their
 # defaults, so an explicit -DROCPROFVIS_ENABLE_<X>=OFF still wins. The CI
@@ -644,7 +647,8 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     # against imgui_te (not the clean imgui). Uses test_main.cpp (the engine-wired copy of
     # main.cpp) so production main.cpp stays pristine and free of any test references.
     set(TEST_TARGET ${TARGET_NAME}-tests)
-    add_executable(${TEST_TARGET} ${APP_FILES} src/app/test/test_main.cpp ${VIEW_FILES} src/app/test/app_tests.cpp)
+    add_executable(${TEST_TARGET} ${APP_FILES} src/app/test/test_main.cpp ${VIEW_FILES}
+        src/app/test/app_tests.cpp src/app/test/rocprofvis_workload_source_sampling_tests.cpp)
     add_dependencies(${TEST_TARGET} generate_icon_header)
     add_dependencies(${TEST_TARGET} generate_memory_chart_layouts)
     target_compile_options(${TEST_TARGET} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
@@ -661,6 +665,7 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/icons
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src/widgets
         ${CMAKE_CURRENT_SOURCE_DIR}/src/view/test
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/controller/tests
         ${Vulkan_INCLUDE_DIRS}
         ${Vulkan_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src/model/inc
@@ -673,6 +678,7 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     target_link_libraries(${TEST_TARGET} PRIVATE
         imgui_te
         imgui_test_engine
+        Catch2::Catch2
         implot
         glfw
         ${TARGET_NAME}-controller
@@ -695,10 +701,16 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
     if(APPLE)
         target_link_libraries(${TEST_TARGET} PRIVATE "-framework AppKit")
     endif()
-    add_test(NAME roc-optiq-ui-tests-trace COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocpd-transpose.db")
+    add_test(NAME roc-optiq-ui-tests-trace COMMAND roc-optiq-tests --backend ${ROCPROFVIS_UI_TEST_BACKEND} --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocpd-transpose.db")
     set_tests_properties(roc-optiq-ui-tests-trace PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-trace PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    add_test(NAME roc-optiq-ui-tests-compute COMMAND roc-optiq-tests --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocprof_compute_23ed6f36.db")
+    # Drive compute selection and data loading without a window or graphics backend.
+    add_test(NAME roc-optiq-workload-source-sampling-tests
+        COMMAND ${TEST_TARGET} --run-workload-source-sampling-test)
+    set_tests_properties(roc-optiq-workload-source-sampling-tests PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        ENVIRONMENT "LOCALAPPDATA=${CMAKE_CURRENT_BINARY_DIR}/test-config;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config;HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config")
+    add_test(NAME roc-optiq-ui-tests-compute COMMAND roc-optiq-tests --backend ${ROCPROFVIS_UI_TEST_BACKEND} --run-tests -f "${CMAKE_SOURCE_DIR}/sample/rocprof_compute_23ed6f36.db")
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES RUN_SERIAL ON)
     set_tests_properties(roc-optiq-ui-tests-compute PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
@@ -1061,7 +1073,7 @@ if(ROCPROFVIS_ENABLE_VENDOR_PYTHON)
 endif()
 
 # Packaging install name — override with -DROCM_PACKAGE_NAME=amdrocm10-roc-optiq from CI
-set(ROCM_PACKAGE_NAME "${PROJECT_NAME}" CACHE STRING "Install package name used by DEB/RPM (e.g. amdrocm10-roc-optiq)")
+set(ROCM_PACKAGE_NAME "${PROJECT_NAME}" CACHE STRING "Install package name used by DEB/RPM/DMG (e.g. amdrocm10-roc-optiq)")
 
 # Linux desktop entry and hicolor icons, so desktop shells list the app in
 # search and show its icon. Shells only scan XDG_DATA_DIRS (/usr/share by
@@ -1200,6 +1212,37 @@ endif()
 
 # Include packaging
 include(CPack)
+
+# Use the built bundle as-is so its staged dylibs and any signature survive packaging.
+if(APPLE)
+  find_program(DMGBUILD_EXECUTABLE dmgbuild DOC "dmgbuild CLI for the macOS installer")
+  if(DMGBUILD_EXECUTABLE)
+    set(_dmg_resources "${CMAKE_CURRENT_SOURCE_DIR}/resources/mac/dmg")
+    set(_dmg_work "${CMAKE_CURRENT_BINARY_DIR}/dmg")
+    set(_dmg_background "${_dmg_work}/background.png")
+    set(_dmg_filename "${ROCM_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}.dmg")
+    set(_dmg_out "${CMAKE_CURRENT_BINARY_DIR}/${_dmg_filename}")
+    add_custom_target(PACKAGE_DMG
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_dmg_work}"
+      COMMAND /usr/bin/swift "${_dmg_resources}/render-background.swift"
+        "${_dmg_resources}/layout.json"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/amd_rocm_optiq_logo_png_dark.h"
+        "${_dmg_background}"
+      COMMAND "${DMGBUILD_EXECUTABLE}" -s "${_dmg_resources}/settings.py"
+        -D "app=$<TARGET_BUNDLE_DIR:${TARGET_NAME}>"
+        -D "layout=${_dmg_resources}/layout.json"
+        -D "background=${_dmg_background}"
+        "ROCm Optiq" "${_dmg_work}/${_dmg_filename}"
+      COMMAND "${CMAKE_COMMAND}" -E rename "${_dmg_work}/${_dmg_filename}" "${_dmg_out}"
+      DEPENDS ${TARGET_NAME}
+      BYPRODUCTS "${_dmg_out}"
+      COMMENT "Building ROCm Optiq disk image: ${_dmg_out}"
+      VERBATIM
+    )
+  else()
+    message(STATUS "dmgbuild not found — PACKAGE_DMG target unavailable. See BUILDING.md.")
+  endif()
+endif()
 
 # ── WiX v4 MSI installer (Windows only) ──────────────────────────────────────
 # Builds roc-optiq-<version>-win64.msi from wix/roc-optiq.wxs via the WiX v4

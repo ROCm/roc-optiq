@@ -4,21 +4,29 @@ WORKDIR /tmp
 SHELL [ "/bin/bash", "-c" ]
 
 RUN yum install -y \
-    vulkan-loader-devel \
-    mesa-libGL-devel \
+    createrepo_c \
+    dbus-devel \
+    dpkg-dev \
+    gdb \
     libX11-devel \
-    libXrandr-devel \
-    libXinerama-devel \
     libXcursor-devel \
     libXi-devel \
-    dpkg-dev \
-    createrepo_c \
-    rpm-build \
-    dbus-devel \
-    wayland-devel \
+    libXinerama-devel \
+    libXrandr-devel \
     libxkbcommon-devel \
-    openssl-devel && \
+    mesa-dri-drivers \
+    mesa-libGL-devel \
+    openssl-devel \
+    rpm-build \
+    vulkan-loader-devel \
+    wayland-devel \
+    xauth \
+    xorg-x11-server-Xvfb && \
     yum clean all
+
+# Build/development image that runs as root by design.
+# trivy:ignore:DS-0002
+USER root
 
 WORKDIR /home
 SHELL [ "/bin/bash", "--login", "-c" ]

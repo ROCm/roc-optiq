@@ -19,6 +19,7 @@ SshFileDialog::SshFileDialog(AppWindow* app_window)
 , m_settings_dialog(nullptr)
 , m_orchestrator(nullptr)
 , m_file_browser(m_uri)
+, m_parked_session(nullptr)
 , m_failure_reported(false)
 , m_show_progress_popup(false)
 , m_last_progress()
@@ -63,6 +64,7 @@ SshFileDialog::Show()
     }
     ApplySelectedConnection();
 
+    ParkSessions(m_uri->GetConnection());
     if(m_orchestrator && !m_orchestrator->IsRunning())
     {
         m_orchestrator.reset();
@@ -81,6 +83,11 @@ SshFileDialog::Show()
 void
 SshFileDialog::OpenBrowser()
 {
+    ParkSessions(m_uri->GetConnection());
+    if(m_parked_session && m_parked_session->UsesConnection(m_uri->GetConnection()))
+    {
+        m_file_browser.SetSession(TakeParkedSession());
+    }
     // Seeded with the last opened trace so the browser starts in its folder.
     m_file_browser.Open(m_uri->GetRemoteResultPathString(),
                         RemoteFileBrowser::PickMode::kFile,
@@ -106,10 +113,14 @@ SshFileDialog::StartDownload(const std::string& remote_path)
     // Reuse the session the browser just listed with, so the download neither
     // reconnects nor prompts for credentials again. A session still busy with a
     // listing cannot start a download, so that case gets a fresh one.
-    m_orchestrator = m_file_browser.TakeSession();
+    m_orchestrator = m_file_browser.TakeOrchestrator();
     if(!m_orchestrator || m_orchestrator->IsRunning())
     {
         m_orchestrator = std::make_unique<RemoteTraceOrchestrator>(m_uri, nullptr);
+        if(m_parked_session && m_parked_session->UsesConnection(m_uri->GetConnection()))
+        {
+            m_orchestrator->SetSession(TakeParkedSession());
+        }
     }
     m_orchestrator->SetOnOpenFile([this](const std::string& local_path) {
         if(m_app_window)
@@ -145,6 +156,37 @@ SshFileDialog::Render()
     }
 
     RenderProgressPopup();
+}
+
+void
+SshFileDialog::ParkSessions(const SshConnectionConfig& connection)
+{
+    if(!m_file_browser.IsOpen() &&
+       (!m_parked_session || !m_parked_session->UsesConnection(connection)))
+    {
+        ParkSession(m_file_browser.TakeSession());
+    }
+    // The progress popup reads the download's session until it closes.
+    if(m_orchestrator && !m_orchestrator->IsRunning() && !m_show_progress_popup &&
+       (!m_parked_session || !m_parked_session->UsesConnection(connection)))
+    {
+        ParkSession(m_orchestrator->TakeSession());
+    }
+}
+
+std::unique_ptr<SshSession>
+SshFileDialog::TakeParkedSession()
+{
+    return std::move(m_parked_session);
+}
+
+void
+SshFileDialog::ParkSession(std::unique_ptr<SshSession> session)
+{
+    if(session && session->IsAuthenticated() && session->IsIdle() && session->IsReusable())
+    {
+        m_parked_session = std::move(session);
+    }
 }
 
 void

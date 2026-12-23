@@ -59,6 +59,9 @@ public:
 #ifdef ROCPROFVIS_ENABLE_REMOTE
         // Remote only: the connection/operation state for the SSH workflow.
         std::shared_ptr<RemoteUri> remote_uri;
+        // Remote only: an authenticated session to run on instead of connecting
+        // again. Dropped when it is for another connection.
+        std::unique_ptr<SshSession> session;
 #endif
     };
 
@@ -78,8 +81,9 @@ public:
     };
 
     // Starts a run. Returns false on immediate failure (validation, allocation,
-    // or could-not-start); GetOutcome() then carries the reason.
-    bool Launch(const LaunchRequest& request);
+    // or could-not-start); GetOutcome() then carries the reason. Takes over
+    // request.session.
+    bool Launch(LaunchRequest& request);
 
     // Cancels the in-flight run (local process or remote workflow). No-op when
     // nothing is running. Returns false when the cancel request failed, in
@@ -143,6 +147,19 @@ public:
         return m_download_orchestrator;
     }
 
+    /*
+     * Hands over the last run's authenticated session once the run has
+     * finished and no download is using it. Returns null when there is none.
+     */
+    std::unique_ptr<SshSession> TakeSession();
+
+    // True while the last remote run's worker still holds its session after a
+    // failure or cancel.
+    bool IsReleasingSession() const
+    {
+        return m_remote_session && m_remote_session->IsReleasingSession();
+    }
+
     // Fills the status badge for a remote run (label + level + phase detail).
     // Returns false when no remote run is active (caller maps local state).
     bool GetRemotePhaseBadge(std::string& out_label, ConsoleStatusLevel& out_level,
@@ -153,7 +170,7 @@ private:
     void OnProfilerStateChanged(rocprofvis_profiler_state_t new_state);
     bool LaunchLocal(const LaunchRequest& request);
 #ifdef ROCPROFVIS_ENABLE_REMOTE
-    bool LaunchRemote(const LaunchRequest& request);
+    bool LaunchRemote(LaunchRequest& request);
 #endif
     // Reads the controller's trace path into m_trace_path. NotSupported means
     // this run produces no trace file; anything else with an empty path means

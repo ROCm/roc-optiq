@@ -28,6 +28,14 @@ namespace Controller
         Future& future,
         SshConnection& connection);
 
+    static rocprofvis_result_t AsyncKeepAlive(
+        Future& future,
+        SshConnection& connection);
+
+    static rocprofvis_result_t AsyncDisconnect(
+        Future& future,
+        SshConnection& connection);
+
     static rocprofvis_result_t AsyncAuthenticate(
         Future& future,
         SshConnection& connection,

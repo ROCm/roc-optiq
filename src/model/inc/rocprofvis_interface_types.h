@@ -560,7 +560,7 @@ typedef enum rocprofvis_db_compute_column_enum_t
     kRPVComputeColumnRooflineTotalFlops,
     kRPVComputeColumnRooflineL1CacheData,
     kRPVComputeColumnRooflineL2CacheData,
-    kRPVComputeColumnRooflineHBMCacheData,
+    kRPVComputeColumnRooflineDeviceMemoryData,
     kRPVComputeColumnRooflineLDSCacheData,
 
     kRPVComputeColumnMetricId,
@@ -673,6 +673,10 @@ typedef enum rocprofvis_db_compute_use_case_enum_t
     kRPVComputeFetchKernelInstructionSamples,
     kRPVComputeFetchKernelInstructionSampleLookups,
     kRPVComputeFetchMetadata,
+    kRPVComputeFetchWorkloadSourceFiles,
+    kRPVComputeFetchWorkloadSourceLinePcSampleStates,
+    kRPVComputeFetchWorkloadSourceLinePcSampleStallReasons,
+    kRPVComputeFetchWorkloadSourceLinePcSampleStallReasonLookups,
 } rocprofvis_db_compute_use_case_enum_t;
 
 // Compute database query parameter enumeration

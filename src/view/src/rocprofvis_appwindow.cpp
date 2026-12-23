@@ -780,6 +780,11 @@ AppWindow::Update()
     // status-change events before they are dispatched below this frame.
     AppMonitor::GetInstance()->Update();
     EventManager::GetInstance()->DispatchEvents();
+#ifdef ROCPROFVIS_ENABLE_REMOTE
+    // After dispatch, so a session whose phase just finished has already had
+    // its next phase started and is not mistaken for idle.
+    SshSession::UpdateIdleConnections();
+#endif
     LogViewer::GetInstance()->Poll();
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
     AssistantPanel::GetInstance()->Update();
@@ -1254,7 +1259,7 @@ AppWindow::RenderFileMenu(Project* project)
         
 #ifdef ROCPROFVIS_ENABLE_PROFILER
         // TEMPORARY (profiler launch): remove guard when the feature graduates.
-        if(ImGui::MenuItem("Launch Profiler..."))
+        if(ProfilerLauncherDialog::IsAvailable() && ImGui::MenuItem("Launch Profiler..."))
         {
             ShowProfilerLauncher();
         }

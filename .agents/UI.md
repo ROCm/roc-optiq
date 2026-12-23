@@ -2021,17 +2021,15 @@ The ISA implementation is organized as follows:
   projection with no ImGui or settings dependency. It builds instruction rows,
   updates source mappings and sampling independently, and prepares count validity,
   percentages, reason identities, formatted legend counts, and reason/bar shares.
-  `PrepareSampling` builds one owned `PreparedSamplingData` with instruction counts,
-  normalized reason counts, and lookup names. It holds no pointers into controller
-  result vectors. ISA and source projections consume the same const prepared data.
-  A sample state has one owner. `DataProvider::LoadPcSamplingStates` reads the
-  controller's single state list and keeps the owners apart: instruction states go to
-  `PcSamplingData::pc_sample_states`, the whole-workload source-line states of schema
-  2.5.0 go to `source_line_sample_states`. Stall reasons of both stay in one list and
-  are matched by state UUID. `PrepareSampling` aggregates each owner with the same
-  helpers (`AggregateSampleCounts` and `AggregateStallReasonCountsByOwner`, selected by
-  a `SampleStateOwner` member pointer) into the `*_by_instruction` and
-  `*_by_source_line` maps and sets `has_source_line_states`.
+  `PrepareSampling` builds the kernel's instruction counts, normalized reason
+  counts, and lookup names. The result shares the workload's prepared source-line
+  maps. `WorkloadInfo::source_sampling_data` owns that snapshot alongside the
+  source files, line text, stored states, stall reasons, lookups, and layer state.
+  `DataProvider` prepares a new workload snapshot when source-line states or
+  stall details arrive. Both scopes match stall reasons by state UUID and use
+  their own lookup text. They use the same aggregation helpers to populate the
+  `*_by_instruction` and `*_by_source_line` maps. An empty workload snapshot
+  selects the kernel fallback.
   `AccumulateSampleCounts` handles missing values, malformed contributors, and checked
   addition for both sample-state-to-instruction and instruction-to-source grouping.
   `SampleCounts::invalid_counts` preserves invalid contributors and saturated
@@ -2044,12 +2042,22 @@ The ISA implementation is organized as follows:
   grouping reuse the same checked accumulator; progress-count validity does not
   determine whether either sampled metric is available.
   `roc-optiq-isa-data-tests` exercises this interpretation under `BUILD_TESTING`
-  without a database or GPU.
+  without a database or GPU. With `ROCPROFVIS_ENABLE_UI_TESTS` enabled,
+  `roc-optiq-workload-source-sampling-tests` drives workload and kernel
+  selection against a private schema 2.5 fixture without a graphics backend.
+  It checks that the second kernel starts no workload sampling request and
+  shows the cached workload sample counts and source text. It also clicks the
+  source pane's refetch link with an empty source file selected and verifies
+  that the workload samples reload.
 
-Layer completions refresh only their owned data: ISA completion builds instruction
-rows, source completion updates correlations and selected source text, and stalls
-completion prepares sampling once and updates both panes from the same snapshot.
-`ComputeIsaView::m_sampling_data` owns that snapshot and is cleared on selection
+ISA completion builds instruction rows, and kernel source completion
+updates correlations and selected source text. Kernel stalls completion
+prepares the instruction maps, shares the cached workload snapshot, and updates
+both panes. A later workload sampling completion updates the source pane with
+the new workload snapshot. The ISA pane reports readiness from kernel stalls.
+The source pane waits for both reads to settle, then uses the displayed scope's
+load state.
+`ComputeIsaView::m_sampling_data` owns the snapshot and is cleared on selection
 reset. Later source/ISA layer arrivals and cached source-file changes reuse it,
 without rebuilding sample counts or normalizing OTHER_WAIT again. Source mappings
 are taken from current source-layer data rather than frozen in the sampling
@@ -2063,9 +2071,10 @@ both measurement and drawing. `SamplingStateRenderer::CodePane` identifies the
 headers' ISA/source context explicitly. Single-argument widget
 constructors are explicit; value-producing APIs and click/status results use `[[nodiscard]]`.
 Source selection is shared through `LineSelection`, with no unused forwarding getters.
-The source-file dropdown lists every source file of the workload. The current
-kernel's own files come first; a `SeparatorText` line "Files from other kernels"
-follows, then the remaining files (`RenderSourceFileItems`). A file is the
+The source-file dropdown uses the workload file list and the kernel's
+source mappings. File text is reused from the workload cache by UUID.
+The current kernel's own files come first. The "Files from other kernels"
+separator introduces the remaining files (`RenderSourceFileItems`). A file is the
 kernel's own when one of its instruction/source frames reaches it
 (`IsaDataBuilder::BuildKernelSourceFiles`, kept in
 `SourcePane::kernel_file_uuids`); the separator is omitted when there are no
@@ -2133,9 +2142,9 @@ displayed values, layout, and controls may change in future releases. The notice
 remains visible when no source file is available or the source pane is hidden.
 The button wraps to another row when the notice would overlap it. Each pane's
 sampling-column header selects Sampling State, Wave occupancy %, or Active threads %;
-there is no sampling-details button or global selection flag. PC-sampling data is fetched
-through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling` in three
-independent layers:
+there is no sampling-details button or global selection flag. Kernel PC-sampling
+data is fetched through `PcSamplingRequestParams` / `DataProvider::FetchPcSampling`
+in three independent layers:
 
 - `kIsa` runs when the view opens or its kernel changes and loads only the
   code-object, kernel-symbol, ISA instruction, instruction-type, and
@@ -2157,12 +2166,28 @@ independent layers:
 
 `FetchPendingPcSampling()` submits all queued layers; ISA, source, and stalls
 use distinct `DataProvider` request IDs and may be in flight together. A newer
-request for the same layer cancels and replaces the older one. Controller data
-is cached on the kernel-owned `PcSampling` object, including source lines by
-source-file UUID. `DataProvider` updates only the view-model portion owned by
-the completed layer. `ComputeIsaView` accepts the callback only when its layer,
-kernel, selection generation, request token, and (for source) selected file
-still match. Do not query the controller or model directly from this view.
+request for the same kernel layer cancels and replaces the older one.
+`ComputeIsaView` accepts the callback only when its layer, kernel, selection
+generation, request token, and (for source) selected file still match. Do not
+query the controller or model directly from this view.
+
+`ComputeIsaView::SelectWorkload` submits the workload fetch whenever the shown
+workload changes: `ComputeIsaPane` forwards the selection, including the initial
+one, and compare targets.
+`DataProvider::FetchWorkloadSourceSampling` uses a separate request ID per
+workload and reuses pending or successful reads. Kernel selection cancels only
+kernel layer requests, so the workload fetch can finish. Its completion
+projects the source files, source-line sample states, stall reasons, and lookup
+text into `WorkloadInfo::source_sampling_data`. Kernel source requests pass the
+selected workload ID to the controller and store line text on workload file
+entries by UUID. They keep ISA/source correlations and kernel file metadata on
+`PcSamplingData`. `OnWorkloadSourceSamplingReady`
+refreshes the file list and sampling snapshot for the selected workload.
+When there are no displayable source lines and workload sampling can be retried,
+`SourceCodeWidget` links the word **refetch** in the source pane message. The link
+calls `DataProvider::FetchWorkloadSourceSampling` for the selected workload and is
+hidden while a request is pending. The source table's **Refetch sampling data**
+action can also retry failed sampling layers.
 
 The ISA table defaults to `# | Sampling State | Offset | ISA`. Sampling State
 aggregates sample states and stall reasons by instruction UUID. The former Samples,
@@ -2301,8 +2326,10 @@ reason totals include all samples. The reason identity resolver recognizes
 Equivalent lookup entries are normalized in lookup-ID order. Reason counts are
 aggregated across sample states and sorted by descending count, then reason name.
 
-The Sampling State header's user-facing tooltip contains only a compact color
-legend with small swatches, tight spacing, and no prose, table headings, or grid.
+The Sampling State header tooltip identifies the scope in every build. It
+describes samples from the selected kernel in the ISA pane and identifies the
+source pane's resolved scope as the selected kernel or the whole workload.
+The compact color legend uses small swatches and tight spacing.
 Issued uses the success green, every supported reason uses its live theme color,
 and gray is labeled `Unknown / unclassified / N/A`. Canonical identities and names
 live once in `IsaDataBuilder::STALL_REASONS`; the resolver and header legend both
@@ -2340,10 +2367,10 @@ context menu. Source text remains selectable and copyable with any visible metri
 
 `IsaDataBuilder::BuildSourceLines` prepares source rows (excluding unknown line
 numbers). Samples that the profile maps to the file without a line number have no
-row, so `SourceCodeWidget::RenderUnattributedWarning()` reports them in a one-line
-warning strip above the table: count and share of the file's samples, with the
-scope and the issued/stalled split in the tooltip. The strip is hidden when the
-count is zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
+row, so `SourceCodeWidget::RenderUnattributedNotice()` shows their total above
+the table for the current scope. The tooltip shows the issued/stalled breakdown
+when both counts are present and valid. The notice is hidden when the total is
+zero. `IsaDataBuilder::SumUnattributedSourceSamples` supplies the count
 for the resolved scope: in the workload scope the stored states owned by the
 file's line-0 rows, in the kernel scope the kernel's instructions whose highest
 frame points into the file with line UUID 0. `UpdateSourceSampling` fills the lines from the resolved
@@ -2418,21 +2445,22 @@ shared `SamplingStateRenderer` metric cells and headers.
 Instruction-sample metadata and dispatch UUID remain available only on the
 controller handle.
 
-`PcSamplingData` also records how far each layer has got -
-`PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`
-for a compute schema older than 2.2, which the controller reports as
-`kRocProfVisResultNotSupported`) per layer, plus
-`source_files_read` for files whose line text landed and
-`source_files_failed` for files a source read tried and did not bring
-back - set in `ProcessPcSamplingRequest` for every completion that was
-not cancelled. A successful read of a file removes it from the failed
-list and never takes back one that already landed. A layer can come
-back empty, so emptiness cannot say whether it was ever read.
+`PcSamplingData` tracks the state of each kernel layer using
+`PcSamplingLayerState` (`kNotRead`, `kRead`, `kFailed`, and `kUnsupported`).
+`ProcessPcSamplingRequest` records failed source reads in the kernel's
+`source_files_failed` list. It records successful reads using
+`SourceFile::source_lines_loaded` on the workload's file entry, including
+files that contain zero lines. A successful read also clears that file's
+failure entry on the requesting kernel. If a successful controller read leaves
+the requested file uncached, the source pane shows its Retry state.
+Cancellation preserves the current layer and file state.
 
-Ask Optiq's `kernel_pc_samples` reads through the same three request slots,
-under two rules. It never submits while a slot is pending: a same-layer
-submit cancels the request in flight, and the view would then wait forever
-for a reply it goes on to drop. And its requests carry generation
+Ask Optiq's `kernel_pc_samples` waits for the kernel request slots used by the
+report. Kernel source reads populate the shared file and line cache. ISA View
+loads workload-wide sample states and stall details when a workload is selected.
+The tool waits while a kernel slot is pending because a same-layer submit
+cancels the request in flight, and the view would then wait forever for the
+canceled reply. The tool's requests carry generation
 `UINT32_MAX`, which `OnPcSamplingReady` never matches, so the view ignores
 their completions while the model data they load stays shared. The tool
 counts stall reasons the way `IsaDataBuilder` does: a sample state without
@@ -3184,12 +3212,10 @@ Layered, transport at the bottom and the panel at the top:
   per call, and only a read the call actually submitted counts as that
   retry. There is no flag for it: PC sampling is a separate
   rocprof-compute capture, so a trace simply has it or not. It reads a
-  layer per run (counts, then ISA, then the source index, then line
-  tables for the files its listed instructions map to, capped at
-  `ASSISTANT_PC_MAX_SOURCE_FILES`), parking each read as someone else's
-  fetch so the panel runs it again once the slot clears; see
-  `ComputeIsaView` for the slot rules it keeps. Every way a call ends -
-  `FinishCurrentTool` or `ResetTurn` - clears its retry marks through
+  layer per run (kernel counts, ISA, source mappings, and line tables for the
+  files its listed instructions map to, capped at `ASSISTANT_PC_MAX_SOURCE_FILES`).
+  Each kernel read parks the tool until its slot clears. See `ComputeIsaView`
+  for the slot rules. `FinishCurrentTool` and `ResetTurn` clear the retry marks through
   `ResetAssistantPcRead`. **Its body compiles only
   under `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**; with that off the file is
   the stubs described under the compute gate above.
@@ -3750,7 +3776,9 @@ connection-mode selector and SSH UI live in the dialog
 an `ExecutionCache` (lazy `FlattenToExecution` result + command
 preview, rebuilt on a dirty flag). `AppWindow::ShowProfilerLauncher()`
 lazily creates it; the only entry point is `File > Launch Profiler...`
-(`#ifdef ROCPROFVIS_ENABLE_PROFILER`). Closing the window **hides** it:
+(`#ifdef ROCPROFVIS_ENABLE_PROFILER`), hidden when
+`ProfilerLauncherDialog::IsAvailable()` is false (a non-Linux build without
+`ROCPROFVIS_ENABLE_REMOTE`, which has nowhere to launch). Closing the window **hides** it:
 the orchestrator and last-run console stay, `Update()` is still pumped
 every frame from `AppWindow`, and reopen lands on the configure screen
 so **View Last Run** / **View Run** still bind to that session. A new
@@ -3811,11 +3839,14 @@ name for the remote `$PATH`, joined with `'/'` because the remote is
 addressed as POSIX. Resolving locally for a remote run would report the
 wrong machine's install and print a path that is not what executes.
 
-`LaunchConfig::tool_directory` is edited in the Advanced window via the
-shared `RenderToolLocationSection`, placed above the backend tabs because
-it belongs to the profile rather than to any one backend; in local mode the
-field also shows the absolute path the selection currently resolves to. A
-set directory is repeated under "Where to run" by
+Tools Directory and Python Venv are edited in the Environment window under
+"Where to run". `RenderToolLocationSection` and
+`RenderPythonEnvironmentSection` display inline errors and report whether
+their fields are empty or absolute for the launch destination. Save requires
+both fields to be valid. SSH paths must start with `/`; local paths follow
+the current platform's rules, including on Windows. The Tools Directory row
+can also show a resolved path hint for local runs when the input is valid.
+A set directory is repeated under "Where to run" by
 `RenderToolResolutionNotice`, so a profile imported from elsewhere cannot
 silently run a different build. If the tool is not in the configured
 directory the launch fails rather than falling back to `$ROCM_PATH` or
@@ -4195,7 +4226,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Drive a virtualized table                     | Subclass `InfiniteScrollTable`                                                                 |
 | Pick a metric (Compute)                       | `QueryBuilder`; kernel table columns: `KernelMetricTable::SetExternalQuery`                    |
 | Display SOL / pinned compute metrics          | `MetricTable` / `PinnedMetricTable` / `MetricTableWidget`                                      |
-| Fetch data for ISA View                       | `PcSamplingRequestParams` + `DataProvider::FetchPcSampling`; extend `PcSamplingData` for new rendered fields |
+| Fetch data for ISA View                       | `DataProvider::FetchPcSampling` for kernel layers and `DataProvider::FetchWorkloadSourceSampling` for shared source sampling |
 | Add a bookmark or save view state             | The `Project` + `ProjectSetting` system, JSON keys in `rocprofvis_project.h`                   |
 | Save user-customizable layouts (Compute)      | `PresetComponent` + `PresetManager` + `PresetBrowser`                                          |
 | Save profiler launch profiles                 | `LaunchPresetManager` + `ProfilesDocument`                                                     |
@@ -4491,8 +4522,9 @@ All under `agenticprofiling/`, compiled only with
   reads. All but the last three answer from the tree loaded at trace
   open; `kernel_triage` and `get_metrics` go through
   `DataProvider::FetchMetrics` under `ASSISTANT_CLIENT_ID`, and
-  `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the
-  ISA View's slots. Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
+  `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the ISA
+  View's kernel request slots.
+  Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
   by default with Ask Optiq); the table is empty otherwise, and a compute
   tab is refused.
 - `run_analysis_script` -> `agenticprofiling/rocprofvis_ai_script_tools.cpp`
@@ -4601,7 +4633,8 @@ All under `agenticprofiling/`, compiled only with
 - `AvailableMetrics`, `PcSampleState`, `PcSampleStallReason`,
   `PcSampleStallReasonLookup`, `PcSamplingLayerState`, `InstructionSourceLine`,
   `InstructionLine`, `KernelSymbol`, `CodeObjectStore`, `SourceLine`,
-  `SourceFile`, `PcSamplingData`, `KernelInfo`, `WorkloadInfo`,
+  `SourceFile`, `PcSamplingData`, `WorkloadSourceSamplingData`, `KernelInfo`,
+  `WorkloadInfo`,
   `MetricValue`, `MetricId`, `MetricIdHash`, `Point`, `ComputeTableInfo` ->
   `model/compute/rocprofvis_compute_model_types.h`.
 

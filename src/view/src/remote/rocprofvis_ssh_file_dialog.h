@@ -43,6 +43,24 @@ public:
     void Render();
 
 private:
+    /*
+     * Hands over the parked session. Returns null when none is parked.
+     */
+    std::unique_ptr<SshSession> TakeParkedSession();
+
+    /*
+     * Keeps an authenticated session so the next browse or download reuses it
+     * instead of connecting again when it is for their connection. Replaces any
+     * previously parked session. Keeps nothing when session is null, busy, has
+     * not authenticated or is not reusable.
+     * @param session: an idle, authenticated session.
+     */
+    void ParkSession(std::unique_ptr<SshSession> session);
+    // Parks the sessions the closed browser and the finished download are done
+    // with, before something is about to connect. Once a session for connection
+    // is parked, it is kept and the others stay with their owners.
+    void ParkSessions(const SshConnectionConfig& connection);
+
     void RenderProgressPopup();
     void OpenBrowser();
     void OpenConnectionSettings();
@@ -61,6 +79,8 @@ private:
     // Shared remote file/directory picker. Owns its own SSH session for listing
     // directories, reading the connection from m_uri.
     RemoteFileBrowser m_file_browser;
+    // Authenticated session waiting for the next browse or download.
+    std::unique_ptr<SshSession> m_parked_session;
 
     bool               m_failure_reported;
     bool               m_show_progress_popup;

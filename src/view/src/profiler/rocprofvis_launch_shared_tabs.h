@@ -143,9 +143,9 @@ bool RenderTargetAutoLoadRow(bool& auto_load_trace, bool enabled = true,
  * from the controller's tool table, so nothing the user types here can name a
  * different program to run. In remote mode it is a directory on the remote host.
  * Browse calls `on_browse` (disabled when empty), matching RenderTargetPathRow.
- * `resolved_hint`, when non-empty, is shown beneath the field as the absolute
- * path this selection currently resolves to.
- * Returns true if the field was edited this frame.
+ * Shows an inline error for a relative path, or `resolved_hint` if valid and
+ * the hint is non-empty.
+ * Returns true if the path is empty or absolute for the launch destination.
  */
 bool RenderToolLocationSection(std::string& tool_directory, ConnectionType connection,
                                std::string const& resolved_hint, TargetBrowseFn const& on_browse);
@@ -156,7 +156,8 @@ bool RenderToolLocationSection(std::string& tool_directory, ConnectionType conne
  * folder this is a *directory*, never a command - the controller composes the
  * activation itself. In remote mode it is a directory on the remote host.
  * Browse calls `on_browse` (disabled when empty).
- * Returns true if the field was edited this frame.
+ * Shows an inline error for a relative path.
+ * Returns true if the path is empty or absolute for the launch destination.
  */
 bool RenderPythonEnvironmentSection(std::string& python_environment, ConnectionType connection,
                                     TargetBrowseFn const& on_browse);

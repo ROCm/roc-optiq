@@ -8,15 +8,15 @@
 Ask questions and change the view with Ask Optiq
 ************************************************
 
-Ask Optiq is a chat assistant that opens in a panel on the right side of the ROCm Optiq window. You connect it to an OpenAI-compatible endpoint. It answers questions about a ROCm Systems Profiler or ROCprofiler-SDK trace and can also change the view. Ask Optiq sends your questions, and the trace data that it reads to answer them, to that endpoint.
-
-.. note::
+.. Important::
 
    Ask Optiq is in **Tech Preview**, and its functionality might change.
 
+Ask Optiq is a chat assistant that opens in a panel on the right side of the ROCm Optiq window. You connect it to an OpenAI-compatible endpoint. It answers questions about a ROCm Systems Profiler or ROCprofiler-SDK trace and can also change the view. Ask Optiq sends your questions and the trace data that it reads to answer them to that endpoint.
+
 .. note::
 
-   Ask Optiq does not read ROCm Compute Profiler analysis data. When a ROCm Compute Profiler workload is open, the input box shows **Ask Optiq currently reads system traces...**, and questions cannot be sent.
+   Ask Optiq does not read ROCm Compute Profiler analysis data. When a ROCm Compute Profiler workload is active, the input box shows **Ask Optiq currently reads system traces...**, and questions cannot be sent.
 
 Open Ask Optiq
 ==============

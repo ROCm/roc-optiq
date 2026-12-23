@@ -49,8 +49,10 @@
 #include <string>
 #include <unordered_map>
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -205,6 +207,14 @@ struct ComputeKernelDetailsViewTestPeer
     // available panel get one.
     void               FillEmptySlots() const { v.FillEmptySlots(); }
     PresetComponent&   LayoutPreset() const { return *v.m_preset; }
+    // The split at the root of the boxes' tree; null for one box.
+    SplitContainerBase* WorkspaceSplit() const
+    {
+        const ComputeKernelDetailsView::LayoutNode& root =
+            v.m_layout_nodes[static_cast<size_t>(v.m_layout_root)];
+        return root.hsplit ? static_cast<SplitContainerBase*>(root.hsplit.get())
+                           : root.vsplit.get();
+    }
     KernelMetricTable* KernelMetricTablePtr() const { return v.m_kernel_metric_table.get(); }
     ComputeTableView*  TableViewPtr() const
     {
@@ -365,6 +375,21 @@ struct MetricTableTestPeer
     const MetricTableBase& t;
     // Whether the header row was last drawn stuck to the top of its container.
     bool StickyHeaderShown() const { return t.m_sticky_shown; }
+    ImVec2 StickyMin() const { return t.m_sticky_min; }
+    ImVec2 StickyMax() const { return t.m_sticky_max; }
+    // Where each visible column's content starts, from the sticky header's cells.
+    std::vector<float> StickyColumnX() const
+    {
+        std::vector<float> columns;
+        for(const MetricTableBase::HeaderCell& cell : t.m_header_cells)
+        {
+            if(cell.text_x >= t.m_sticky_min.x && cell.text_x < t.m_sticky_max.x)
+            {
+                columns.push_back(cell.text_x);
+            }
+        }
+        return columns;
+    }
     // Filled cells of the columns whose header ends with `suffix` (e.g. the
     // comparison's "\xCE\x94%"), i.e. values that were actually computed.
     size_t FilledCells(const std::string& suffix) const
@@ -527,6 +552,13 @@ struct ComputeTableViewTestPeer
     size_t PinnedCount() const { return v.m_pinned_metrics.size(); }
     bool   IsPinned(const MetricId& id) const { return v.m_pinned_metrics.count(id) > 0; }
     MetricId FirstPinned() const { return *v.m_pinned_metrics.begin(); }
+    const std::set<MetricId>& Pins() const { return v.m_pinned_metrics; }
+    // A pin added since `before` was taken; one must exist.
+    MetricId FirstPinnedNotIn(const std::set<MetricId>& before) const
+    {
+        return *std::find_if(v.m_pinned_metrics.begin(), v.m_pinned_metrics.end(),
+                             [&](const MetricId& id) { return before.count(id) == 0; });
+    }
     // Test-only unpin for state restore (no public unpin exists). Skips the pin
     // callback's source-table ChangePinState; safe only because callers refetch
     // after, rebuilding pin state from m_pinned_metrics.
@@ -536,7 +568,6 @@ struct ComputeTableViewTestPeer
         v.m_pinned_metric_table.RefillTable(v.m_pinned_metrics);
     }
     PresetComponent&            TablePreset() const { return *v.m_preset; }
-    const std::set<MetricId>&   PinnedMetrics() const { return v.m_pinned_metrics; }
     const std::set<uint64_t>&   EnabledTables() const { return v.m_enabled_tables; }
     const MetricCompareOptions& CompareOptions() const { return v.m_compare_options; }
 };

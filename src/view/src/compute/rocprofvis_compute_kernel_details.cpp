@@ -698,6 +698,15 @@ ComputeKernelDetailsView::FillEmptySlots()
     // count are filled too, so a template with more boxes never repeats a panel.
     int32_t* const slots     = m_layout.slots;
     int32_t* const slots_end = slots + COMPUTE_LAYOUT_MAX_SLOTS;
+    // A panel can only be drawn once per frame. A preset file may repeat one: its
+    // first box keeps it.
+    for(int32_t* slot = slots; slot != slots_end; ++slot)
+    {
+        if(std::find(slots, slot, *slot) != slot)
+        {
+            *slot = -1;
+        }
+    }
     auto unplaced = [slots, slots_end](int32_t value) {
         return std::find(slots, slots_end, value) == slots_end;
     };
@@ -737,6 +746,8 @@ void
 ComputeKernelDetailsView::ResetLayout()
 {
     m_layout = LayoutSettings();
+    // Rebuilds the boxes' splits at their default sizes, even for the same template.
+    m_layout_built = false;
     ResetRailSizes();
     FillEmptySlots();
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_panes)
@@ -758,8 +769,12 @@ ComputeKernelDetailsView::CurrentLayoutState() const
 void
 ComputeKernelDetailsView::RebuildLayout(const LayoutState& state)
 {
-    m_layout_nodes.clear();
-    m_layout_root = BuildTemplate(state.layout);
+    // The rail showing, hiding or moving keeps the splits the user dragged.
+    if(!m_layout_built || state.layout != m_built_layout.layout)
+    {
+        m_layout_nodes.clear();
+        m_layout_root = BuildTemplate(state.layout);
+    }
     const LayoutItem::Ptr& workspace = m_layout_nodes[static_cast<size_t>(m_layout_root)].item;
     if(state.rail_top)
     {

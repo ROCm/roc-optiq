@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include "rocprofvis_settings_manager.h"
@@ -1213,6 +1214,74 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(layout.kernel_table_top == saved.kernel_table_top);
     };
 
+    // A preset file can name a panel twice; drawing one twice in a frame breaks it.
+    t = IM_REGISTER_TEST(e, "app", "compute_layout_preset_repeated_panel");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };  // 2 x 2 grid
+        if (panels_guard.kd == nullptr) return;
+        ComputeKernelDetailsViewTestPeer kd_peer{*panels_guard.kd};
+        ctx->Yield(2);
+
+        jt::Json json;
+        IM_CHECK(kd_peer.LayoutPreset().ToJson(json));
+        IM_CHECK(json.contains("slots"));
+        const int32_t repeated[COMPUTE_LAYOUT_MAX_SLOTS] = { 1, 1, 0, 1 };
+        for (int32_t slot = 0; slot < COMPUTE_LAYOUT_MAX_SLOTS; ++slot)
+            json["slots"][static_cast<size_t>(slot)] = repeated[slot];
+        IM_CHECK(kd_peer.LayoutPreset().FromJson(json));
+
+        const ComputeKernelDetailsViewTestPeer::LayoutSettings& layout = kd_peer.Layout();
+        const std::set<int32_t> panels(std::begin(layout.slots), std::end(layout.slots));
+        ctx->Yield(2);
+        IM_CHECK_EQ(layout.slots[0], 1);
+        IM_CHECK_EQ(layout.slots[2], 0);
+        IM_CHECK_EQ(static_cast<int32_t>(panels.size()), COMPUTE_LAYOUT_MAX_SLOTS);
+        IM_CHECK(*panels.begin() >= 0);
+        IM_CHECK(*panels.rbegin() < static_cast<int32_t>(ComputePane::kCount));
+    };
+
+    // Hiding or moving the kernel rail keeps the box sizes; a reset restores them.
+    t = IM_REGISTER_TEST(e, "app", "compute_layout_keeps_split_sizes_when_rail_changes");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };  // 2 x 2 grid, table rail shown
+        if (panels_guard.kd == nullptr) return;
+        ComputeKernelDetailsViewTestPeer                  kd_peer{*panels_guard.kd};
+        ComputeKernelDetailsViewTestPeer::LayoutSettings& layout = kd_peer.Layout();
+        layout.kernel_table_top = false;
+        ctx->Yield(2);
+
+        constexpr float DRAGGED = 0.6f;
+        IM_CHECK(kd_peer.WorkspaceSplit() != nullptr);
+        if (kd_peer.WorkspaceSplit() == nullptr) return;
+        kd_peer.WorkspaceSplit()->SetSplit(DRAGGED);
+        auto split_after_yield = [&]() {
+            ctx->Yield(2);
+            return kd_peer.WorkspaceSplit()->GetSplit();
+        };
+        layout.show_kernel_list = false;
+        IM_CHECK_EQ(split_after_yield(), DRAGGED);
+        layout.show_kernel_list = true;
+        IM_CHECK_EQ(split_after_yield(), DRAGGED);
+        layout.kernel_table_top = true;
+        IM_CHECK_EQ(split_after_yield(), DRAGGED);
+        layout.kernel_table_top = false;
+        IM_CHECK_EQ(split_after_yield(), DRAGGED);
+
+        // The default template already shows, so only the sizes are left to reset.
+        kd_peer.LayoutPreset().Reset();
+        const float default_split = split_after_yield();
+        kd_peer.WorkspaceSplit()->SetSplit(DRAGGED);
+        kd_peer.LayoutPreset().Reset();
+        IM_CHECK_EQ(split_after_yield(), default_split);
+        IM_CHECK_NE(default_split, DRAGGED);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "compute_presets_reject_malformed_json");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -1302,11 +1371,11 @@ void RegisterAppTests(ImGuiTestEngine* e)
         valid_table["compare_highlight"]  = 12.5;
         IM_CHECK(table_peer.TablePreset().FromJson(valid_table));
 
-        const std::set<MetricId>   orig_pins    = table_peer.PinnedMetrics();
+        const std::set<MetricId>   orig_pins    = table_peer.Pins();
         const std::set<uint64_t>   orig_tables  = table_peer.EnabledTables();
         const MetricCompareOptions orig_compare = table_peer.CompareOptions();
         auto table_unchanged = [&]() {
-            return table_peer.PinnedMetrics() == orig_pins &&
+            return table_peer.Pins() == orig_pins &&
                    table_peer.EnabledTables() == orig_tables &&
                    table_peer.CompareOptions().columns == orig_compare.columns &&
                    table_peer.CompareOptions().show_unmatched == orig_compare.show_unmatched &&
@@ -1538,7 +1607,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
             return;
         }
         for (int i = 0; i < 300 && peer.TableWidgets().empty(); i++) ctx->Yield(2);
-        std::vector<uint64_t> shown_before;
+        const std::set<MetricId> pins_before = peer.Pins();
+        std::vector<uint64_t>    shown_before;
         for (const auto& table : peer.TableWidgets())
         {
             if (peer.IsTableShown(table.first)) shown_before.push_back(table.first);
@@ -1577,6 +1647,53 @@ void RegisterAppTests(ImGuiTestEngine* e)
         }
         CaptureForReview(ctx, "metric_table_sticky_header");
 
+        // The rows under the stuck header take no clicks; the ones below it do.
+        bool pinned_through = false;
+        bool menu_through   = false;
+        bool pinned_below   = false;
+        for (const auto& table : peer.TableWidgets())
+        {
+            const MetricTableTestPeer table_peer{ *table.second };
+            if (!stuck || !table_peer.StickyHeaderShown()) continue;
+            const ImVec2             min     = table_peer.StickyMin();
+            const ImVec2             max     = table_peer.StickyMax();
+            const std::vector<float> columns = table_peer.StickyColumnX();
+            IM_CHECK(columns.size() >= 2);
+            if (columns.size() < 2) break;
+            constexpr float INSET = 4.0f;
+            const size_t    pins  = peer.PinnedCount();
+            for (float y = min.y + INSET; y < max.y - 1.0f && !pinned_through; y += INSET)
+            {
+                ctx->MouseMoveToPos(ImVec2(columns[0] + INSET, y));
+                ctx->MouseClick(ImGuiMouseButton_Left);
+                ctx->Yield(2);
+                pinned_through = peer.PinnedCount() != pins;
+                for (size_t column = 1; column < columns.size() && !menu_through; column++)
+                {
+                    ctx->MouseMoveToPos(ImVec2(columns[column] + INSET, y));
+                    ctx->MouseClick(ImGuiMouseButton_Right);
+                    ctx->Yield(2);
+                    menu_through = g.OpenPopupStack.Size > 0;
+                    ctx->PopupCloseAll();
+                }
+            }
+            const float row_h = max.y - min.y;
+            for (float y = max.y + INSET; y < max.y + row_h * 2.0f && !pinned_through &&
+                                          !pinned_below; y += INSET)
+            {
+                ctx->MouseMoveToPos(ImVec2(columns[0] + INSET, y));
+                ctx->MouseClick(ImGuiMouseButton_Left);
+                ctx->Yield(2);
+                pinned_below = peer.PinnedCount() != pins;
+            }
+            break;
+        }
+        while (peer.PinnedCount() > pins_before.size())
+        {
+            peer.Unpin(peer.FirstPinnedNotIn(pins_before));
+        }
+        peer.RebuildTables();
+
         for (const auto& table : peer.TableWidgets())
         {
             peer.ShowTable(table.first, std::find(shown_before.begin(), shown_before.end(),
@@ -1587,6 +1704,9 @@ void RegisterAppTests(ImGuiTestEngine* e)
 
         IM_CHECK(none_at_top);
         IM_CHECK(stuck);
+        IM_CHECK(!pinned_through);
+        IM_CHECK(!menu_through);
+        IM_CHECK(pinned_below);
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_table_view_pin_persists_across_kernel_switch");

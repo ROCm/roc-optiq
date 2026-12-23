@@ -489,12 +489,22 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
 
         struct NodeVisitor
         {
-            static void Visit(rocprofvis_dm_topology_node node, int depth)
+            std::set<uint64_t>    process_ids;
+            std::vector<uint64_t> process_refs;
+            size_t                num_queues_and_counters = 0;
+
+            void Visit(rocprofvis_dm_topology_node node, int depth)
             {
                 char* name = rocprofvis_dm_get_property_as_charptr(
                     node, kRPVControllerTopologyNodeName, 0);
                 uint64_t type = rocprofvis_dm_get_property_as_uint64(
                     node, kRPVControllerTopologyNodeType, 0);
+
+                if(type == kRPVControllerTopologyNodeQueue ||
+                   type == kRPVControllerTopologyNodeCounter)
+                {
+                    num_queues_and_counters++;
+                }
 
                 std::string indent(depth * 2, ' ');
                 spdlog::info("{}Node: name={}, type={}", indent, name ? name : "(null)",
@@ -531,6 +541,15 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
                             node, kRPVControllerTopologyNodePropertyValueIndexed, p);
                         spdlog::trace("{}  Property {}: key={}, value={}, type=int",
                                       indent, p, key, int_value);
+                        if(key == kRPVControllerProcessId)
+                        {
+                            process_ids.insert(int_value);
+                        }
+                        else if(key == kRPVControllerQueueProcess ||
+                                key == kRPVControllerCounterProcess)
+                        {
+                            process_refs.push_back(int_value);
+                        }
                     }
                 }
 
@@ -547,7 +566,18 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
             }
         };
 
-        NodeVisitor::Visit(root, 0);
+        NodeVisitor visitor;
+        visitor.Visit(root, 0);
+
+        // The controller finds the process of a queue or counter by its process id.
+        spdlog::info("Topology has {} processes, {} process references",
+                     visitor.process_ids.size(), visitor.process_refs.size());
+        CHECK(visitor.process_refs.size() == visitor.num_queues_and_counters);
+        for(uint64_t process_ref : visitor.process_refs)
+        {
+            INFO("process reference " << process_ref);
+            CHECK(visitor.process_ids.count(process_ref) == 1);
+        }
     }
 
     // Reads global histogram bucket dimensions from the trace, then iterates a

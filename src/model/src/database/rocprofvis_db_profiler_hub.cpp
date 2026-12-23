@@ -516,12 +516,6 @@ ProfilerHub::ProcessTrack(rocprofvis_dm_track_params_t& track_params)
         else if(GpuAndPMCTracks(track_params.track_indentifiers.category))
         {
             if(CachedTables(db_instance->GuidIndex())
-                ->PopulateTrackExtendedDataTemplate(
-                    this, db_instance->GuidIndex(), "Process",
-                    track_params.track_indentifiers.process_id) !=
-                kRocProfVisDmResultSuccess)
-                return kRocProfVisDmResultUnknownError;
-            if(CachedTables(db_instance->GuidIndex())
                    ->PopulateTrackExtendedDataTemplate(
                        this, db_instance->GuidIndex(), "Agent",
                        track_params.track_indentifiers.id[TRACK_ID_AGENT]) !=
@@ -586,6 +580,30 @@ catalog_agent_name(const InformationCatalog& catalog, uint64_t agent_id)
            catalog_text(catalog, "Agent", agent_id, "type_index") + ")";
 }
 
+// rocpd_info_process.id of the process a track was recorded in. The hub leaves it out
+// of some tracks, so fall back to the only process of the source, then to the owner
+// of the track's queue. Returns 0 when the process can't be told.
+static uint64_t
+track_process_row_id(const InformationCatalog& catalog, const ph_track_t& track)
+{
+    if(track.process_row_id != 0) return track.process_row_id;
+    const CatalogTable* processes = catalog.FindTable("Process");
+    if(processes != nullptr && processes->NumRows() == 1)
+    {
+        return std::strtoull(processes->CellTextByIndex(0, "id"), nullptr, 10);
+    }
+    switch(track.category)
+    {
+        case PH_TRACK_CATEGORY_KERNEL_DISPATCH_AGENT_QUEUE:
+        case PH_TRACK_CATEGORY_MEMORY_ALLOCATE_AGENT_QUEUE:
+        case PH_TRACK_CATEGORY_MEMORY_COPY_AGENT_QUEUE:
+        case PH_TRACK_CATEGORY_HIP_EVENT_AGENT_QUEUE:
+            return std::strtoull(catalog.CellText("Queue", track.queue_id, "pid"),
+                                 nullptr, 10);
+        default: return 0;
+    }
+}
+
 // Position of a track category in the timeline: host thread tracks first, then the
 // GPU queues by kind, then streams, and counters last. Tracks of the same rank keep
 // the order the hub listed them in.
@@ -620,6 +638,13 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id
     track_params.track_indentifiers.is_numeric[TRACK_ID_PID_OR_AGENT] = true;
     track_params.track_indentifiers.is_numeric[TRACK_ID_TID_OR_QUEUE] = true;
 
+    const uint64_t process_row_id = track_process_row_id(catalog, track);
+    if(process_row_id == 0)
+    {
+        spdlog::warn("Profiler hub track {} ({}) has no process", track.id,
+                     track.track_name != nullptr ? track.track_name : "");
+    }
+
     switch(track.category)
     {
         case PH_TRACK_CATEGORY_THREAD:
@@ -649,19 +674,29 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id
             track_params.op                          = kRocProfVisDmOperationNoOp;
             track_params.track_indentifiers.category = kRocProfVisDmPmcTrack;
             track_params.track_indentifiers.id[TRACK_ID_AGENT] = track.agent_id;
-            uint64_t counter_id = 0;
-            if(track.category == PH_TRACK_CATEGORY_PMC_MEMORY)
+            // Counter names repeat across processes and agents, so the name is
+            // only a fallback for tracks that carry no PMC id.
+            uint64_t counter_id = track.pmc_id;
+            if(counter_id == 0 &&
+               (track.category == PH_TRACK_CATEGORY_PMC_MEMORY ||
+                !catalog.FindRowId("PMC", "name", track.track_name, counter_id)))
             {
-                if(track.pmc_id == 0) return kRocProfVisDmResultUnknownError;
-                counter_id = track.pmc_id;
-            }
-            // Kernel and sample counters resolve through the PMC catalog.
-            else if(!catalog.FindRowId("PMC", "name", track.track_name, counter_id))
-            {
-                if(track.pmc_id == 0) return kRocProfVisDmResultUnknownError;
-                counter_id = track.pmc_id;
+                return kRocProfVisDmResultUnknownError;
             }
             track_params.track_indentifiers.id[TRACK_ID_COUNTER] = counter_id;
+            // ph_pmc_info_t has no process, so take it from the track. The
+            // topology matches on rocpd_info_process.id, not on the OS pid.
+            if(process_row_id != 0)
+            {
+                CachedTables(db_instance)
+                    ->Catalog()
+                    .SetInt("PMC", counter_id, "pid",
+                            static_cast<int64_t>(process_row_id));
+            }
+            else
+            {
+                spdlog::error("ProfilerHub: track does not have process id");
+            }
             names[TRACK_ID_AGENT]   = catalog_agent_name(catalog, track.agent_id);
             names[TRACK_ID_COUNTER] = track.track_name;
             // catalog_text(catalog, "PMC", track.queue_id, "symbol");
@@ -713,7 +748,8 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id
         default: return kRocProfVisDmResultInvalidParameter;
     }
     track_params.track_indentifiers.track_id           = track.id;
-    track_params.track_indentifiers.process_id         = track.pid;
+    // rocpd_info_process.id, not the OS pid: the topology matches on it.
+    track_params.track_indentifiers.process_id         = process_row_id;
     track_params.track_indentifiers.id[TRACK_ID_NODE]  = track.nid;
     track_params.track_indentifiers.tag[TRACK_ID_NODE] = Builder::NODE_ID_SERVICE_NAME;
     switch(track.category)
@@ -1039,6 +1075,13 @@ ProfilerHub::LoadInformationCatalog(const ph_node_t& node, uint32_t source_index
             set_optional_uint(catalog, "PMC", id, "instance_id", pmc.instance_id);
             set_optional_uint(catalog, "PMC", id, "is_constant", pmc.is_constant);
             set_optional_uint(catalog, "PMC", id, "is_derived", pmc.is_derived);
+            // ph_pmc_info_t has no process. AddTrack fills it for counters with a
+            // track; the rest are only known when the source has a single process.
+            if(node.process_list.processes != nullptr && node.process_list.list_size == 1)
+            {
+                catalog.SetInt("PMC", id, "pid",
+                               static_cast<int64_t>(node.process_list.processes[0].row_id));
+            }
         }
     }
 

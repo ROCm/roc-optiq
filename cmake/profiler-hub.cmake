@@ -9,7 +9,7 @@ set(PROFILER_HUB_SQLITE3_FROM_GIT OFF CACHE BOOL
 set(PROFILER_HUB_REPO    "https://github.com/ROCm/rocm-systems.git" CACHE STRING
     "Git URL for rocm-systems (override with an SSH URL if preferred)")
 # Set to known working commit on develop branch until profiler hub stabilizes
-set(PROFILER_HUB_TAG     "5aaf51e3f3aa731805ed404e1d31064557ea2ae8")
+set(PROFILER_HUB_TAG     "users/vstempen/prof-hub-integration")
 set(PROFILER_HUB_SUBDIR  "profilers/profiler-hub")
 # The hub generates its RocPD schema headers from this directory of the same checkout.
 # Without it the hub falls back to its own schema clone, which can go stale.

@@ -25,7 +25,7 @@ subtrees:
   - file: how-to/view-analysis
     title: View ROCm Compute Profiler analysis data in ROCm Optiq
   - file: how-to/launch-profiler
-    title: Launch a profiler from ROCm Optiq
+    title: Launch the ROCm profilers from ROCm Optiq
   - file: how-to/customize-views
     title: Customize ROCm Optiq
 

@@ -4,9 +4,9 @@
 
 .. _launch-profiler:
 
-*********************************
-Launch a profiler from ROCm Optiq
-*********************************
+*****************************************
+Launch the ROCm profilers from ROCm Optiq
+*****************************************
 
 You can run the ROCm profilers (ROCm Systems Profiler, ROCm Compute Profiler, and ROCprofiler-SDK) from the **Launch Profiler** window, either on a remote Linux host over SSH or on the local computer, where ROCm Optiq is installed. A run on the local computer is a *local run* and requires Linux. ROCm Optiq shows the profiler output while the run is in progress, and it can open the resulting trace or analysis data file. For a remote run, ROCm Optiq downloads the file first.
 

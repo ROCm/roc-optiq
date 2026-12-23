@@ -1048,8 +1048,9 @@ source-line property writes make a private copy for the edited handle.
 A line with a missing line number is transferred as line 0.
 
 The kernel stall fetch loads instruction-owned states and stall details. It
-also loads instruction-sample metadata by default. ISA View opts out with
-`kRPVControllerPcSamplingArgsIncludeInstructionSamples` set to zero.
+also loads instruction-sample metadata by default. ISA View sets
+`kRPVControllerPcSamplingArgsIncludeInstructionSamples` to include that group
+in developer builds and skip it in other builds.
 `kRPVControllerPCSamplingPcSampleStateInstructionUuid` identifies the
 instruction on a kernel state. The workload's stored source-line states carry
 `kRPVControllerPCSamplingPcSampleStateSourceLineUuid` and instruction ID 0.
@@ -1154,17 +1155,26 @@ owning layer mutex. ISA owns the code-object, kernel-symbol and instruction-line
 flags; source owns the source-file and instruction-correlation flags; stalls
 owns the sample-state, stall-detail and instruction-sample flags. Distinct scalar
 booleans avoid shared read-modify-write state across independently locked layers.
-The completion properties read `m_pc_sample_states_loaded` and `m_stalls_loaded`
-under the same stalls mutex used by their fetchers.
+The completion properties read `m_pc_sample_states_loaded`, `m_stalls_loaded`,
+and `m_instruction_samples_loaded` under the same stalls mutex used by their
+fetchers.
 Row-count setters clear their destination vectors before resizing so a failed
 fetch followed by a retry cannot preserve fields from an earlier result.
-Read-only uint64 properties `kRPVControllerPCSamplingSampleStatesLoaded` and
-`kRPVControllerPCSamplingStallDetailsLoaded` expose completed query groups under
+Read-only uint64 properties `kRPVControllerPCSamplingSampleStatesLoaded`,
+`kRPVControllerPCSamplingStallDetailsLoaded`, and
+`kRPVControllerPCSamplingInstructionSamplesLoaded` expose completed query groups under
 the stalls-layer lock. They are appended to the property bank to preserve existing
 IDs. They remain readable after a later query fails; a successful empty query is
 loaded as well. Stall details are complete only after both reasons and lookups
-succeed. Retrying the same request reuses completed groups and queries the failed
-group again.
+succeed. Instruction samples are complete only after records and lookup metadata
+load successfully; partial records after a lookup failure do not mark the group
+loaded. After sample states complete, stall details and instruction samples are
+attempted independently: a stall failure does not prevent issue-state loading,
+and an issue-state failure does not invalidate completed stalls. Cancellation
+stops subsequent queries. The combined future reports a failure if either
+requested group fails, while completion properties identify usable groups.
+Retrying the same request reuses completed groups and queries incomplete groups
+again.
 
 `GetLayerMutex(DataLayer)` and `GetPropertyMutex(property)` route
 locking to the right mutex for each property ID.
@@ -1178,6 +1188,13 @@ sampling does not measure progress state. Empty database cells leave the
 corresponding `std::optional` unset. Their UInt64 getters return
 `kRocProfVisResultNotLoaded` for an unset value, while a measured zero returns
 success with zero; `total_count` remains a required UInt64 value.
+
+Instruction-sample counts follow the same optional-value convention: SQL NULL
+or a missing `compute_instruction_sample.count` column returns
+`kRocProfVisResultNotLoaded` without overwriting the caller's output; a measured
+zero returns success. Replacing instruction-sample rows resets their counts.
+If either instruction-sample table is absent, the model returns successful empty
+sample and lookup results, preserving the completed sample-state and stall groups.
 
 Property bank: `rocprofvis_controller_pc_sampling_data_properties_t`
 (guarded by `__kRPVControllerPCSamplingPropertiesFirst` and
@@ -1568,6 +1585,11 @@ controller loading and verify that sample counts, stall details, and any remaini
 metric are still loaded successfully. Workload scenarios cover schema-2.5
 source-line ownership, lookup failure and retry, cached line reuse across
 kernels, and successful file discovery on an older schema.
+Instruction-sample scenarios use the default full fetch and cover missing tables,
+empty results, samples belonging to another state, missing/NULL counts, measured
+zero, populated counts, row replacement, and genuine query failures. Completion
+checks also cover skipped fetches, successful empty-result caching, partial records
+after lookup failure, and retry without refetching completed sample-state groups.
 
 `rocprofvis_controller_test_database.h` provides the shared `TemporaryDatabase`
 utility for PC-sampling and summary fixtures. It owns a copied database file,

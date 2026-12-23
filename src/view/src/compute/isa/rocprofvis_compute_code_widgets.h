@@ -48,8 +48,11 @@ public:
     virtual void Render() override = 0;
 
     void               SetLoadState(CodeLoadState state);
-    void               SetSamplingLoadState(SamplingStateRenderer::LoadState state,
-                                            bool can_retry);
+    void               SetSamplingLoadStates(const SamplingLoadStates& states)
+    {
+        SetSamplingLoadStates(states, states.CanRetry());
+    }
+    void               SetSamplingLoadStates(const SamplingLoadStates& states, bool can_retry);
     [[nodiscard]] bool TakeCodeRetryRequest();
     [[nodiscard]] bool TakeSamplingRetryRequest();
 
@@ -137,6 +140,7 @@ private:
         kSamplingState,
         kWaveOccupancy,
         kActiveThreads,
+        kIssueStateCounts,
         kSourceText,
         kCount
     };
@@ -191,6 +195,7 @@ private:
         kSamplingState,
         kWaveOccupancy,
         kActiveThreads,
+        kIssueStateCounts,
         kOffset,
         kInstruction,
         kCount

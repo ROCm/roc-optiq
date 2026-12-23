@@ -3572,11 +3572,14 @@ name for the remote `$PATH`, joined with `'/'` because the remote is
 addressed as POSIX. Resolving locally for a remote run would report the
 wrong machine's install and print a path that is not what executes.
 
-`LaunchConfig::tool_directory` is edited in the Advanced window via the
-shared `RenderToolLocationSection`, placed above the backend tabs because
-it belongs to the profile rather than to any one backend; in local mode the
-field also shows the absolute path the selection currently resolves to. A
-set directory is repeated under "Where to run" by
+Tools Directory and Python Venv are edited in the Environment window under
+"Where to run". `RenderToolLocationSection` and
+`RenderPythonEnvironmentSection` display inline errors and report whether
+their fields are empty or absolute for the launch destination. Save requires
+both fields to be valid. SSH paths must start with `/`; local paths follow
+the current platform's rules, including on Windows. The Tools Directory row
+can also show a resolved path hint for local runs when the input is valid.
+A set directory is repeated under "Where to run" by
 `RenderToolResolutionNotice`, so a profile imported from elsewhere cannot
 silently run a different build. If the tool is not in the configured
 directory the launch fails rather than falling back to `$ROCM_PATH` or

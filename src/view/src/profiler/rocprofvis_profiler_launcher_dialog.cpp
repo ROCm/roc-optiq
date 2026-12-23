@@ -923,13 +923,13 @@ ProfilerLauncherDialog::RenderToolLocationsWindow()
             ImGui::Separator();
 
             // Same browse handler as the Target paths. The fields edit
-            // m_environment_edit; nothing reaches the command until OK.
-            TargetBrowseFn on_browse = MakeBrowseFn();
-            RenderToolLocationSection(m_environment_edit.tool_directory, m_config.connection,
-                                      IsSshMode() ? std::string() : m_execution_cache.argv0,
-                                      on_browse);
-            RenderPythonEnvironmentSection(m_environment_edit.python_environment,
-                                           m_config.connection, on_browse);
+            // m_environment_edit; nothing reaches the command until Save.
+            TargetBrowseFn on_browse            = MakeBrowseFn();
+            const bool     tool_directory_valid = RenderToolLocationSection(
+                m_environment_edit.tool_directory, m_config.connection,
+                IsSshMode() ? std::string() : m_execution_cache.argv0, on_browse);
+            const bool python_environment_valid = RenderPythonEnvironmentSection(
+                m_environment_edit.python_environment, m_config.connection, on_browse);
             EndPanelCard();
 
             const float button_width = ButtonWidth("Cancel");
@@ -941,7 +941,11 @@ ProfilerLauncherDialog::RenderToolLocationsWindow()
                 open = false;
             }
             ImGui::SameLine();
-            if(AccentButton("Save##Environment", ImVec2(button_width, 0.0f), &m_settings))
+            ImGui::BeginDisabled(!tool_directory_valid || !python_environment_valid);
+            const bool save =
+                AccentButton("Save##Environment", ImVec2(button_width, 0.0f), &m_settings);
+            ImGui::EndDisabled();
+            if(save)
             {
                 m_config.tool_directory     = m_environment_edit.tool_directory;
                 m_config.python_environment = m_environment_edit.python_environment;

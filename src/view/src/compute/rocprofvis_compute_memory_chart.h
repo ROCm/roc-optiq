@@ -326,6 +326,7 @@ private:
         EventManager::InvalidSubscriptionToken;
 
     MemChartLayout m_layout;
+    friend struct ComputeKernelDetailsViewTestPeer;
 
     // Group boxes (title + rect) computed during layout, drawn behind blocks.
     std::vector<MemChartGroupBox> m_group_boxes;
@@ -407,6 +408,8 @@ private:
     void                          SetFit(bool fit);
     const ComputeMemoryChartView& DisplayedChart() const;
     ComputeMemoryChartView&       DisplayedChart();
+
+    friend struct ComputeKernelDetailsViewTestPeer;
 
     // Without metrics every value would be N/A.
     bool                   m_has_available_metrics;

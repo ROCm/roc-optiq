@@ -233,6 +233,18 @@ struct ComputeKernelDetailsViewTestPeer
     uint32_t CompareWorkloadId() const { return v.m_compare.workload_id; }
     uint32_t CompareKernelId() const { return v.m_compare.kernel_id; }
     bool     DeltaAvailable() const { return v.DeltaAvailable(); }
+    // Whether A's memory chart, as cached for drawing, has any value but N/A.
+    bool     MemoryChartHasValues() const
+    {
+        const ComputeMemoryChartPane* pane =
+            dynamic_cast<const ComputeMemoryChartPane*>(PanePtr(ComputePane::kMemoryChart));
+        if(!pane) return false;
+        for(const MemChartArrow& arrow : pane->m_chart.m_layout.arrows)
+        {
+            if(!arrow.cached_value.empty() && arrow.cached_value != "N/A") return true;
+        }
+        return false;
+    }
     bool     MemoryChartShowsDelta() const
     {
         return PaneShows(ComputePane::kMemoryChart, CompareSide::kDelta);
@@ -375,6 +387,19 @@ struct MetricTableTestPeer
     const MetricTableBase& t;
     // Whether the header row was last drawn stuck to the top of its container.
     bool StickyHeaderShown() const { return t.m_sticky_shown; }
+    // Cells whose text has `text` in it.
+    size_t CellsContaining(const char* text) const
+    {
+        size_t count = 0;
+        for(const auto& row : t.m_rows)
+        {
+            for(const auto& cell : row.second.values)
+            {
+                if(cell.second.value.find(text) != std::string::npos) count++;
+            }
+        }
+        return count;
+    }
     ImVec2 StickyMin() const { return t.m_sticky_min; }
     ImVec2 StickyMax() const { return t.m_sticky_max; }
     // Where each visible column's content starts, from the sticky header's cells.
@@ -589,6 +614,10 @@ struct KernelMetricTableTestPeer
     }
     int SortColumnIndex() const { return v.m_sort_column_index; }
     int SortOrder() const { return v.m_sort_order; }
+    // Same effects as a metric column's remove button and the toolbar's Presets >
+    // Reset customizations.
+    void RemoveMetricColumn(int index) { v.RemoveMetricColumn(index); }
+    void ResetPreset() { v.m_preset->Reset(); }
     // The shown rows (every workload's) and each row's workload.
     const std::vector<std::vector<std::string>>& Rows() const { return v.m_rows; }
     const std::vector<uint32_t>& RowWorkloads() const { return v.m_row_workloads; }

@@ -252,6 +252,13 @@ KernelMetricTable::ClearData()
     m_metrics_column_names.clear();
     m_bar_chart_columns.clear();
     ClearAllFilters();
+    if(m_sort_column_index >= PERMANENT_COLUMN_COUNT)
+    {
+        // The sorted metric is gone; fall back to the default.
+        m_sort_column_index = DURATION_COLUMN_INDEX;
+        m_sort_order        = kRPVControllerSortOrderDescending;
+        ++m_table_generation;
+    }
 }
 
 void
@@ -955,8 +962,8 @@ KernelMetricTable::SetupTableColumns(int column_count, float outer_width)
     for(int col = 0; col < column_count; col++)
     {
         ImGuiTableColumnFlags col_flags = ImGuiTableColumnFlags_WidthFixed;
-        // ImGui rebuilds the sort specs whenever the columns change (a metric added
-        // or removed), so the current sort is the default.
+        // ImGui takes the default only for a new table (see m_table_generation) or
+        // column; the others keep their sort, matched by name.
         if(col == m_sort_column_index)
         {
             col_flags |= ImGuiTableColumnFlags_DefaultSort |
@@ -1392,11 +1399,12 @@ KernelMetricTable::RemoveMetricColumn(int remove_index)
     m_bar_chart_columns = adjusted;
 
     // The sort follows its column; sorting by the removed one falls back to the
-    // default.
+    // default, in a new ImGui table so that it is taken (see SetupTableColumns).
     if(m_sort_column_index == removed_col)
     {
         m_sort_column_index = DURATION_COLUMN_INDEX;
         m_sort_order        = kRPVControllerSortOrderDescending;
+        ++m_table_generation;
     }
     else if(m_sort_column_index > removed_col)
     {

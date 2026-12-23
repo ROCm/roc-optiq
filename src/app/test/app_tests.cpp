@@ -1171,6 +1171,92 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(same(plot->Axes[ImAxis_Y1].Range.Max, box_y.Max));
     };
 
+    // An infinite value has no difference: N/A, never "nan%" or "inf%".
+    t = IM_REGISTER_TEST(e, "app", "compute_inline_compare_infinite_value");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };
+        if (panels_guard.kd == nullptr) return;
+        ComputeKernelDetailsViewTestPeer kd_peer{*panels_guard.kd};
+        ComputeTableView* tbl = kd_peer.TableViewPtr();
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(tbl != nullptr);
+        IM_CHECK(sel != nullptr);
+        if (tbl == nullptr || sel == nullptr) return;
+        ComputeTableViewTestPeer table_peer{*tbl};
+        if (!table_peer.HasAvailableMetrics())
+        {
+            ctx->LogWarning("SKIP: the database has no metric tables");
+            return;
+        }
+        CompareGuard  compare_guard{ kd_peer };
+        size_t        infinite_values = 0;
+        size_t        bad_differences = 0;
+        constexpr int MAX_KERNELS     = 10;
+        int           compared        = 0;
+        for (const KernelInfo* kernel : cv->GetDataProvider()->ComputeModel().GetKernelInfoList(
+                 sel->GetSelectedWorkload()))
+        {
+            if (kernel->id == sel->GetSelectedKernel() || compared == MAX_KERNELS) continue;
+            compared++;
+            kd_peer.CompareWith(sel->GetSelectedWorkload(), kernel->id);
+            WaitForCompareDeltas(ctx, table_peer);
+            for (const auto& table : table_peer.TableWidgets())
+            {
+                const MetricTableTestPeer cells{ *table.second };
+                infinite_values += cells.CellsContaining("inf");
+                bad_differences += cells.CellsContaining("nan") + cells.CellsContaining("+inf") +
+                                   cells.CellsContaining("inf%");
+            }
+        }
+        if (infinite_values == 0) ctx->LogWarning("SKIP: no kernel has an infinite metric");
+        IM_CHECK_EQ(bad_differences, (size_t)0);
+    };
+
+    // Picking another B must not leave the previous B's differences on the chart.
+    t = IM_REGISTER_TEST(e, "app", "compute_memory_chart_drops_previous_target");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };
+        if (panels_guard.kd == nullptr) return;
+        ComputeKernelDetailsViewTestPeer kd_peer{*panels_guard.kd};
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(sel != nullptr);
+        if (sel == nullptr) return;
+        const uint32_t        workload = sel->GetSelectedWorkload();
+        std::vector<uint32_t> targets;
+        for (const KernelInfo* kernel :
+             cv->GetDataProvider()->ComputeModel().GetKernelInfoList(workload))
+        {
+            if (kernel->id != sel->GetSelectedKernel()) targets.push_back(kernel->id);
+        }
+        if (targets.size() < 2)
+        {
+            ctx->LogWarning("SKIP: needs three kernels");
+            return;
+        }
+        CompareGuard compare_guard{ kd_peer };
+        kd_peer.CompareWith(workload, targets[0]);
+        kd_peer.ShowMemoryChartSide(CompareSide::kDelta);
+        auto wait_values = [&]() {
+            for (int i = 0; i < 300 && !kd_peer.MemoryChartHasValues(); i++) ctx->Yield(2);
+            return kd_peer.MemoryChartHasValues();
+        };
+        if (!kd_peer.MemoryChartShowsDelta() || !wait_values())
+        {
+            ctx->LogWarning("SKIP: no B - A in the memory chart");
+            return;
+        }
+        ctx->Yield(10);
+        kd_peer.CompareWith(workload, targets[1]);
+        IM_CHECK(!kd_peer.MemoryChartHasValues());  // Before the new B's values land.
+        IM_CHECK(wait_values());
+    };
+
     t = IM_REGISTER_TEST(e, "app", "compute_layout_preset_round_trip");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -3011,6 +3097,90 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(sort_after == 1);
         IM_CHECK(order_after == name_order);
         IM_CHECK(sorted_after);
+    };
+
+    // Removing metric columns keeps the sort on its column, or on Duration once that
+    // column is gone, rather than ImGui's fallback to the first column.
+    t = IM_REGISTER_TEST(e, "app", "compute_kernel_table_sort_after_column_removed");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputePanelsGuard panels_guard{ cv };  // kernel rail in Table mode
+        if (panels_guard.kd == nullptr) return;
+        KernelMetricTable* kt =
+            ComputeKernelDetailsViewTestPeer{*panels_guard.kd}.KernelMetricTablePtr();
+        ComputeSelection* sel = ComputeViewTestPeer{*cv}.ComputeSelectionPtr();
+        IM_CHECK(kt != nullptr);
+        IM_CHECK(sel != nullptr);
+        if (kt == nullptr || sel == nullptr) return;
+        KernelMetricTableTestPeer peer{*kt};
+        const WorkloadInfo* workload =
+            cv->GetDataProvider()->ComputeModel().GetWorkload(sel->GetSelectedWorkload());
+        std::vector<std::pair<MetricId, std::string>> picks;
+        if (workload)
+        {
+            for (const AvailableMetrics::Entry& entry : workload->available_metrics.list)
+            {
+                const AvailableMetrics::Table& table =
+                    workload->available_metrics.tree.at(entry.category_id)
+                        .tables.at(entry.table_id);
+                if (picks.size() < 2 && !table.value_names.empty())
+                    picks.emplace_back(MetricId{ entry.category_id, entry.table_id, entry.id },
+                                       table.value_names[0]);
+            }
+        }
+        if (picks.size() < 2)
+        {
+            ctx->LogWarning("SKIP: needs two metrics");
+            return;
+        }
+        auto settle = [&]() {
+            ctx->Yield(3);
+            for (int i = 0; i < 300 && peer.Fetching(); i++) ctx->Yield(2);
+            ctx->Yield(6);
+            for (int i = 0; i < 300 && peer.Fetching(); i++) ctx->Yield(2);
+        };
+        constexpr int DURATION     = 2;
+        constexpr int FIRST_METRIC = 4;
+        auto sorts_by = [&](int column) {
+            return peer.SortColumnIndex() == column &&
+                   peer.SortOrder() == kRPVControllerSortOrderDescending;
+        };
+        kt->ClearData();
+        kt->SetSort(DURATION, false);
+        settle();
+        for (const std::pair<MetricId, std::string>& pick : picks)
+        {
+            kt->SetExternalQuery(pick.first, pick.second);
+            settle();
+        }
+        const size_t added = peer.MetricColumnCount();
+        kt->SetSort(FIRST_METRIC + 1, false);
+        settle();
+        peer.RemoveMetricColumn(0);  // The sorted column moves left.
+        settle();
+        const bool followed = sorts_by(FIRST_METRIC);
+        kt->SetSort(FIRST_METRIC, false);
+        settle();
+        peer.RemoveMetricColumn(0);  // The sorted column itself.
+        settle();
+        const bool removed = sorts_by(DURATION);
+
+        kt->SetExternalQuery(picks[0].first, picks[0].second);
+        settle();
+        kt->SetSort(FIRST_METRIC, false);
+        settle();
+        peer.ResetPreset();
+        settle();
+        const bool reset = sorts_by(DURATION);
+        kt->SetSort(DURATION, false);
+        settle();
+
+        IM_CHECK_EQ(added, (size_t)2);
+        IM_CHECK(followed);
+        IM_CHECK(removed);
+        IM_CHECK(reset);
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_kernel_list_follows_table");

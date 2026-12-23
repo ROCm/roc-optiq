@@ -186,8 +186,9 @@ private:
     std::vector<int>                      m_visible_rows;
     uint64_t                              m_visible_rows_version = UINT64_MAX;
     std::string                           m_name_filter;
-    // Bumped when the sort is set from outside the table (the kernel list), so
-    // the ImGui table is created afresh with that sort as its default.
+    // Bumped when the sort is set from outside the table (the kernel list), or the
+    // sorted column is removed, so the ImGui table is created afresh with that sort
+    // as its default.
     int                                   m_table_generation = 0;
     // The fetch cycle in progress.
     std::vector<uint32_t>                 m_fetch_workloads;

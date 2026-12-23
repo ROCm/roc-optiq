@@ -3497,6 +3497,8 @@ ComputeMemoryChartPane::ApplyCompare(bool target_changed)
             }
             m_chart_b.SetSource(workload_id, m_compare.CompareKernelId());
             m_chart_b.FetchMemChartMetrics();
+            // Drop the previous B's differences until the new B's values land.
+            m_chart.RefreshValues();
         }
         if(m_side == CompareSide::kDelta && !m_compare.DeltaAvailable())
         {

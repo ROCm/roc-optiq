@@ -1843,10 +1843,12 @@ is applied client side to both, without a query; the table draws
 name filter). The Name column's filter cell edits it; the other columns' cells
 take a comparison (`> 100`), applied on Enter or Apply Filters. Columns are
 `Resizable`; a value column is as wide as its header or ten digits.
-The current sort column carries `DefaultSort` every frame and the table stays
-`Sortable` during fetches, so ImGui rebuilding its sort specs (columns added or
-removed) keeps the chosen sort. A sort set from outside (`SetSort`, the List's
-sort menu) bumps `m_table_generation`, part of the table's ImGui id, so the
+The table stays `Sortable` during fetches, so columns added or removed keep the
+chosen sort (ImGui matches them by name). The current sort column carries
+`DefaultSort`, which ImGui applies only to a new table: a sort set from outside
+(`SetSort`, the List's sort menu), or removing the sorted column
+(`RemoveMetricColumn`, `ClearData`; the sort becomes Duration), bumps
+`m_table_generation`, part of the table's ImGui id, so the
 table is created afresh with that default sort. After a query or re-sort the
 selected row is scrolled back into view. In fill mode only the table scrolls
 (its card and container have no scrollbar). `SetMarkedKernel` tints the compare target's row.

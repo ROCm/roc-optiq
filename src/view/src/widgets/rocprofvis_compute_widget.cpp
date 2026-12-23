@@ -281,11 +281,13 @@ FillCompareCells(MetricTableBase::Row& row, const CompareValueColumns& value,
     ImU32             shade   = 0;
     ImU32             a_shade = 0;
     ImU32             b_shade = 0;
-    if(a && b)
+    // Compared as shown, so a difference too small to show is no change. An infinite
+    // value has no difference (N/A).
+    const double shown_a = a ? RoundToShown(*a) : 0.0;
+    const double shown_b = b ? RoundToShown(*b) : 0.0;
+    if(a && b && std::isfinite(shown_a) && std::isfinite(shown_b))
     {
-        // Compared as shown, so a difference too small to show is no change.
-        const double shown_a = RoundToShown(*a);
-        const double delta   = RoundToShown(*b) - shown_a;
+        const double delta   = shown_b - shown_a;
         const bool   has_pct = shown_a != 0.0;
         const double pct     = has_pct ? delta / std::fabs(shown_a) * PERCENT : 0.0;
         delta_text           = FormatCompareNumber("%+.2f", delta);

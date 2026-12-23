@@ -2105,10 +2105,11 @@ Correlates source code and ISA through `SourceCodeWidget` and
 ISA (and vice versa). The ISA pane is the always-visible primary pane. The
 source-code pane is visible on the right by default and can be hidden or shown
 through the `Hide Source Code` / `Show Source Code` control.
-It is a pane of `ComputeKernelDetailsView` (View > Compute Profiler
-Panels > Show ISA). `ComputeView` checks once, after trace metadata loads,
+It is shown by `ComputeIsaPane`, a panel of `ComputeKernelDetailsView` picked
+in a box's header. `ComputeView` checks once, after trace metadata loads,
 whether any kernel has ISA lines; if none does, the view is never constructed
-and there is no ISA pane. It follows the selection unless `ShowKernel()` pins
+and the panel, still selectable, shows its `UnavailableMessage()`. The view
+follows the selection unless `ShowKernel()` pins
 it to another kernel (the compare target) until `FollowSelection()`; there is
 one view per compute tab because the data provider has a single PC-sampling
 callback.

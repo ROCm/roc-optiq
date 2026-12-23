@@ -376,16 +376,18 @@ FormatSignedValue(double delta)
     return delta > 0.0 ? "+" + text : text;
 }
 
-// " (+12.5%)": the change from `a` to `b` relative to `a`; empty when `a` is 0.
+// " (+12.5%)": the change from `a` to `b` relative to `a`; empty when there is no
+// such number (`a` is 0, or either is infinite).
 static std::string
 FormatChangeSuffix(double a, double b)
 {
-    if(a == 0.0)
+    const double change = (b - a) / std::fabs(a) * PERCENT;
+    if(a == 0.0 || !std::isfinite(change))
     {
         return std::string();
     }
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%+.1f%%", (b - a) / std::fabs(a) * PERCENT);
+    std::snprintf(buf, sizeof(buf), "%+.1f%%", change);
     return " (" + std::string(buf) + ")";
 }
 

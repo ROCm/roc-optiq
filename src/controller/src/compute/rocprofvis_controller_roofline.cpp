@@ -675,7 +675,7 @@ bool Roofline::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocpr
             out = kRPVControllerRooflineKernelIntensityTypeL2;
             break;
         }
-        case kRPVComputeColumnRooflineHBMCacheData:
+        case kRPVComputeColumnRooflineDeviceMemoryData:
         {
             out = kRPVControllerRooflineKernelIntensityTypeHBM;
             break;

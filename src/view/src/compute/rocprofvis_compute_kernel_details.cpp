@@ -21,6 +21,7 @@
 #include <cfloat>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace
@@ -2188,65 +2189,89 @@ ComputeKernelDetailsView::Preset::FromJson(jt::Json& json)
     {
         return false;
     }
-    LayoutSettings& layout = m_widget.m_layout;
-    bool            result = true;
-    auto read_bool = [&json, &result](const char* key, bool& out) {
-        if(json.contains(key))
+
+    LayoutSettings layout         = m_widget.m_layout;
+    bool           follow_by_name = m_widget.m_compare.follow_by_name;
+
+    auto read_bool = [&json](const char* key, bool& out) -> bool {
+        if(!json.contains(key))
         {
-            if(json[key].isBool())
-            {
-                out = json[key].getBool();
-            }
-            else
-            {
-                result = false;
-            }
+            return true;
         }
+        if(!json[key].isBool())
+        {
+            return false;
+        }
+        out = json[key].getBool();
+        return true;
     };
-    auto read_int = [&json, &result](const char* key, int32_t& out) {
-        if(json.contains(key))
+    auto read_int32 = [](const jt::Json& value, int32_t& out) -> bool {
+        if(!value.isLong())
         {
-            if(json[key].isLong())
-            {
-                out = static_cast<int32_t>(json[key].getLong());
-            }
-            else
-            {
-                result = false;
-            }
+            return false;
         }
+        const long long raw = value.getLong();
+        if(raw < static_cast<long long>(std::numeric_limits<int32_t>::min()) ||
+           raw > static_cast<long long>(std::numeric_limits<int32_t>::max()))
+        {
+            return false;
+        }
+        out = static_cast<int32_t>(raw);
+        return true;
     };
 
-    read_int(JSON_KEY_LAYOUT_TEMPLATE, layout.layout_template);
-    if(json.contains(JSON_KEY_LAYOUT_SLOTS) && json[JSON_KEY_LAYOUT_SLOTS].isArray())
+    if(json.contains(JSON_KEY_LAYOUT_TEMPLATE) &&
+       !read_int32(json[JSON_KEY_LAYOUT_TEMPLATE], layout.layout_template))
     {
-        std::vector<jt::Json>& slots = json[JSON_KEY_LAYOUT_SLOTS].getArray();
-        const size_t count = std::min(slots.size(), static_cast<size_t>(COMPUTE_LAYOUT_MAX_SLOTS));
-        for(size_t i = 0; i < count; ++i)
+        return false;
+    }
+    if(json.contains(JSON_KEY_LAYOUT_SLOTS))
+    {
+        if(!json[JSON_KEY_LAYOUT_SLOTS].isArray())
         {
-            if(slots[i].isLong())
+            return false;
+        }
+        const std::vector<jt::Json>& slots = json[JSON_KEY_LAYOUT_SLOTS].getArray();
+        for(size_t i = 0; i < slots.size(); ++i)
+        {
+            int32_t value = -1;
+            if(!read_int32(slots[i], value))
             {
-                layout.slots[i] = static_cast<int32_t>(slots[i].getLong());
+                return false;
+            }
+            if(i < static_cast<size_t>(COMPUTE_LAYOUT_MAX_SLOTS))
+            {
+                layout.slots[i] = value;
             }
         }
     }
-    read_bool(JSON_KEY_LAYOUT_KERNEL_LIST, layout.show_kernel_list);
-    bool table = layout.kernel_list_table;
-    bool top   = layout.kernel_table_top;
-    read_bool(JSON_KEY_LAYOUT_KERNEL_LIST_TABLE, table);
-    read_bool(JSON_KEY_LAYOUT_KERNEL_TABLE_TOP, top);
-    m_widget.SetKernelRailMode(table, top);
-    read_bool(JSON_KEY_COMPARE_FOLLOW_BY_NAME, m_widget.m_compare.follow_by_name);
-    // A preset from an older or newer build may hold values that name no panel.
-    m_widget.FillEmptySlots();
+    if(!read_bool(JSON_KEY_LAYOUT_KERNEL_LIST, layout.show_kernel_list) ||
+       !read_bool(JSON_KEY_LAYOUT_KERNEL_LIST_TABLE, layout.kernel_list_table) ||
+       !read_bool(JSON_KEY_LAYOUT_KERNEL_TABLE_TOP, layout.kernel_table_top) ||
+       !read_bool(JSON_KEY_COMPARE_FOLLOW_BY_NAME, follow_by_name))
+    {
+        return false;
+    }
+
     for(const std::unique_ptr<ComputeKernelDetailsPane>& pane : m_widget.m_panes)
     {
         if(!pane->LoadLayout(json))
         {
-            result = false;
+            return false;
         }
     }
-    return result;
+
+    const bool table = layout.kernel_list_table;
+    const bool top   = layout.kernel_table_top;
+    // Keep the previous rail mode flags until SetKernelRailMode saves its split ratio.
+    layout.kernel_list_table          = m_widget.m_layout.kernel_list_table;
+    layout.kernel_table_top           = m_widget.m_layout.kernel_table_top;
+    m_widget.m_layout                 = layout;
+    m_widget.SetKernelRailMode(table, top);
+    m_widget.m_compare.follow_by_name = follow_by_name;
+    // A preset from an older or newer build may hold values that name no panel.
+    m_widget.FillEmptySlots();
+    return true;
 }
 
 void

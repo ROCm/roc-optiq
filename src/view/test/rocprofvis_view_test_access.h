@@ -535,6 +535,10 @@ struct ComputeTableViewTestPeer
         v.m_pinned_metrics.erase(id);
         v.m_pinned_metric_table.RefillTable(v.m_pinned_metrics);
     }
+    PresetComponent&            TablePreset() const { return *v.m_preset; }
+    const std::set<MetricId>&   PinnedMetrics() const { return v.m_pinned_metrics; }
+    const std::set<uint64_t>&   EnabledTables() const { return v.m_enabled_tables; }
+    const MetricCompareOptions& CompareOptions() const { return v.m_compare_options; }
 };
 
 // The kernel metric table's sort column/order are updated each frame from the

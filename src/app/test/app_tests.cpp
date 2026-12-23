@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <filesystem>
 #include <fstream>
@@ -1210,6 +1211,164 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(layout.show_kernel_list == saved.show_kernel_list);
         IM_CHECK(layout.kernel_list_table == saved.kernel_list_table);
         IM_CHECK(layout.kernel_table_top == saved.kernel_table_top);
+    };
+
+    t = IM_REGISTER_TEST(e, "app", "compute_presets_reject_malformed_json");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        ComputeKernelDetailsView* kd = ComputeViewTestPeer{*cv}.KernelDetailsPtr();
+        IM_CHECK(kd != nullptr);
+        if (kd == nullptr) return;
+        ComputeKernelDetailsViewTestPeer kd_peer{*kd};
+        ComputeTableView* tbl = kd_peer.TableViewPtr();
+        IM_CHECK(tbl != nullptr);
+        if (tbl == nullptr) return;
+        ComputeTableViewTestPeer table_peer{*tbl};
+
+        ComputePanelsGuard panels_guard{ cv };
+        jt::Json saved_table_json;
+        IM_CHECK(table_peer.TablePreset().ToJson(saved_table_json));
+        struct TablePresetGuard
+        {
+            PresetComponent& preset;
+            jt::Json&        saved;
+            ~TablePresetGuard() { preset.FromJson(saved); }
+        } table_guard{ table_peer.TablePreset(), saved_table_json };
+
+        // --- ComputeKernelDetailsView::Preset::FromJson ---
+        ComputeKernelDetailsViewTestPeer::LayoutSettings& layout = kd_peer.Layout();
+        const ComputeKernelDetailsViewTestPeer::LayoutSettings orig_layout = layout;
+        auto layout_unchanged = [&]() {
+            if (layout.layout_template != orig_layout.layout_template ||
+                layout.show_kernel_list != orig_layout.show_kernel_list ||
+                layout.kernel_list_table != orig_layout.kernel_list_table ||
+                layout.kernel_table_top != orig_layout.kernel_table_top)
+                return false;
+            for (int32_t i = 0; i < COMPUTE_LAYOUT_MAX_SLOTS; ++i)
+            {
+                if (layout.slots[i] != orig_layout.slots[i]) return false;
+            }
+            return true;
+        };
+
+        {
+            jt::Json bad = 42;
+            IM_CHECK(!kd_peer.LayoutPreset().FromJson(bad));
+            IM_CHECK(layout_unchanged());
+        }
+        {
+            // Valid template + invalid non-array slots must not partially mutate.
+            jt::Json bad;
+            bad["template"] = static_cast<int32_t>(ComputeLayoutTemplate::kSingle);
+            bad["slots"]    = "not_an_array";
+            IM_CHECK(!kd_peer.LayoutPreset().FromJson(bad));
+            IM_CHECK(layout_unchanged());
+        }
+        {
+            // Valid template + wrong-typed slot entry must not partially mutate.
+            jt::Json bad;
+            bad["template"] = static_cast<int32_t>(ComputeLayoutTemplate::kSingle);
+            bad["slots"][0] = 0;
+            bad["slots"][1] = "bad";
+            IM_CHECK(!kd_peer.LayoutPreset().FromJson(bad));
+            IM_CHECK(layout_unchanged());
+        }
+        {
+            // Valid layout keys + wrong-typed pane key must not mutate layout.
+            jt::Json bad;
+            bad["template"]         = static_cast<int32_t>(ComputeLayoutTemplate::kSingle);
+            bad["kernel_list"]      = false;
+            bad["fit_memory_chart"] = "yes";
+            IM_CHECK(!kd_peer.LayoutPreset().FromJson(bad));
+            IM_CHECK(layout_unchanged());
+        }
+
+        // --- ComputeTableView::Preset::FromJson ---
+        jt::Json valid_table;
+        valid_table["pins"][0]["id"][0] = 2;
+        valid_table["pins"][0]["id"][1] = 1;
+        valid_table["pins"][0]["id"][2] = 0;
+        valid_table["tables"][0][0]     = 2;
+        valid_table["tables"][0][1]     = 1;
+        valid_table["tables"][1][0]     = 5;
+        valid_table["tables"][1][1]     = 2;
+        valid_table["compare_columns"][0] = true;
+        valid_table["compare_columns"][1] = false;
+        valid_table["compare_columns"][2] = true;
+        valid_table["compare_columns"][3] = false;
+        valid_table["compare_unmatched"]  = false;
+        valid_table["compare_highlight"]  = 12.5;
+        IM_CHECK(table_peer.TablePreset().FromJson(valid_table));
+
+        const std::set<MetricId>   orig_pins    = table_peer.PinnedMetrics();
+        const std::set<uint64_t>   orig_tables  = table_peer.EnabledTables();
+        const MetricCompareOptions orig_compare = table_peer.CompareOptions();
+        auto table_unchanged = [&]() {
+            return table_peer.PinnedMetrics() == orig_pins &&
+                   table_peer.EnabledTables() == orig_tables &&
+                   table_peer.CompareOptions().columns == orig_compare.columns &&
+                   table_peer.CompareOptions().show_unmatched == orig_compare.show_unmatched &&
+                   table_peer.CompareOptions().highlight_pct == orig_compare.highlight_pct;
+        };
+
+        {
+            jt::Json bad = "not_an_object";
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+        }
+        {
+            // Valid pins + malformed tables must not wipe existing pins/tables/compare.
+            jt::Json bad;
+            bad["pins"].setArray();
+            bad["tables"] = "not_an_array";
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+        }
+        {
+            // Out-of-range uint32_t IDs must be rejected without mutating state.
+            jt::Json bad;
+            bad["pins"].setArray();
+            bad["tables"][0][0] = -1;
+            bad["tables"][0][1] = 1;
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+        }
+        {
+            jt::Json bad;
+            bad["pins"][0]["id"][0] = 5000000000LL;
+            bad["pins"][0]["id"][1] = 1;
+            bad["pins"][0]["id"][2] = 0;
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+        }
+        {
+            // All-false compare_columns must be rejected without mutating state.
+            jt::Json bad = valid_table;
+            bad["compare_columns"][0] = false;
+            bad["compare_columns"][1] = false;
+            bad["compare_columns"][2] = false;
+            bad["compare_columns"][3] = false;
+            bad["compare_highlight"]  = 50.0;
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+        }
+        {
+            // Out-of-range / non-finite compare_highlight must be rejected.
+            jt::Json bad = valid_table;
+            bad["compare_highlight"] = 150.0;
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+
+            bad["compare_highlight"] = -1.0;
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+
+            bad["compare_highlight"] = std::numeric_limits<double>::infinity();
+            IM_CHECK(!table_peer.TablePreset().FromJson(bad));
+            IM_CHECK(table_unchanged());
+        }
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_pane_title_drag_swaps_boxes");

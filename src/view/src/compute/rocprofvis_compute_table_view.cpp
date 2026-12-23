@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace RocProfVis
@@ -35,6 +37,7 @@ constexpr float TABLE_PICKER_WIDTH_FRAMES = 12.0f;
 constexpr float TABLE_PICKER_MAX_HEIGHT_RATIO = 0.6f;
 // Width of the Compare options combo, in frame heights.
 constexpr float COMPARE_OPTIONS_WIDTH_FRAMES = 6.0f;
+constexpr float COMPARE_HIGHLIGHT_MAX_PCT    = 100.0f;
 // Share of the pane below the toolbar the pinned metrics may take; the listed
 // tables keep the rest.
 constexpr float PINNED_MAX_HEIGHT_RATIO = 0.5f;
@@ -558,7 +561,6 @@ ComputeTableView::RenderCompareOptions()
                       METRIC_COMPARE_COLUMN_COUNT,
                   "one label per MetricCompareColumn");
     constexpr float HIGHLIGHT_DRAG_SPEED = 0.5f;
-    constexpr float HIGHLIGHT_MAX_PCT    = 100.0f;
 
     bool changed = false;
     ImGui::SetNextItemWidth(ImGui::GetFrameHeight() * COMPARE_OPTIONS_WIDTH_FRAMES);
@@ -589,7 +591,7 @@ ComputeTableView::RenderCompareOptions()
         ImGui::TextUnformatted("Shade changes of at least");
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::DragFloat("##compare_highlight", &m_compare_options.highlight_pct,
-                         HIGHLIGHT_DRAG_SPEED, 0.0f, HIGHLIGHT_MAX_PCT, "%.1f%%",
+                         HIGHLIGHT_DRAG_SPEED, 0.0f, COMPARE_HIGHLIGHT_MAX_PCT, "%.1f%%",
                          ImGuiSliderFlags_AlwaysClamp);
         // Every table is rebuilt, so apply once the drag or edit ends.
         changed |= ImGui::IsItemDeactivatedAfterEdit();
@@ -859,97 +861,168 @@ ComputeTableView::Preset::ToJson(jt::Json& json)
 bool
 ComputeTableView::Preset::FromJson(jt::Json& json)
 {
-    bool result = true;
-    if(json.isObject() && json.contains(JSON_KEY_PINNED_METRICS))
+    if(!json.isObject())
+    {
+        return false;
+    }
+
+    auto read_uint32 = [](const jt::Json& value, uint32_t& out) -> bool {
+        if(!value.isLong())
+        {
+            return false;
+        }
+        const long long raw = value.getLong();
+        if(raw < 0 || raw > static_cast<long long>(std::numeric_limits<uint32_t>::max()))
+        {
+            return false;
+        }
+        out = static_cast<uint32_t>(raw);
+        return true;
+    };
+
+    bool               has_pins = false;
+    std::set<MetricId> parsed_pins;
+    if(json.contains(JSON_KEY_PINNED_METRICS))
     {
         jt::Json& pins = json[JSON_KEY_PINNED_METRICS];
-        if(pins.isArray())
+        if(!pins.isArray())
         {
-            for(jt::Json& obj : pins.getArray())
-            {
-                result &= obj.isObject() && obj.contains(JSON_KEY_PINNED_METRICS_ID) &&
-                          obj[JSON_KEY_PINNED_METRICS_ID].isArray() &&
-                          obj[JSON_KEY_PINNED_METRICS_ID].getArray().size() == 3 &&
-                          obj[JSON_KEY_PINNED_METRICS_ID].getArray()[0].isLong() &&
-                          obj[JSON_KEY_PINNED_METRICS_ID].getArray()[1].isLong() &&
-                          obj[JSON_KEY_PINNED_METRICS_ID].getArray()[2].isLong();
-            }
-            if(result)
-            {
-                Reset();
-                for(jt::Json& obj : pins.getArray())
-                {
-                    MetricId id;
-                    id.category_id = static_cast<uint32_t>(
-                        obj[JSON_KEY_PINNED_METRICS_ID].getArray()[0].getLong());
-                    id.table_id = static_cast<uint32_t>(
-                        obj[JSON_KEY_PINNED_METRICS_ID].getArray()[1].getLong());
-                    id.entry_id = static_cast<uint32_t>(
-                        obj[JSON_KEY_PINNED_METRICS_ID].getArray()[2].getLong());
-                    m_widget.m_pinned_metrics.insert(std::move(id));
-                }
-                m_widget.RestoreMetricPining();
-                m_widget.m_pinned_metric_table.RefillTable(m_widget.m_pinned_metrics);
-            }
+            return false;
         }
+        for(jt::Json& obj : pins.getArray())
+        {
+            if(!obj.isObject() || !obj.contains(JSON_KEY_PINNED_METRICS_ID) ||
+               !obj[JSON_KEY_PINNED_METRICS_ID].isArray() ||
+               obj[JSON_KEY_PINNED_METRICS_ID].getArray().size() != 3)
+            {
+                return false;
+            }
+            const std::vector<jt::Json>& parts =
+                obj[JSON_KEY_PINNED_METRICS_ID].getArray();
+            MetricId id;
+            if(!read_uint32(parts[0], id.category_id) ||
+               !read_uint32(parts[1], id.table_id) ||
+               !read_uint32(parts[2], id.entry_id))
+            {
+                return false;
+            }
+            parsed_pins.insert(id);
+        }
+        has_pins = true;
     }
-    if(result && json.isObject() && json.contains(JSON_KEY_SHOWN_TABLES))
+
+    bool               has_tables = false;
+    std::set<uint64_t> parsed_tables;
+    if(json.contains(JSON_KEY_SHOWN_TABLES))
     {
         jt::Json& tables = json[JSON_KEY_SHOWN_TABLES];
-        if(tables.isArray())
+        if(!tables.isArray())
         {
-            for(jt::Json& obj : tables.getArray())
-            {
-                result &= obj.isArray() && obj.getArray().size() == 2 &&
-                          obj.getArray()[0].isLong() && obj.getArray()[1].isLong();
-            }
-            if(result)
-            {
-                m_widget.m_enabled_tables.clear();
-                for(jt::Json& obj : tables.getArray())
-                {
-                    m_widget.m_enabled_tables.insert(MetricId::GetTableKey(
-                        static_cast<uint32_t>(obj.getArray()[0].getLong()),
-                        static_cast<uint32_t>(obj.getArray()[1].getLong())));
-                }
-            }
+            return false;
         }
+        for(jt::Json& obj : tables.getArray())
+        {
+            if(!obj.isArray() || obj.getArray().size() != 2)
+            {
+                return false;
+            }
+            const std::vector<jt::Json>& parts       = obj.getArray();
+            uint32_t                     category_id = 0;
+            uint32_t                     table_id    = 0;
+            if(!read_uint32(parts[0], category_id) || !read_uint32(parts[1], table_id))
+            {
+                return false;
+            }
+            parsed_tables.insert(MetricId::GetTableKey(category_id, table_id));
+        }
+        has_tables = true;
     }
-    if(result && json.isObject())
+
+    // Legacy presets only stored pins; when pins are present, omitted fields
+    // fall back to Reset() defaults instead of carrying over prior state.
+    MetricCompareOptions compare =
+        has_pins ? MetricCompareOptions() : m_widget.m_compare_options;
+    bool has_compare = false;
+
+    if(json.contains(JSON_KEY_COMPARE_COLUMNS))
     {
-        MetricCompareOptions compare = m_widget.m_compare_options;
-        if(json.contains(JSON_KEY_COMPARE_COLUMNS) && json[JSON_KEY_COMPARE_COLUMNS].isArray())
+        jt::Json& columns_json = json[JSON_KEY_COMPARE_COLUMNS];
+        if(!columns_json.isArray())
         {
-            std::vector<jt::Json>& columns = json[JSON_KEY_COMPARE_COLUMNS].getArray();
-            for(size_t column = 0; column < columns.size() && column < compare.columns.size();
-                ++column)
+            return false;
+        }
+        const std::vector<jt::Json>&             columns = columns_json.getArray();
+        std::bitset<METRIC_COMPARE_COLUMN_COUNT> parsed_columns;
+        for(size_t column = 0; column < columns.size(); ++column)
+        {
+            if(!columns[column].isBool())
             {
-                if(columns[column].isBool())
-                {
-                    compare.columns.set(column, columns[column].getBool());
-                }
+                return false;
             }
-        }
-        if(json.contains(JSON_KEY_COMPARE_UNMATCHED) &&
-           json[JSON_KEY_COMPARE_UNMATCHED].isBool())
-        {
-            compare.show_unmatched = json[JSON_KEY_COMPARE_UNMATCHED].getBool();
-        }
-        if(json.contains(JSON_KEY_COMPARE_HIGHLIGHT) &&
-           json[JSON_KEY_COMPARE_HIGHLIGHT].isNumber())
-        {
-            compare.highlight_pct =
-                static_cast<float>(json[JSON_KEY_COMPARE_HIGHLIGHT].getNumber());
+            if(column < parsed_columns.size())
+            {
+                parsed_columns.set(column, columns[column].getBool());
+            }
         }
         // A table shows at least one comparison column.
-        if(compare.columns.any())
+        if(!parsed_columns.any())
+        {
+            return false;
+        }
+        compare.columns = parsed_columns;
+        has_compare     = true;
+    }
+
+    if(json.contains(JSON_KEY_COMPARE_UNMATCHED))
+    {
+        if(!json[JSON_KEY_COMPARE_UNMATCHED].isBool())
+        {
+            return false;
+        }
+        compare.show_unmatched = json[JSON_KEY_COMPARE_UNMATCHED].getBool();
+        has_compare            = true;
+    }
+
+    if(json.contains(JSON_KEY_COMPARE_HIGHLIGHT))
+    {
+        if(!json[JSON_KEY_COMPARE_HIGHLIGHT].isNumber())
+        {
+            return false;
+        }
+        const double raw = json[JSON_KEY_COMPARE_HIGHLIGHT].getNumber();
+        if(!std::isfinite(raw) || raw < 0.0 ||
+           raw > static_cast<double>(COMPARE_HIGHLIGHT_MAX_PCT))
+        {
+            return false;
+        }
+        compare.highlight_pct = static_cast<float>(raw);
+        has_compare           = true;
+    }
+
+    if(has_pins)
+    {
+        m_widget.m_pinned_metrics  = std::move(parsed_pins);
+        m_widget.m_enabled_tables  = has_tables
+                                         ? std::move(parsed_tables)
+                                         : std::set<uint64_t>{ DEFAULT_SHOWN_TABLE };
+        m_widget.m_compare_options = compare;
+        m_widget.RebuildTableDataCache();
+        m_widget.RefreshPins();
+    }
+    else
+    {
+        if(has_tables)
+        {
+            m_widget.m_enabled_tables = std::move(parsed_tables);
+        }
+        if(has_compare)
         {
             m_widget.m_compare_options = compare;
             m_widget.RebuildTableDataCache();
             m_widget.RefreshPins();
         }
     }
-    return result;
+    return true;
 }
 
 void

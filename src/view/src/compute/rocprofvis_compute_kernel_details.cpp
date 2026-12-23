@@ -1385,13 +1385,11 @@ ComputeKernelDetailsView::RefreshKernelList()
         {
             continue;
         }
-        KernelGroup group{ workload, KernelsByDuration(workload->id), 0.0f };
-        double      total = 0.0;
+        KernelGroup group{ workload, KernelsByDuration(workload->id), 0 };
         for(const KernelInfo* kernel : group.kernels)
         {
-            total += static_cast<double>(kernel->dispatch_metrics[KernelInfo::DurationTotal]);
+            group.total_duration += kernel->dispatch_metrics[KernelInfo::DurationTotal];
         }
-        group.total_duration = static_cast<float>(total);
         kernel_count += group.kernels.size();
         m_kernel_groups.push_back(std::move(group));
     }
@@ -1617,14 +1615,16 @@ DrawCompareMarker(ImDrawList* draw_list, ImVec2 badge_min, bool is_a, bool is_b,
 // name as drawn (maybe elided).
 static std::string
 DrawKernelTabText(ImDrawList* draw_list, const KernelInfo& kernel, ImVec2 pos, float width,
-                  float total_duration)
+                  uint64_t total_duration)
 {
     SettingsManager& settings = SettingsManager::GetInstance();
     const float      line_h   = ImGui::GetTextLineHeight();
     const double     duration =
         static_cast<double>(kernel.dispatch_metrics[KernelInfo::DurationTotal]);
     const float share =
-        total_duration > 0.0f ? static_cast<float>(duration / total_duration) : 0.0f;
+        total_duration > 0
+            ? static_cast<float>(duration / static_cast<double>(total_duration))
+            : 0.0f;
     const TimeFormat time_format = settings.GetUserSettings().unit_settings.time_format;
     char             stats[KERNEL_TAB_STATS_SIZE];
     std::snprintf(stats, sizeof(stats), "%.1f%%   %s   %llu calls", share * 100.0f,
@@ -1654,7 +1654,7 @@ DrawKernelTabText(ImDrawList* draw_list, const KernelInfo& kernel, ImVec2 pos, f
 void
 ComputeKernelDetailsView::RenderKernelTab(const KernelInfo& kernel, uint32_t workload_id,
                                           bool selected, bool can_compare,
-                                          float total_duration)
+                                          uint64_t total_duration)
 {
     SettingsManager& settings = SettingsManager::GetInstance();
     const float      line_h   = ImGui::GetTextLineHeight();

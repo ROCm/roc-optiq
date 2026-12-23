@@ -230,7 +230,7 @@ private:
     void RenderKernelSortMenu();
     // `can_compare` is m_can_compare.
     void RenderKernelTab(const KernelInfo& kernel, uint32_t workload_id, bool selected,
-                         bool can_compare, float total_duration);
+                         bool can_compare, uint64_t total_duration);
     // The tab's body and marker column buttons, at the cursor: selects, sets or
     // stops B, and the context menu.
     void HandleKernelTabInput(const KernelInfo& kernel, uint32_t workload_id, bool selected,
@@ -294,7 +294,7 @@ private:
     {
         const WorkloadInfo*            workload;
         std::vector<const KernelInfo*> kernels;
-        float                          total_duration;
+        uint64_t                       total_duration;
     };
     std::vector<KernelGroup> m_kernel_groups;
     // More than one kernel in all, so there is a B to pick.
@@ -305,7 +305,7 @@ private:
     {
         const WorkloadInfo* workload;
         const KernelInfo*   kernel;
-        float               workload_duration;
+        uint64_t            workload_duration;
     };
     // Before the name filter.
     std::vector<ListedKernel> ListedKernels() const;

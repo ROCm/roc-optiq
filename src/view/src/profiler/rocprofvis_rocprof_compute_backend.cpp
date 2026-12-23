@@ -205,7 +205,7 @@ RocprofComputeBackend::RenderTargetSection(LaunchConfig const&   config,
                                         TargetLabelColumnWidth("Workload"));
         modified |= RenderTargetAutoLoadRow(
             m_settings.analyze_target.auto_load_trace, produces_trace,
-            "Turn on \"ROCpd database\" output to get a trace.");
+            "Turn on \"Analysis database\" to enable automatic opening of the results.");
     }
     else
     {
@@ -237,8 +237,8 @@ RocprofComputeBackend::RenderTargetSection(LaunchConfig const&   config,
                                 label_w);
         modified |= RenderTargetAutoLoadRow(
             m_settings.profile_target.auto_load_trace, produces_trace,
-            "Profile writes a workload folder. Run Analyze with \"ROCpd database\" "
-            "output to get a trace.");
+            "Profile writes a workload folder. Run Analyze with \"Analysis database\" "
+            "enabled to create a database you can open.");
     }
     return modified;
 }
@@ -409,8 +409,9 @@ RocprofComputeBackend::RenderProfilingOptions(rocprofvis_profiler_operation_t op
     {
         ImGui::BeginGroup();
         LaunchSubHeader("OUTPUT_FORMAT");
-        changed |= ToggleSwitch("ROCpd database", &m_settings.analyze_output_format_db);
-        HelpMarker("--output-format db", "Enable ROCpd SQLite output.");
+        changed |= ToggleSwitch("Analysis database", &m_settings.analyze_output_format_db);
+        HelpMarker("--output-format db",
+                   "Write results to a SQLite database that ROCm Optiq can open.");
         ImGui::EndGroup();
     }
     return changed;

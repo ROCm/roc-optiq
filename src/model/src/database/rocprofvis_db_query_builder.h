@@ -141,7 +141,7 @@ typedef struct rocprofvis_db_sqlite_dataflow_query_format
 
 typedef struct rocprofvis_db_sqlite_essential_data_query_format
 {
-    static constexpr const int NUM_PARAMS = 8;
+    static constexpr const int NUM_PARAMS = 9;
     std::string                parameters[NUM_PARAMS];
     std::vector<std::string>   from;
     std::vector<std::string>   where;

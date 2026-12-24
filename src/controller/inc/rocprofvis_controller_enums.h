@@ -908,6 +908,8 @@ typedef enum rocprofvis_event_data_category_enum_t
     kRocProfVisEventEssentialDataLevel,
     // Event stream track level
     kRocProfVisEventEssentialDataStreamLevel,
+    // Event self duration
+    kRocProfVisEventEssentialDataSelfDuration,
 
     // Event argument data
     kRocProfVisEventArgumentData,

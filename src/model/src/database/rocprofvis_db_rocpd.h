@@ -239,7 +239,7 @@ private:
 
             };
 
-        inline static SQLInsertParams s_level_schema_params = { { "eid", "INTEGER PRIMARY KEY" }, { "level", "INTEGER" }, { "parent_id", "INTEGER" } };
+        inline static SQLInsertParams s_level_schema_params = { { "eid", "INTEGER PRIMARY KEY" }, { "level", "INTEGER" }, { "parent_id", "INTEGER" }, { "self_duration", "INTEGER" } };
 
         friend class RocpdMetadataVersionControl;
 

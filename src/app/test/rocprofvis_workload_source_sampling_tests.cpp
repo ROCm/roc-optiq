@@ -116,8 +116,12 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         view.Update();
     };
     const auto load_initial_selection = [&] {
-        selection.SelectWorkload(workload_id);
+        // SelectWorkload would open the busiest kernel; these tests use the first.
+        selection.Select(workload_id, kernels.front()->id);
         EventManager::GetInstance()->DispatchEvents();
+        // The view has no subscriptions of its own; its pane forwards the selection.
+        view.SetSelectedWorkload(selection.GetSelectedWorkload());
+        view.SetSelectedKernel(selection.GetSelectedKernel());
         REQUIRE(provider.IsRequestPending(workload_request));
         view.Update();
         REQUIRE(drain_requests(update_view));
@@ -376,6 +380,7 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         REQUIRE(kernels[1]->pc_sampling_data.stalls_state == PcSamplingLayerState::kNotRead);
         selection.SelectKernel(kernels[1]->id);
         EventManager::GetInstance()->DispatchEvents();
+        view.SetSelectedKernel(selection.GetSelectedKernel());
         REQUIRE(drain_requests([&] {
             REQUIRE_FALSE(provider.IsRequestPending(workload_request));
             provider.Update();
@@ -406,6 +411,7 @@ TEST_CASE("Workload source sampling caches file text and reports load failures",
         database.Execute("ALTER TABLE compute_pc_sample_stall_reason RENAME TO unavailable_stalls;");
         selection.SelectKernel(kernels[1]->id);
         EventManager::GetInstance()->DispatchEvents();
+        view.SetSelectedKernel(selection.GetSelectedKernel());
         REQUIRE(drain_requests(update_view));
 
         REQUIRE(kernels[1]->pc_sampling_data.stalls_state == PcSamplingLayerState::kFailed);

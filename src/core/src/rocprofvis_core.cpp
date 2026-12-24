@@ -113,9 +113,24 @@ extern "C"
             }
 
             std::vector<std::shared_ptr<spdlog::sinks::sink>> sinks;
-            auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(log_path, true);
-            file_sink->set_level(spdlog::level::debug);
-            sinks.push_back(file_sink);
+            // spdlog throws when the file can't be opened (read-only or missing
+            // folder); log to the console and ring buffer only in that case.
+            std::string file_sink_error;
+            if(log_path)
+            {
+                try
+                {
+                    auto file_sink =
+                        std::make_shared<spdlog::sinks::basic_file_sink_mt>(log_path, true);
+                    file_sink->set_level(spdlog::level::debug);
+                    sinks.push_back(file_sink);
+                }
+                catch(const spdlog::spdlog_ex& e)
+                {
+                    file_sink_error = e.what();
+                    g_rpv_log_path.clear();
+                }
+            }
 
             auto buffer_sink = std::make_shared<RocProfVis::Core::BufferSinkMT>();
             buffer_sink->set_level(spdlog::level::debug);
@@ -144,6 +159,11 @@ extern "C"
 
             spdlog::set_default_logger(new_logger);
             spdlog::set_level(static_cast<spdlog::level::level_enum>(log_level));
+
+            if(!file_sink_error.empty())
+            {
+                spdlog::warn("No log file: {}", file_sink_error);
+            }
         }
     }
 

@@ -10,6 +10,8 @@ ROCm Optiq is a unified visualization and analysis tool for performance data col
 
 ROCm Optiq has no dependency on the ROCm stack itself, so trace and analysis files can be visualized on any machine running a supported Windows, Linux, or macOS operating system, independent of where the data was collected.
 
+You can also launch the ROCm profilers (ROCm Systems Profiler, ROCm Compute Profiler, and ROCprofiler-SDK) from ROCm Optiq, either on a remote Linux host over SSH or on a local Linux computer, and open the resulting trace or analysis data. This feature is in Tech Preview. See :ref:`launch-profiler`.
+
 .. _trace-file:
 
 Visualize ROCm Systems Profiler and ROCprofiler-SDK traces

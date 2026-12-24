@@ -44,6 +44,15 @@ ROCm Optiq supports the ROCm ``.db`` and ``.rpd`` database formats.
 
 Select **File** > **Open** to open a trace. You can also open files by dragging them into the application window.
 
+.. _open-remote-trace:
+
+Open a trace on a remote host
+-----------------------------
+
+To open a trace that is on a remote host, select **File** > **Open Remote...**. If you haven't saved an SSH connection, the **Remote Settings** dialog opens first. See :ref:`ssh-connection`. In the **Open Remote Trace** window, browse to the file and click **Open**. ROCm Optiq downloads the file to the **Remote trace location** in **Edit** > **Preferences** > **Other**, and then opens it.
+
+To run a profiler and open its trace, see :ref:`launch-profiler`.
+
 .. _view-trace-troubleshooting:
 
 Troubleshooting

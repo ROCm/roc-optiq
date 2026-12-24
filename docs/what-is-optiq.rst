@@ -105,5 +105,6 @@ When ROCm Optiq starts without an open project, the Welcome page displays:
 
    - Opening a file creates a new tab and activates it. 
    - ROCm Optiq prevents opening a second tab for the same underlying trace database, including the case when a ``.rpv`` project references an already-open ``.db``. 
+   - Right-click a project tab to select **Copy file name** or **Copy full path**.
 
 

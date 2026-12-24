@@ -138,9 +138,9 @@ Showing where kernels are positioned relative to these rooflines helps determine
 - Use the filter dropdowns at the top of the **Roofline Analysis** pane to show or hide groups of chart elements together, instead of toggling them one by one in the **Custom** section of the |gear| menu:
 
   - **Compute Peak**: Enables ceilings of a specific precision.
-  - **Bandwidth Peak**: Enables ceilings of a specific cache or memory level.
+  - **Bandwidth Peak**: Enables ceilings of a specific cache or memory level (HBM, L2, L1, LDS, or L0). Only levels that have data are listed.
   - **Kernel**: Enables kernel markers for a specific kernel.
-  - **Kernel Bandwidth**: Enables kernel markers for a specific cache or memory level.
+  - **Kernel Bandwidth**: Enables kernel markers for a specific cache or memory level (HBM, L2, L1, LDS, or L0). Only levels that have data are listed.
 
 Summary View: System Speed-of-Light
 -------------------------------------
@@ -208,6 +208,13 @@ Each cache or memory block presents its associated counter values and derived me
 
 This visual diagram displays counter values and calculations to help you understand which cache level each memory transaction corresponds to and how they interact.  
 
+If the layout in the analysis database defines them, the chart also shows:
+
+- **Scope bars**: Labeled brackets above the main row that show which columns belong to the same part of the hardware.
+- **Arrow groups**: Titled outlines around related arrows between two columns.
+
+Long arrow labels are shortened. Hover over a label to see the full text.
+
 Select a kernel in the **Kernel Selection Table** or the **Kernel** dropdown to view the memory chart of the selected kernel. See :ref:`select-workload-kernel`. 
 
 Kernel Details: System Speed-of-Light 
@@ -240,6 +247,8 @@ ISA View
    **ISA View** is in **Tech Preview**, and its functionality might change.
 
 **ISA View** lists the instructions of the selected kernel's code object with PC-sampling counts for each instruction. Select an instruction to see its type and stall reasons. When source file information is available, the view also shows the matching source lines.
+
+The instruction list and the source code pane can also show **Wave occupancy %** and **Active threads %**. These columns are hidden by default. To show them, right-click a column header and select the column. Each value is an average weighted by sample count. A dash (—) means that the value is unavailable, for example, because there are no samples or the database doesn't include the metric.
 
 .. image:: ../images/ISA-view.png
    :width: 800

@@ -33,6 +33,8 @@ Key views include:
 - :ref:`summary-view`: Summarizes kernel executions, memory operations, and thread operations, and shows the system topology and counters.
 - :ref:`minimap`: Provides a compact overview of event density and counter values across the entire trace, enabling rapid navigation of large datasets.
 
+Ask Optiq, a chat assistant in Tech Preview, answers questions about an open ROCm Systems Profiler or ROCprofiler-SDK trace. See :ref:`ask-optiq`.
+
 Analyze ROCm Compute Profiler data
 ==================================
 

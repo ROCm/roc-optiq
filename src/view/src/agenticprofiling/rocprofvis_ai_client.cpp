@@ -1026,7 +1026,9 @@ BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour,
     }
     if(request.enable_tools)
     {
-        body["tools"]       = BuildAssistantToolsJson(request.compute_tools);
+        body["tools"]       = request.tools.isNull()
+                                  ? BuildAssistantToolsJson(request.compute_tools)
+                                  : request.tools;
         body["tool_choice"] = "auto";
     }
     if(without_reasoning)

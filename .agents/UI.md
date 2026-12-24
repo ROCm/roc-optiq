@@ -2958,7 +2958,8 @@ two are kept apart rather than merged: `StartAssistantTool` searches
 either the system tables (UI, data, script) or the compute ones
 (`GetAssistantSharedUiToolHandlers`, `GetAssistantComputeToolHandlers`),
 `BuildAssistantToolsJson(is_compute)` sends only the matching schema,
-and `AssistantSystemPrompt(is_compute)` sends only the matching body.
+and `AssistantSystemPrompt(is_compute, multi_process)` sends only the
+matching body.
 
 Reading the wrong model is the failure this prevents, and it fails
 silently rather than loudly: `DataProvider` owns a `TraceDataModel` and
@@ -3035,6 +3036,32 @@ pure module (Catch2 target `roc-optiq-assistant-tests`) that matches names,
 signs every change, separates per-call time when call counts differ, and
 reports a name hidden in one run's "Others" row as unknown, not gone.
 
+**Several processes in one trace.** A system trace whose topology holds more
+than one process (`assistant_trace_is_multi_process`), usually the ranks of
+one job, gets its own prompt paragraph, side-by-side summary readings, and
+per-queue window default on `track_statistics`. A trace of one process keeps
+its single-process prompt and omits those side-by-side readings.
+`m_turn_multi_process` pins this beside the kind; the one change a turn can
+see is from false to true, when it was asked before its trace had loaded.
+What to keep straight:
+
+- **A capture is not a file.** Timestamps are re-based per database instance
+  (`TrackInfo::instance_id`), and a merged file holds several, so the warning
+  that clocks do not line up follows captures while the file count follows
+  `TrackInfo::file_id`.
+- **A queue track is not always dispatches.** Allocations, copies and HIP
+  events are typed `TrackInfo::Queue` too, so anything about kernels checks
+  `operation_types` for `kRocProfVisDmOperationDispatch` as well.
+- **Summary ids go out quoted in both schemas.** Node hashes and second-file
+  instance bits both sit above 2^53, which a JSON number cannot hold exactly,
+  so `id` is a string parameter on every system trace.
+
+`trace_overview` lists where each process ran and when. `get_summary` and
+`get_summary_event_metrics` with a level and no id put every scope of that
+level side by side. The arithmetic and layout are in
+`rocprofvis_ai_process_view.{h,cpp}`, pure like the run comparison and covered
+by the same test target.
+
 **Gated behind `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`, default OFF**, the
 same way remote and profiler launch are gated. Everything in
 `src/view/src/agenticprofiling/` is left out of `VIEW_FILES` when the
@@ -3089,7 +3116,9 @@ Layered, transport at the bottom and the panel at the top:
   The tool descriptions here are the only instructions the model gets
   about what each tool is for, so they are product behaviour rather
   than incidental text. Two sets, chosen by `is_compute` and each
-  assembled once into its own function-local static; two label lists,
+  assembled once into its own function-local static, plus the system set
+  reworded for several processes
+  (`build_assistant_multi_process_tools_json`); two label lists,
   which is what `AssistantToolNameList(is_compute)` reports. The status
   lookup searches both, since a tool name means the same thing whichever
   trace is in front.
@@ -3320,9 +3349,11 @@ Rules that are easy to get wrong here:
   says the summary is still loading instead of printing zero totals,
   and `get_summary` parks on the request already in flight.
 - **The prompt is a shared base plus one body per trace kind.**
-  `AssistantSystemPrompt(is_compute)` concatenates
+  `AssistantSystemPrompt(is_compute, multi_process)` concatenates
   `ASSISTANT_SHARED_OPENING`, then either
   `ASSISTANT_SYSTEM_TRACE_PROMPT` or `ASSISTANT_COMPUTE_TRACE_PROMPT`,
+  then - a system trace of several processes only -
+  `ASSISTANT_MULTI_PROCESS_PROMPT`,
   then `ASSISTANT_SHARED_FINISHING`, then - compute only -
   `ASSISTANT_COMPUTE_FIX_WORTH`, and last `ASSISTANT_SHARED_NEXT_STEPS`.
   The split is by subject, not by
@@ -4505,6 +4536,11 @@ All under `agenticprofiling/`, compiled only with
 - `DiffRunCategory`, `FormatRunChange`, `FormatRunCategory` ->
   `agenticprofiling/rocprofvis_ai_trace_compare.h` -> The arithmetic
   behind `compare_traces`, free of the data model.
+- `ProcessPlacement`, `ProcessGpu`, `format_process_totals`,
+  `format_process_placements`, `format_scope_family`, `unique_scope_tags` ->
+  `agenticprofiling/rocprofvis_ai_process_view.h` -> Where each process of
+  one trace ran, and one event family side by side across scopes, free of the
+  data model.
 - `AssistantToolContext`, `AssistantFetchState`, `AssistantFetchKind`,
   `AssistantToolStartResult`, `ASSISTANT_COMPUTE_WORKLOAD_SCOPE`,
   `StartAssistantTool`, `MakeAssistantToolContext`,
@@ -4537,13 +4573,14 @@ All under `agenticprofiling/`, compiled only with
   -> Runs model-written Python through `DataProvider::ExecuteScript`.
   Needs `ROCPROFVIS_ENABLE_SCRIPTING` as well; the table is empty
   otherwise. System traces only.
-- `BuildAssistantToolsJson`, `AssistantToolStatusLabel`,
-  `AssistantToolNameList` ->
+- `BuildAssistantToolsJson`, `build_assistant_multi_process_tools_json`,
+  `AssistantToolStatusLabel`, `AssistantToolNameList` ->
   `agenticprofiling/rocprofvis_ai_tool_schema.h` -> Thread-safe, reads
   no view state. The first and last take `is_compute`.
 - `AssistantSystemPrompt` ->
   `agenticprofiling/rocprofvis_ai_prompts.h` -> Shared base plus the
-  body for the trace kind passed in.
+  body for the trace kind passed in, and the paragraph about several
+  processes when asked for.
 - `BuildAssistantWhereClause`, `AssistantGroupByFromArgs`,
   `ResolveAssistantSortColumn` ->
   `agenticprofiling/rocprofvis_ai_tool_query.h` -> Model arguments to

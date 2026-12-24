@@ -36,6 +36,7 @@ Use the **Edit** > **Preferences** menu to open the **Settings** dialog. The fol
 - The multi-node decorators visibility. This controls whether to enable node colors in the :ref:`topology` view and node labels in the track descriptions.
 - The topology sidebar icon button visibility. This controls whether the |eye| (show/hide track) and |scroll| (go to track) icon buttons display in the sidebar of the :ref:`topology`.
 - The font size.
+- **Display** > **Zoom with the scroll wheel**. Enable this to zoom at the pointer over the timeline graph without holding **Ctrl**. By default, the wheel scrolls the tracks. Over the **Description** column it always scrolls the tracks.
 
   .. image:: ../images/settings.png
      :width: 600

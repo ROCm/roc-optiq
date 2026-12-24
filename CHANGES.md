@@ -34,6 +34,15 @@ These features are in progress and available for preview only (build from source
 - **Python analysis**: Improved script-offer safety and approval handling. Build flag: `ROCPROFVIS_ENABLE_SCRIPTING`.
 - **Profiler Hub**: Added a multi-node and rocpd v2 trace backend. Build flag: `ROCPROFVIS_ENABLE_PROFILER_HUB`.
 
+### Changed
+
+#### Features and improvements
+
+##### Timeline and navigation
+
+- The wheel now scrolls tracks over the timeline graph. **Ctrl**+wheel zooms at the pointer and **Shift**+wheel pans horizontally. To restore wheel-only zoom, enable **Preferences** > **Display** > **Zoom with the scroll wheel**.
+- Press `.` or `,` to select the next or previous loaded event on the same track.
+
 ### Resolved issues
 
 - Updated third-party libraries for security fixes: mbedTLS 3.6.7, SQLite 3.54.1, and libssh2 and zlib to upstream commits past their latest releases (1.11.1 and 1.3.2), which do not yet include the fixes.

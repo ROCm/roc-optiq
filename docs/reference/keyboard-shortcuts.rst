@@ -22,12 +22,20 @@ Use these shortcuts in the ROCm Systems Profiler trace view.
        - ``Shift`` + the above
      * - Zoom in and out at the cursor
        - ``W`` / ``S``
+     * - Scroll the tracks
+       - Mouse wheel over **Description** or, by default, **Graph**
+     * - Zoom at the cursor over **Graph**
+       - ``Ctrl`` + mouse wheel, or the wheel alone with **Zoom with the scroll wheel** enabled
+     * - Pan left or right over **Graph**
+       - ``Shift`` + mouse wheel, horizontal wheel, or horizontal trackpad swipe
      * - Select a time range
        - ``Ctrl`` + left-drag
      * - Mark selected events as a time range, or clear them
        - ``M``
      * - Zoom to the selected time range
        - ``Z``
+     * - Select the next or previous event on the same track
+       - ``.`` / ``,``
      * - Clear the time range selection
        - ``Esc``
      * - Multi-select events

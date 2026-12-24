@@ -64,6 +64,8 @@ public:
     void SelectTrackEvent(uint64_t track_id, uint64_t event_id);
     void UnselectTrackEvent(uint64_t track_id, uint64_t event_id);
     bool GetSelectedEvents(std::vector<uint64_t>& event_ids) const;
+    // The most recently selected event that is still selected.
+    bool GetLastSelectedEvent(uint64_t& track_id_out, uint64_t& event_id_out) const;
     bool EventSelected(uint64_t event_id) const;
     void UnselectAllEvents();
     bool HasSelectedEvents() const;
@@ -105,7 +107,15 @@ private:
     double                       m_selected_range_start;
     double                       m_selected_range_end;
 
-    std::unordered_set<uint64_t>              m_selected_event_ids;
+    // Keep the selection order with the event so removing it cannot leave a
+    // stale navigation anchor. A UUID can appear on both a queue and a stream.
+    struct SelectedEvent
+    {
+        uint64_t track_id;
+        uint64_t order;
+    };
+    uint64_t                                    m_next_selection_order = 0;
+    std::unordered_map<uint64_t, SelectedEvent> m_selected_events;
     std::unordered_map<uint64_t, HighlightInfo> m_highlighted_events;
 
     static constexpr double HIGHLIGHT_TIMEOUT_S = 10.0;

@@ -495,11 +495,18 @@ TraceView::HandleHotKeys()
         }
     }
 
-    if(hk.WasActionTriggered(HotkeyActionId::kZoomToSelection))
+    if(m_timeline_view)
     {
-        if(m_timeline_view)
+        if(hk.WasActionTriggered(HotkeyActionId::kZoomToSelection))
         {
             m_timeline_view->ZoomToTimeRangeSelection();
+        }
+
+        const bool next     = hk.WasActionTriggered(HotkeyActionId::kNextEvent);
+        const bool previous = hk.WasActionTriggered(HotkeyActionId::kPreviousEvent);
+        if(next != previous)
+        {
+            m_timeline_view->SelectAdjacentEvent(next);
         }
     }
 }

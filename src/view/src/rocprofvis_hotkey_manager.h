@@ -24,6 +24,8 @@ enum class HotkeyActionId
     kClearSelection,
     kToggleMark,
     kZoomToSelection,
+    kNextEvent,
+    kPreviousEvent,
     kBookmarkSave0,
     kBookmarkSave1,
     kBookmarkSave2,

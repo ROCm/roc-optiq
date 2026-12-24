@@ -825,6 +825,12 @@ struct TimelineViewTestPeer
 {
     const TimelineView& v;
 
+    static const TraceEvent* AdjacentEvent(const std::vector<TraceEvent>& events,
+                                           const TraceEvent& anchor, bool forward)
+    {
+        return TimelineView::FindAdjacentEvent(events, anchor, forward);
+    }
+
     float MaxYScroll() const { return v.m_content_max_y_scroll; }
 
     // Topology sort order, derived from the model's TopologyTree. Must be a full

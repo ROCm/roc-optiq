@@ -1104,6 +1104,16 @@ The big one. Owns the timeline rendering surface. Members worth knowing:
   `TimelineFocusManager` integration so keyboard hotkeys only fire
   when the timeline (or histogram) "owns" focus.
 
+`HandleTopSurfaceTouch()` scrolls the tracks under both the graph and the
+description column. Only the graph interprets Ctrl+wheel as cursor zoom
+(`TimePixelTransform::ZoomAtPixel`) and Shift+wheel as horizontal pan.
+The Display preference below changes only the unmodified graph wheel.
+
+`SelectAdjacentEvent(forward)` searches the selected track's loaded
+`RawTrackEventData` by (start, depth, UUID), skipping combined boxes.
+It keeps the zoom and leaves the selection alone at either end, on a
+hidden track, or while chunks are missing.
+
 Public surface:
 - `MakeGraphView()` - rebuilds `m_tracks` from current track metadata.
 - `ResetView()` - restores zoom/pan defaults.
@@ -1374,6 +1384,11 @@ Single source of truth for tracks/events/time-range selection plus
 `kTimelineEventHighlightChanged` `RocEvent`s. `NavigateToEvent` is the
 canonical "scroll to and highlight an event" entry point - call this
 instead of poking the timeline yourself.
+
+Each selected event records the track it was picked on and its selection
+order. `GetLastSelectedEvent()` finds the newest remaining selection
+after a Ctrl-deselect without waiting for event details or relying on the
+iteration order of `GetSelectedEvents()`.
 
 ### `TimelineArrow` (`rocprofvis_timeline_arrow.{h,cpp}`)
 
@@ -2771,6 +2786,11 @@ through this** - never hardcode `IM_COL32(...)` in feature code.
   `SettingsManager::CompactSidebar()` hides the topology sidebar's
   per-row icons in favor of the right-click menus (see `SideBar` in
   section 9).
+- `DisplaySettings::wheel_zooms` /
+  `SettingsManager::WheelZoomsTimeline()` makes an unmodified wheel over
+  the timeline graph zoom at the cursor. When it is off, that wheel
+  scrolls the tracks and Ctrl+wheel zooms. Shift+wheel pans in either
+  mode. The checkbox is on the Display page.
 - `UserSettings::log_viewer` stores level mask, entry limit, search and
   presentation preferences for `LogViewer`.
 - `GetInternalSettings()` -> recent files (`MAX_RECENT_FILES = 5`).
@@ -2815,11 +2835,16 @@ settings JSON, writes them back via
 `SettingsManager::SaveHotkeySettings`.
 
 - `enum class HotkeyActionId` - every action has an ID
-  (`kPanLeft`, `kZoomIn`, `kBookmarkSave0..9`,
-  `kBookmarkRestore0..9`, `kMultiSelect`, `kRegionSelect`,
-  `kSpeedBoost`, `kClearSelection`, `kToggleMark`, ...).
+  (`kPanLeft`, `kZoomIn`, `kClearSelection`, `kToggleMark`,
+  `kZoomToSelection`, `kNextEvent`, `kPreviousEvent`,
+  `kBookmarkSave0..9`, `kBookmarkRestore0..9`, and the hold modifiers
+  `kMultiSelect`, `kRegionSelect`, `kSpeedBoost`). Bindings persist by
+  each action's `key` string, not its enum position.
 - `WasActionTriggered(action)` for press semantics,
   `IsActionHeld(action)` for hold semantics.
+- `TraceView::HandleHotKeys` reads `kNextEvent` / `kPreviousEvent`
+  (`.` / `,`) once per press. An existing user binding for either key
+  takes precedence over the new default when settings load.
 - `GetActionInfo(action)` returns metadata
   (`HotkeyActionInfo { display_name, category, key,
   default_binding, type, allow_repeat, active_during_text_input }`).
@@ -4248,6 +4273,7 @@ adding **anything** new, check this list and reuse if at all possible.
 | Open a two-trace compare project (`ROCPROFVIS_ENABLE_TRACE_COMPARE`) | `CompareFilesDialog` -> `AppWindow::OpenCompare`                                               |
 | Find / scroll to a track                      | `TimelineView::ScrollToTrack(track_id)` or emit `ScrollToTrackEvent`                           |
 | Move/zoom the timeline                        | `TimelineView::MoveToPosition(start, end, y, center)` or `SetViewableRangeNS`                  |
+| Step to the next or previous event on a track | `TimelineView::SelectAdjacentEvent(forward)` (`.` / `,`)                                       |
 | Navigate to and highlight an event            | `TimelineSelection::NavigateToEvent(track_id, event_uuid, start_ns, dur_ns)`                   |
 | Pub/sub between widgets                       | `EventManager::Subscribe(id, handler)` / `AddEvent(make_shared<XxxEvent>(...))`                |
 | Keep the lazy render loop awake               | `RootView::WantsContinuousRender` / `AppWindow::WantsContinuousRender`                         |

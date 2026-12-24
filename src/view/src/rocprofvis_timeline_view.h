@@ -33,6 +33,7 @@ class TimelineSelection;
 class TimelineView;
 class FlameTrackItem;
 class TimelineTrackOptions;
+struct TraceEvent;
  
 typedef struct ViewCoords
 {
@@ -105,6 +106,9 @@ public:
     void SetViewableRangeNS(double start_ns, double end_ns);
     void MoveToPosition(double start_ns, double end_ns, double y_position, bool center);
     void ZoomToTimeRangeSelection();
+    // Selects the event after (or before) the last selected one on its track. Only
+    // the events loaded for the current view are searched.
+    void SelectAdjacentEvent(bool forward);
     void RenderGraphPoints();
     void RenderHeader();
     void RenderHistogram(float total_height, float graph_origin_x);
@@ -243,6 +247,10 @@ private:
     void                            CopySelectedEventDetails();
     void                            ZoomToTimeSpan(double start_ns, double end_ns);
     void                            ZoomToMeasurement();
+
+    static const TraceEvent* FindAdjacentEvent(const std::vector<TraceEvent>& events,
+                                               const TraceEvent& anchor, bool forward);
+    void                     PanSpanIntoView(double start_ns, double end_ns);
 
     TrackLayout                     BuildTrackLayout();
     EventManager::SubscriptionToken m_scroll_to_track_token;

@@ -1,6 +1,10 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 #include "app_tests.h"
+
+#include <cmath>
+#include <tuple>
+
 #include "imgui_te_engine.h"
 #include "imgui_te_context.h"
 #include "imgui.h"
@@ -33,6 +37,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "rocprofvis_settings_manager.h"
+#include "rocprofvis_settings_panel.h"
 #include "rocprofvis_utils.h"
 #include "rocprofvis_data_provider.h"
 #include "model/rocprofvis_trace_data_model.h"
@@ -218,6 +223,15 @@ bool TwoStackedEventScreenCenters(ImGuiTestContext* ctx, unsigned int flame_wind
         }
     }
     return false;
+}
+
+// What the Reset View button does. TimelineView::ResetView also forgets the
+// trace bounds, which only reloading the trace restores.
+void
+reset_timeline_view(TraceView& view, TimelineView& timeline)
+{
+    const TimelineModel& model = view.GetDataProvider()->DataModel().GetTimeline();
+    timeline.MoveToPosition(model.GetStartTime(), model.GetEndTime(), 0.0, false);
 }
 
 // Opens the "Track Options" gear menu for the flame track whose FV child window
@@ -808,6 +822,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ids.clear();
         sel->GetSelectedEvents(ids);
         IM_CHECK(ids.size() == 1);
+        const uint64_t first_id = ids.front();
 
         // Ctrl+click the second event adds to the selection (multi-select)
         // rather than replacing it. KeyDown holds the modifier the flame track
@@ -822,6 +837,19 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ids.clear();
         sel->GetSelectedEvents(ids);
         IM_CHECK(ids.size() == 2);
+
+        // The deferred click must see Ctrl on the deselect frame too.
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        ctx->MouseClick(ImGuiMouseButton_Left);
+        ctx->Yield(3);
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        ctx->Yield(2);
+        ids.clear();
+        sel->GetSelectedEvents(ids);
+        uint64_t track_id = 0;
+        uint64_t anchor   = 0;
+        IM_CHECK(ids.size() == 1 && ids.front() == first_id);
+        IM_CHECK(sel->GetLastSelectedEvent(track_id, anchor) && anchor == first_id);
 
         // Leave a clean selection for following tests.
         TraceViewTestPeer{*tv}.ClearEventSelection();
@@ -2531,6 +2559,25 @@ void RegisterAppTests(ImGuiTestEngine* e)
         IM_CHECK(back_bg == orig_bg);
     };
 
+    t           = IM_REGISTER_TEST(e, "app", "common_settings_wheel_zoom");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const SettingsManager& settings = SettingsManager::GetInstance();
+        const bool             original = settings.WheelZoomsTimeline();
+        IM_CHECK(!settings.GetDefaultUserSettings().display_settings.wheel_zooms);
+
+        AppWindow::GetInstance()->ShowSettings(SettingsPanel::Display);
+        ctx->Yield(3);
+        ctx->SetRef("//Settings");
+        ctx->ItemClick("**/Zoom with the scroll wheel");
+        ctx->Yield(2);
+        const bool toggled = settings.WheelZoomsTimeline();
+        ctx->ItemClick("**/Cancel");
+        ctx->SetRef("Main Window");
+        ctx->Yield(2);
+        IM_CHECK(toggled != original);
+        IM_CHECK(settings.WheelZoomsTimeline() == original);
+    };
+
     t = IM_REGISTER_TEST(e, "app", "common_settings_time_unit_change");
     t->TestFunc = [](ImGuiTestContext* ctx)
     {
@@ -4065,6 +4112,209 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ids.clear();
         sel->GetSelectedEvents(ids);
         IM_CHECK(ids.empty());
+    };
+
+    t           = IM_REGISTER_TEST(e, "app", "sys_timeline_wheel_scroll_zoom_and_pan");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if(!tv)
+        {
+            return;
+        }
+        TimelineView* tlv = TraceViewTestPeer{ *tv }.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        ShowSummaryGuard summary_guard;
+        SettingsManager& settings                    = SettingsManager::GetInstance();
+        settings.GetAppWindowSettings().show_summary = false;
+        reset_timeline_view(*tv, *tlv);
+        ctx->Yield(3);
+
+        const TimelineViewTestPeer peer{ *tlv };
+        ImGuiWindow*               fv = ImGui::FindWindowByID(peer.FirstFlameWindowId());
+        IM_CHECK(fv != nullptr);
+        const bool  can_scroll = peer.MaxYScroll() > 0.0f;
+        const float width      = fv->Size.x;
+        // An off-center anchor catches zooming around the viewport center.
+        const float  cursor_x = width * 0.25f;
+        const ImVec2 graph(fv->Pos.x + cursor_x, fv->Pos.y + fv->Size.y * 0.5f);
+        const ImVec2 description(fv->Pos.x - peer.SidebarSize() * 0.5f, graph.y);
+        ctx->MouseMoveToPos(graph);
+
+        const auto wheel = [ctx, tlv](float delta, ImGuiKeyChord mods = ImGuiKey_None) {
+            if(mods != ImGuiKey_None)
+            {
+                ctx->KeyDown(mods);
+            }
+            ctx->MouseWheelY(delta);
+            if(mods != ImGuiKey_None)
+            {
+                ctx->KeyUp(mods);
+            }
+            ctx->Yield(3);
+            return tlv->GetViewCoords();
+        };
+
+        bool&      wheel_zooms = settings.GetUserSettings().display_settings.wheel_zooms;
+        const bool original    = wheel_zooms;
+        wheel_zooms            = false;
+        const auto       tpt   = tlv->GetTransform();
+        const ViewCoords initial  = tlv->GetViewCoords();
+        const double     anchor   = tpt->PixelToTime(cursor_x);
+        const ViewCoords zoomed   = wheel(1.0f, ImGuiMod_Ctrl);
+        const float      anchor_x = tpt->TimeToPixel(anchor);
+        const ViewCoords scrolled = wheel(-1.0f);
+        const ViewCoords left     = wheel(1.0f, ImGuiMod_Shift);
+
+        wheel_zooms                      = true;
+        const double     legacy_anchor   = tpt->PixelToTime(cursor_x);
+        const ViewCoords legacy          = wheel(1.0f);
+        const float      legacy_anchor_x = tpt->TimeToPixel(legacy_anchor);
+        const ViewCoords right           = wheel(-1.0f, ImGuiMod_Shift);
+        ctx->MouseMoveToPos(description);
+        const ViewCoords over_description = wheel(1.0f);
+        wheel_zooms                       = original;
+
+        ctx->MouseMoveToPos(graph);
+        ctx->MouseDragWithDelta(ImVec2(width * 0.2f, 0.0f));
+        ctx->Yield(3);
+        const ViewCoords dragged = tlv->GetViewCoords();
+        reset_timeline_view(*tv, *tlv);
+        ctx->Yield(3);
+
+        constexpr float PIXEL_TOLERANCE = 1.0f;
+        constexpr float ZOOM_TOLERANCE  = 0.0001f;
+        IM_CHECK(zoomed.z > initial.z);
+        IM_CHECK(std::abs(anchor_x - cursor_x) < PIXEL_TOLERANCE);
+        IM_CHECK(std::abs(zoomed.y - initial.y) < PIXEL_TOLERANCE);
+        IM_CHECK(std::abs(scrolled.z - zoomed.z) < ZOOM_TOLERANCE);
+        IM_CHECK(!can_scroll || scrolled.y > zoomed.y);
+        IM_CHECK(left.v_min_x < scrolled.v_min_x);
+        IM_CHECK(std::abs(left.z - scrolled.z) < ZOOM_TOLERANCE);
+        IM_CHECK(legacy.z > left.z);
+        IM_CHECK(std::abs(legacy_anchor_x - cursor_x) < PIXEL_TOLERANCE);
+        IM_CHECK(right.v_min_x > legacy.v_min_x);
+        IM_CHECK(std::abs(right.z - legacy.z) < ZOOM_TOLERANCE);
+        IM_CHECK(std::abs(right.y - scrolled.y) < PIXEL_TOLERANCE);
+        IM_CHECK(std::abs(over_description.z - right.z) < ZOOM_TOLERANCE);
+        IM_CHECK(std::abs(over_description.y - initial.y) < PIXEL_TOLERANCE);
+        IM_CHECK(dragged.v_min_x < over_description.v_min_x);
+        IM_CHECK(!tv->GetTimelineSelection()->HasValidTimeRangeSelection());
+    };
+
+    t           = IM_REGISTER_TEST(e, "app", "common_timeline_event_order");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto event = [](uint64_t id, double start, uint32_t level, uint32_t count) {
+            TraceEvent value{};
+            value.m_id.uuid     = id;
+            value.m_start_ts    = start;
+            value.m_level       = level;
+            value.m_child_count = count;
+            return value;
+        };
+        // Unsorted input, two siblings with the same start and depth, a
+        // parent starting with them, and a combined box before the last event.
+        const std::vector<TraceEvent> events{ event(4, 10, 1, 1), event(2, 20, 0, 1),
+                                              event(5, 10, 0, 1), event(1, 15, 0, 2),
+                                              event(3, 10, 1, 1) };
+        const auto                    adjacent = [&events](size_t index, bool forward) {
+            return TimelineViewTestPeer::AdjacentEvent(events, events[index], forward);
+        };
+        IM_CHECK(adjacent(2, false) == nullptr);
+        IM_CHECK(adjacent(2, true) == &events[4]);
+        IM_CHECK(adjacent(4, true) == &events[0]);
+        IM_CHECK(adjacent(0, false) == &events[4]);
+        IM_CHECK(adjacent(0, true) == &events[1]);
+        IM_CHECK(adjacent(1, false) == &events[0]);
+        IM_CHECK(adjacent(1, true) == nullptr);
+    };
+
+    t           = IM_REGISTER_TEST(e, "app", "sys_timeline_next_prev_event_hotkeys");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        TraceView* tv = GetTraceViewOrSkip(ctx);
+        if(!tv)
+        {
+            return;
+        }
+        TimelineView* tlv = TraceViewTestPeer{ *tv }.TimelineViewPtr();
+        IM_CHECK(tlv != nullptr);
+        std::shared_ptr<TimelineSelection> sel = tv->GetTimelineSelection();
+        IM_CHECK(sel != nullptr);
+        reset_timeline_view(*tv, *tlv);
+        sel->UnselectAllEvents();
+        ctx->Yield(3);
+
+        // Determine the exact pair independently of the navigation code. Raw
+        // track pointers are only valid until the next frame.
+        const TimelineModel& model    = tv->GetDataProvider()->DataModel().GetTimeline();
+        uint64_t             track_id = TimelineSelection::INVALID_SELECTION_ID;
+        std::vector<std::tuple<double, uint32_t, uint64_t>> singles;
+        for(FlameTrackItem* track : TimelineViewTestPeer{ *tlv }.DisplayedFlameTracks())
+        {
+            const auto* data = dynamic_cast<const RawTrackEventData*>(
+                model.GetTrackData(track->GetID()));
+            if(!data || !data->AllDataReady())
+            {
+                continue;
+            }
+            singles.clear();
+            for(const TraceEvent& event : data->GetData())
+            {
+                if(event.m_child_count <= 1)
+                {
+                    singles.emplace_back(event.m_start_ts, event.m_level,
+                                         event.m_id.uuid);
+                }
+            }
+            if(singles.size() >= 2)
+            {
+                track_id = track->GetID();
+                break;
+            }
+        }
+        IM_CHECK(track_id != TimelineSelection::INVALID_SELECTION_ID);
+        std::sort(singles.begin(), singles.end());
+        const uint64_t first  = std::get<2>(singles[0]);
+        const uint64_t second = std::get<2>(singles[1]);
+
+        // Ctrl-deselect the newest event. An older selection, if present,
+        // must not take precedence over the first event of the pair.
+        if(singles.size() > 2)
+        {
+            sel->SelectTrackEvent(track_id, std::get<2>(singles.back()));
+        }
+        sel->SelectTrackEvent(track_id, first);
+        sel->SelectTrackEvent(track_id, second);
+        sel->UnselectTrackEvent(track_id, second);
+        uint64_t   anchor_track = 0;
+        uint64_t   anchor_event = 0;
+        const bool anchored     = sel->GetLastSelectedEvent(anchor_track, anchor_event);
+        ctx->Yield(3);
+        ctx->WindowFocus("Main Window");
+        ctx->KeyPress(ImGuiKey_Period);
+        ctx->Yield(3);
+        std::vector<uint64_t> after_next;
+        sel->GetSelectedEvents(after_next);
+
+        sel->SelectTrackEvent(track_id, first);
+        sel->UnselectTrackEvent(track_id, first);
+        ctx->KeyPress(ImGuiKey_Comma);
+        ctx->Yield(3);
+        std::vector<uint64_t> after_prev;
+        sel->GetSelectedEvents(after_prev);
+
+        // Going past the first event must neither wrap nor clear it.
+        ctx->KeyPress(ImGuiKey_Comma);
+        ctx->Yield(3);
+        const bool kept_first = sel->EventSelected(first);
+        sel->UnselectAllEvents();
+        reset_timeline_view(*tv, *tlv);
+        ctx->Yield(2);
+
+        IM_CHECK(anchored && anchor_track == track_id && anchor_event == first);
+        IM_CHECK(after_next.size() == 1 && after_next.front() == second);
+        IM_CHECK(after_prev.size() == 1 && after_prev.front() == first);
+        IM_CHECK(kept_first);
+        IM_CHECK(!sel->GetLastSelectedEvent(anchor_track, anchor_event));
     };
 
     t = IM_REGISTER_TEST(e, "app", "sys_shared_db_open_dedups_and_switches");

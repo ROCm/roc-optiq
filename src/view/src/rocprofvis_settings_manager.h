@@ -41,6 +41,7 @@ typedef struct DisplaySettings
     int  font_size_index;
     bool show_node_colors;  // color-code timeline tracks by node
     bool compact_sidebar;   // drop the per-row icons in the topology sidebar
+    bool wheel_zooms = false;  // zoom over the timeline graph without holding Ctrl
 
 } DisplaySettings;
 
@@ -335,6 +336,7 @@ constexpr const char* JSON_KEY_SETTINGS_DISPLAY_DARK_MODE       = "use_dark_mode
 constexpr const char* JSON_KEY_SETTINGS_DISPLAY_FONT_SIZE       = "font_size_index";
 constexpr const char* JSON_KEY_SETTINGS_DISPLAY_NODE_COLORS     = "show_node_colors";
 constexpr const char* JSON_KEY_SETTINGS_DISPLAY_COMPACT_SIDEBAR = "compact_sidebar";
+constexpr const char* JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS     = "wheel_zooms";
 
 constexpr const char* JSON_KEY_SETTINGS_UNITS_TIME_FORMAT = "time_format";
 
@@ -418,6 +420,7 @@ public:
     // Styling
     bool ShowNodeColors() const { return m_usersettings.display_settings.show_node_colors; }
     bool CompactSidebar() const { return m_usersettings.display_settings.compact_sidebar; }
+    bool WheelZoomsTimeline() const { return m_usersettings.display_settings.wheel_zooms; }
     TrackDecoratorMode GetTrackDecoratorMode() const
     {
         return m_usersettings.track_settings.decorator;

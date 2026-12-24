@@ -328,6 +328,17 @@ SettingsPanel::RenderDisplayOptions()
         SetTooltipStyled("Drop the sidebar row icons and use the right-click menu instead.");
     }
 
+    if(ImGui::Checkbox("Zoom with the scroll wheel",
+                       &m_usersettings.display_settings.wheel_zooms))
+    {
+        m_settings_changed = true;
+    }
+    if(ImGui::IsItemHovered())
+    {
+        SetTooltipStyled("Zoom at the pointer instead of scrolling tracks over the "
+                         "timeline graph.\nCtrl+wheel always zooms. Shift+wheel pans.");
+    }
+
     ImGui::Spacing();
     ImGui::TextUnformatted("Fonts");
     ImGui::Separator();

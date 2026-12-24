@@ -504,6 +504,8 @@ SettingsManager::SerializeDisplaySettings(jt::Json& json)
         m_usersettings.display_settings.show_node_colors;
     ds[JSON_KEY_SETTINGS_DISPLAY_COMPACT_SIDEBAR] =
         m_usersettings.display_settings.compact_sidebar;
+    ds[JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS] =
+        m_usersettings.display_settings.wheel_zooms;
 }
 
 void
@@ -532,6 +534,11 @@ SettingsManager::DeserializeDisplaySettings(jt::Json& json)
         {
             m_usersettings.display_settings.compact_sidebar =
                 ds[JSON_KEY_SETTINGS_DISPLAY_COMPACT_SIDEBAR].getBool();
+        }
+        if(ds[JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS].isBool())
+        {
+            m_usersettings.display_settings.wheel_zooms =
+                ds[JSON_KEY_SETTINGS_DISPLAY_WHEEL_ZOOMS].getBool();
         }
     }
 }
@@ -1109,6 +1116,20 @@ SettingsManager::DeserializeHotkeySettings(jt::Json& json)
         }
 
         hk_mgr.SetBinding(action_id, binding);
+    }
+
+    // Older settings can already bind period or comma to another action.
+    // Check after loading all slots, including alternates on later actions.
+    for(HotkeyActionId action :
+        { HotkeyActionId::kNextEvent, HotkeyActionId::kPreviousEvent })
+    {
+        const HotkeyActionInfo& info = HotkeyManager::GetActionInfo(action);
+        if(!hs[info.key].isObject() &&
+           hk_mgr.FindConflictingAction(info.default_binding.primary, action) !=
+               HotkeyActionId::kCount)
+        {
+            hk_mgr.SetBinding(action, {});
+        }
     }
 }
 

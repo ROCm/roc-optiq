@@ -197,9 +197,9 @@ TimelineSelection::HasValidTimeRangeSelection() const
 void
 TimelineSelection::SelectTrackEvent(uint64_t track_id, uint64_t event_id)
 {
-    if(m_selected_event_ids.count(event_id) == 0)
+    const SelectedEvent selection{ track_id, m_next_selection_order++ };
+    if(m_selected_events.insert_or_assign(event_id, selection).second)
     {
-        m_selected_event_ids.insert(event_id);
         SendEventSelectionChanged(event_id, track_id, true);
     }
 }
@@ -207,9 +207,8 @@ TimelineSelection::SelectTrackEvent(uint64_t track_id, uint64_t event_id)
 void
 TimelineSelection::UnselectTrackEvent(uint64_t track_id, uint64_t event_id)
 {
-    if(m_selected_event_ids.count(event_id) > 0)
+    if(m_selected_events.erase(event_id) != 0)
     {
-        m_selected_event_ids.erase(event_id);
         SendEventSelectionChanged(event_id, track_id, false);
     }
 }
@@ -217,33 +216,49 @@ TimelineSelection::UnselectTrackEvent(uint64_t track_id, uint64_t event_id)
 bool
 TimelineSelection::GetSelectedEvents(std::vector<uint64_t>& event_ids) const
 {
-    if(m_selected_event_ids.empty())
+    event_ids.reserve(event_ids.size() + m_selected_events.size());
+    for(const auto& entry : m_selected_events)
+    {
+        event_ids.push_back(entry.first);
+    }
+    return !m_selected_events.empty();
+}
+
+bool
+TimelineSelection::GetLastSelectedEvent(uint64_t& track_id_out,
+                                        uint64_t& event_id_out) const
+{
+    const auto it = std::max_element(
+        m_selected_events.begin(), m_selected_events.end(),
+        [](const auto& a, const auto& b) { return a.second.order < b.second.order; });
+    if(it == m_selected_events.end())
     {
         return false;
     }
-
-    event_ids.insert(event_ids.end(), m_selected_event_ids.begin(),
-                     m_selected_event_ids.end());
+    event_id_out = it->first;
+    track_id_out = it->second.track_id;
     return true;
 }
 
 bool
 TimelineSelection::EventSelected(uint64_t event_id) const
 {
-    return m_selected_event_ids.count(event_id) > 0;
+    return m_selected_events.count(event_id) > 0;
 }
 
 void
 TimelineSelection::UnselectAllEvents()
 {
-    m_selected_event_ids.clear();
+    m_selected_events.clear();
+    m_next_selection_order = 0;
     SendEventSelectionChanged(INVALID_SELECTION_ID, INVALID_SELECTION_ID, false, true);
 }
 
 bool
 TimelineSelection::GetSelectedEventsTimeRange(double& start_ts_out, double& end_ts_out) const
 {
-    std::vector<uint64_t> event_ids(m_selected_event_ids.begin(), m_selected_event_ids.end());
+    std::vector<uint64_t> event_ids;
+    GetSelectedEvents(event_ids);
     return m_data_provider.DataModel().GetEvents().GetEventTimeRange(event_ids, start_ts_out,
                                                                      end_ts_out);
 }
@@ -274,7 +289,7 @@ TimelineSelection::SendTimeRangeChanged(double start_ts, double end_ts)
 bool
 TimelineSelection::HasSelectedEvents() const
 {
-    return !m_selected_event_ids.empty();
+    return !m_selected_events.empty();
 }
 
 void

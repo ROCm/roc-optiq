@@ -167,6 +167,8 @@ private:
     EventManager::SubscriptionToken m_progress_update_event_token;
 
     std::string m_save_notification_id;
+    // Guards the save dialog callback if the trace tab closes while open.
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 
     std::unique_ptr<SystemTraceProjectSettings> m_project_settings;
 };

@@ -426,7 +426,7 @@ ProfilerHub::IdentificatorNamesUpdate(rocprofvis_dm_track_params_t& track_params
                 track_params.track_indentifiers.name[TRACK_ID_COUNTER] =
                     CachedTables(db_instance->GuidIndex())
                         ->GetTableCell("PMC",
-                                       track_params.track_indentifiers.id[TRACK_ID_QUEUE],
+                                       track_params.track_indentifiers.id[TRACK_ID_COUNTER],
                                        "symbol");
             }
         }
@@ -505,53 +505,114 @@ ProfilerHub::ProcessTrack(rocprofvis_dm_track_params_t& track_params)
                        this, db_instance->GuidIndex(), "Process",
                        track_params.track_indentifiers.id[TRACK_ID_PID]) !=
                kRocProfVisDmResultSuccess)
+            {
                 return kRocProfVisDmResultUnknownError;
+            }
+            InformationCatalog& catalog   = CachedTables(db_instance->GuidIndex())->Catalog();
+            const uint64_t      stream_id = track_params.track_indentifiers.id[TRACK_ID_STREAM];
+            if(catalog.Find("Stream", stream_id) == nullptr)
+            {
+                catalog.SetInt("Stream", stream_id, "id",
+                               static_cast<int64_t>(stream_id));
+                catalog.SetInt("Stream", stream_id, "nid",
+                               static_cast<int64_t>(
+                                   track_params.track_indentifiers.id[TRACK_ID_NODE]));
+                catalog.SetInt("Stream", stream_id, "pid",
+                               static_cast<int64_t>(
+                                   track_params.track_indentifiers.id[TRACK_ID_PID]));
+                catalog.SetText("Stream", stream_id, "name",
+                                track_params.track_indentifiers.name[TRACK_ID_STREAM].c_str());
+                catalog.SetText("Stream", stream_id, "extdata", "");
+            }
             if(CachedTables(db_instance->GuidIndex())
                    ->PopulateTrackExtendedDataTemplate(
-                       this, db_instance->GuidIndex(), "Stream",
-                       track_params.track_indentifiers.id[TRACK_ID_STREAM]) !=
+                       this, db_instance->GuidIndex(), "Stream", stream_id) !=
                kRocProfVisDmResultSuccess)
+            {
                 return kRocProfVisDmResultUnknownError;
+            }
         }
         else if(GpuAndPMCTracks(track_params.track_indentifiers.category))
         {
+            InformationCatalog& catalog =
+                CachedTables(db_instance->GuidIndex())->Catalog();
+            const uint64_t agent_id =
+                track_params.track_indentifiers.id[TRACK_ID_AGENT];
+            if(catalog.Find("Agent", agent_id) == nullptr)
+            {
+                catalog.SetInt("Agent", agent_id, "id", static_cast<int64_t>(agent_id));
+                catalog.SetInt("Agent", agent_id, "nid",
+                               static_cast<int64_t>(
+                                   track_params.track_indentifiers.id[TRACK_ID_NODE]));
+                catalog.SetInt("Agent", agent_id, "type_index", 0);
+                catalog.SetText("Agent", agent_id, "type", "");
+                catalog.SetText("Agent", agent_id, "product_name",
+                                track_params.track_indentifiers.name[TRACK_ID_AGENT]
+                                    .c_str());
+            }
             if(CachedTables(db_instance->GuidIndex())
                    ->PopulateTrackExtendedDataTemplate(
-                       this, db_instance->GuidIndex(), "Agent",
-                       track_params.track_indentifiers.id[TRACK_ID_AGENT]) !=
+                       this, db_instance->GuidIndex(), "Agent", agent_id) !=
                kRocProfVisDmResultSuccess)
+            {
                 return kRocProfVisDmResultUnknownError;
+            }
             if(GpuTracks(track_params.track_indentifiers.category))
             {
-                // A hardware queue id is shared by every GPU. The catalog keeps
-                // one row per queue id, so write this track's process into that
-                // row before the properties are copied onto its own topology node.
-                if(track_params.track_indentifiers.process_id != 0)
+                const uint64_t queue_id =
+                    track_params.track_indentifiers.id[TRACK_ID_QUEUE];
+                // Synthetic queues (e.g. memory copy/allocate on queue 0 when
+                // rocpd_info_queue has no matching row) still need catalog
+                // columns and row values before populating the topology node.
+                if(catalog.Find("Queue", queue_id) == nullptr)
                 {
-                    CachedTables(db_instance->GuidIndex())
-                        ->Catalog()
-                        .SetInt("Queue",
-                                track_params.track_indentifiers.id[TRACK_ID_QUEUE],
-                                "pid",
-                                static_cast<int64_t>(
-                                    track_params.track_indentifiers.process_id));
+                    catalog.SetInt("Queue", queue_id, "id",
+                                   static_cast<int64_t>(queue_id));
+                    catalog.SetInt("Queue", queue_id, "nid",
+                                   static_cast<int64_t>(
+                                       track_params.track_indentifiers.id[TRACK_ID_NODE]));
+                    catalog.SetInt("Queue", queue_id, "pid",
+                                   static_cast<int64_t>(
+                                       track_params.track_indentifiers.process_id));
+                    catalog.SetText("Queue", queue_id, "name",
+                                    track_params.track_indentifiers.name[TRACK_ID_QUEUE]
+                                        .c_str());
+                    catalog.SetText("Queue", queue_id, "extdata", "");
+                }
+                else if(track_params.track_indentifiers.process_id != 0)
+                {
+                    // A hardware queue id is shared by every GPU. The catalog keeps
+                    // one row per queue id, so write this track's process into that
+                    // row before the properties are copied onto its own topology node.
+                    catalog.SetInt("Queue", queue_id, "pid",
+                                   static_cast<int64_t>(
+                                       track_params.track_indentifiers.process_id));
                 }
                 if(CachedTables(db_instance->GuidIndex())
                        ->PopulateTrackExtendedDataTemplate(
-                           this, db_instance->GuidIndex(), "Queue",
-                           track_params.track_indentifiers.id[TRACK_ID_QUEUE]) !=
+                           this, db_instance->GuidIndex(), "Queue", queue_id) !=
                    kRocProfVisDmResultSuccess)
+                {
                     return kRocProfVisDmResultUnknownError;
+                }
             }
             else
             {
-                if(track_params.track_indentifiers.id[TRACK_ID_QUEUE] > 0)
-                    if(CachedTables(db_instance->GuidIndex())
-                           ->PopulateTrackExtendedDataTemplate(
-                               this, db_instance->GuidIndex(), "PMC",
-                               track_params.track_indentifiers.id[TRACK_ID_COUNTER]) !=
-                       kRocProfVisDmResultSuccess)
-                        return kRocProfVisDmResultUnknownError;
+                const uint64_t counter_id =
+                    track_params.track_indentifiers.id[TRACK_ID_COUNTER];
+                catalog.SetInt("PMC", counter_id, "pid",
+                               static_cast<int64_t>(
+                                   track_params.track_indentifiers.process_id));
+                catalog.SetInt("PMC", counter_id, "agent_id",
+                               static_cast<int64_t>(
+                                   track_params.track_indentifiers.id[TRACK_ID_AGENT]));
+                if(CachedTables(db_instance->GuidIndex())
+                       ->PopulateTrackExtendedDataTemplate(
+                           this, db_instance->GuidIndex(), "PMC", counter_id) !=
+                   kRocProfVisDmResultSuccess)
+                {
+                    return kRocProfVisDmResultUnknownError;
+                }
             }
         }
         return kRocProfVisDmResultSuccess;
@@ -644,17 +705,11 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id
             track_params.op                          = kRocProfVisDmOperationNoOp;
             track_params.track_indentifiers.category = kRocProfVisDmPmcTrack;
             track_params.track_indentifiers.id[TRACK_ID_AGENT] = track.agent_id;
-            uint64_t counter_id = 0;
-            if(track.category == PH_TRACK_CATEGORY_PMC_MEMORY)
+            uint64_t counter_id = track.pmc_id;
+            if(catalog.Find("PMC", counter_id) == nullptr &&
+               !catalog.FindRowId("PMC", "name", track.track_name, counter_id))
             {
-                if(track.pmc_id == 0) return kRocProfVisDmResultUnknownError;
-                counter_id = track.pmc_id;
-            }
-            // Kernel and sample counters resolve through the PMC catalog.
-            else if(!catalog.FindRowId("PMC", "name", track.track_name, counter_id))
-            {
-                if(track.pmc_id == 0) return kRocProfVisDmResultUnknownError;
-                counter_id = track.pmc_id;
+                return kRocProfVisDmResultUnknownError;
             }
             track_params.track_indentifiers.id[TRACK_ID_COUNTER] = counter_id;
             names[TRACK_ID_AGENT]   = catalog_agent_name(catalog, track.agent_id);
@@ -708,7 +763,7 @@ ProfilerHub::AddTrack(ph_track_t& track, DbInstance* instance, uint32_t order_id
         default: return kRocProfVisDmResultInvalidParameter;
     }
     track_params.track_indentifiers.track_id           = track.id;
-    track_params.track_indentifiers.process_id         = track.pid;
+    track_params.track_indentifiers.process_id         = track.process_row_id;
     track_params.track_indentifiers.id[TRACK_ID_NODE]  = track.nid;
     track_params.track_indentifiers.tag[TRACK_ID_NODE] = Builder::NODE_ID_SERVICE_NAME;
     switch(track.category)
@@ -952,6 +1007,7 @@ ProfilerHub::LoadInformationCatalog(const ph_node_t& node, uint32_t source_index
             const ph_process_t& process = node.process_list.processes[i];
             const uint64_t      id      = process.row_id;
             catalog.SetInt("Process", id, "id", static_cast<int64_t>(process.row_id));
+            catalog.SetInt("Process", id, "nid", static_cast<int64_t>(node_id));
             catalog.SetInt("Process", id, "pid", static_cast<int64_t>(process.id));
             catalog.SetText("Process", id, "command", process.command);
             catalog.SetText("Process", id, "environment", process.environment);
@@ -971,6 +1027,7 @@ ProfilerHub::LoadInformationCatalog(const ph_node_t& node, uint32_t source_index
             const ph_thread_t& thread = node.thread_list.threads[i];
             const uint64_t     id     = thread.row_id;
             catalog.SetInt("Thread", id, "id", static_cast<int64_t>(id));
+            catalog.SetInt("Thread", id, "nid", static_cast<int64_t>(node_id));
             catalog.SetInt("Thread", id, "tid", static_cast<int64_t>(thread.thread_id));
             catalog.SetText("Thread", id, "name", thread.name);
             catalog.SetText("Thread", id, "extdata", thread.extdata);
@@ -1019,6 +1076,7 @@ ProfilerHub::LoadInformationCatalog(const ph_node_t& node, uint32_t source_index
             const ph_pmc_info_t& pmc = node.pmc_info_list.pmc_infos[i];
             const uint64_t       id  = pmc.id;
             catalog.SetInt("PMC", id, "id", static_cast<int64_t>(id));
+            catalog.SetInt("PMC", id, "nid", static_cast<int64_t>(node_id));
             catalog.SetText("PMC", id, "name", pmc.name);
             catalog.SetText("PMC", id, "symbol", pmc.symbol);
             catalog.SetText("PMC", id, "description", pmc.description);

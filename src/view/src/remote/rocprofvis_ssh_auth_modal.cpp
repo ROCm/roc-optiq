@@ -8,6 +8,7 @@
 #include "rocprofvis_settings_manager.h"
 #include "icons/rocprovfis_icon_defines.h"
 #include "widgets/rocprofvis_gui_helpers.h"
+#include "widgets/rocprofvis_notification_manager.h"
 #include "widgets/rocprofvis_widget.h"
 #include "imgui.h"
 #include <spdlog/spdlog.h>
@@ -22,6 +23,8 @@ namespace View
 
 namespace
 {
+constexpr int DEFAULT_SSH_PORT = 22;
+
 // Per-frame buffers backing the kbdint inputs. Sized once, reused.
 struct KbdintState
 {
@@ -182,16 +185,23 @@ bool RenderSshAuthModal(SshSession* ssh_session)
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         {
-            const bool        mismatch = req->state == HostKeyState::Mismatch;
+            const bool        mismatch     = req->state == HostKeyState::Mismatch;
+            const bool        default_port = req->port == DEFAULT_SSH_PORT;
             const std::string server =
-                req->port == 22 ? req->host : req->host + ":" + std::to_string(req->port);
+                default_port ? req->host : req->host + ":" + std::to_string(req->port);
+            // known_hosts files a non-default port under "[host]:port".
+            const std::string remove_command =
+                "ssh-keygen -R \"" +
+                (default_port ? req->host
+                              : "[" + req->host + "]:" + std::to_string(req->port)) +
+                "\"";
 
             RenderAuthHeaderCard(
                 "##ssh_hostkey_header", mismatch ? ICON_UNLOCKED : ICON_CHAIN,
                 mismatch ? Colors::kBgError : Colors::kAccent,
-                mismatch ? "This server's key is different from last time. That "
-                           "is normal after a reinstall. If you did not expect "
-                           "it, cancel."
+                mismatch ? "This server's key has changed. Someone may be "
+                           "intercepting the connection, so Optiq will not "
+                           "connect."
                          : "First time connecting to this server. Optiq will "
                            "remember it.");
 
@@ -202,17 +212,32 @@ bool RenderSshAuthModal(SshSession* ssh_session)
                                 settings.GetFontManager().GetFontSize(FontSize::kSmall));
                 ImGui::TextDisabled("Host");
                 ImGui::TextWrapped("%s", server.c_str());
-                ImGui::TextDisabled("Key fingerprint");
+                ImGui::TextDisabled("Key type");
+                ImGui::TextWrapped("%s", req->key_type.c_str());
+                ImGui::TextDisabled(mismatch ? "New key fingerprint" : "Key fingerprint");
                 ImGui::TextWrapped("%s", req->fingerprint_sha256_b64.c_str());
                 ImGui::PopFont();
+                if(mismatch)
+                {
+                    ImGui::Spacing();
+                    ImGui::PushStyleColor(ImGuiCol_Text,
+                                          settings.GetColor(Colors::kTextDim));
+                    ImGui::TextWrapped("If you know the server was reinstalled or its "
+                                       "key was replaced, remove the old key, then "
+                                       "connect again:");
+                    ImGui::PopStyleColor();
+                    ImGui::TextWrapped("%s", remove_command.c_str());
+                }
             }
             EndPanelCard();
 
             constexpr float BUTTON_WIDTH = 104.0f;
-            const char* trust_label = mismatch ? "Trust new key" : "Trust and connect";
-            const float trust_width =
-                ImGui::CalcTextSize(trust_label).x + style.FramePadding.x * 4.0f;
-            const float total = trust_width + BUTTON_WIDTH + style.ItemSpacing.x;
+            // A changed key can't be trusted from here, so its second button
+            // copies the command that clears the stale entry instead.
+            const char* action_label = mismatch ? "Copy command" : "Trust and connect";
+            const float action_width =
+                ImGui::CalcTextSize(action_label).x + style.FramePadding.x * 4.0f;
+            const float total = action_width + BUTTON_WIDTH + style.ItemSpacing.x;
             const float avail = ImGui::GetContentRegionAvail().x;
             if(avail > total)
             {
@@ -224,17 +249,30 @@ bool RenderSshAuthModal(SshSession* ssh_session)
                 ImGui::CloseCurrentPopup();
                 ssh_session->GetHostKeyRequest()->ClearUpdated();
             };
-            // A changed key makes Cancel the highlighted, safe choice.
-            if(mismatch ? AccentButton("Cancel", ImVec2(BUTTON_WIDTH, 0), &settings)
-                        : ImGui::Button("Cancel", ImVec2(BUTTON_WIDTH, 0)))
+            if(mismatch)
             {
-                decide(HostKeyDecision::Reject);
+                if(ImGui::Button(action_label, ImVec2(action_width, 0)))
+                {
+                    ImGui::SetClipboardText(remove_command.c_str());
+                    NotificationManager::GetInstance().Show("Command copied");
+                }
+                ImGui::SameLine();
+                if(AccentButton("Close", ImVec2(BUTTON_WIDTH, 0), &settings))
+                {
+                    decide(HostKeyDecision::Reject);
+                }
             }
-            ImGui::SameLine();
-            if(mismatch ? ImGui::Button(trust_label, ImVec2(trust_width, 0))
-                        : AccentButton(trust_label, ImVec2(trust_width, 0), &settings))
+            else
             {
-                decide(HostKeyDecision::TrustPermanently);
+                if(ImGui::Button("Cancel", ImVec2(BUTTON_WIDTH, 0)))
+                {
+                    decide(HostKeyDecision::Reject);
+                }
+                ImGui::SameLine();
+                if(AccentButton(action_label, ImVec2(action_width, 0), &settings))
+                {
+                    decide(HostKeyDecision::TrustPermanently);
+                }
             }
 
             ImGui::EndPopup();

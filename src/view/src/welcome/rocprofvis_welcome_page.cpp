@@ -404,9 +404,11 @@ SectionHeader(SettingsManager& settings, const char* title,
 }
 }  // namespace
 
-WelcomePage::WelcomePage(OpenFileFn on_open_file, OpenRecentFileFn on_open_recent)
+WelcomePage::WelcomePage(OpenFileFn on_open_file, OpenRecentFileFn on_open_recent,
+                         NewMultiNodeFn on_new_multinode)
     : m_on_open_file(std::move(on_open_file))
     , m_on_open_recent(std::move(on_open_recent))
+    , m_on_new_multinode(std::move(on_new_multinode))
 {
     // Two flex cards: left = Start + Recent, right = Resources. The grow ratios
     // keep Resources the wider panel; the min widths (set per-frame in Render)
@@ -529,6 +531,16 @@ WelcomePage::RenderLeftCard()
         ImGui::Dummy(ImVec2(0.0f, font_size * WELCOME_SECTION_GAP_EM));
         DrawDimParagraph(settings,
                          "Or drag and drop a file into the window.", inner_w);
+        ImGui::PushStyleColor(ImGuiCol_Text, settings.GetColor(Colors::kTextDim));
+        ImGui::TextUnformatted("Have per-rank traces from a multi-node run?");
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0f, ImGui::GetStyle().FramePadding.x);
+        ImGui::PushStyleColor(ImGuiCol_TextLink, settings.GetColor(Colors::kAccent));
+        if(ImGui::TextLink("Combine them into one trace..."))
+        {
+            m_on_new_multinode();
+        }
+        ImGui::PopStyleColor();
         ImGui::PopStyleVar();
     }
 

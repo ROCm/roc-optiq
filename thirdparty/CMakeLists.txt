@@ -32,6 +32,10 @@ endif()
 if(ROCPROFVIS_ENABLE_PROFILER_HUB)
     message(STATUS "Enable profiler hub support")
     include(${CMAKE_SOURCE_DIR}/cmake/profiler-hub.cmake)
+    # profiler-hub-static does not pass its zlib dependency on to in-tree
+    # consumers, which leaves inflate* unresolved when they link.
+    set_property(TARGET profiler-hub-static APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES "$<BUILD_INTERFACE:ZLIB::ZLIB>")
 else()
     # profiler-hub forces SPDLOG_FMT_EXTERNAL ON in the cache. Reset it so a
     # build dir that once had the hub enabled uses spdlog's bundled fmt again.

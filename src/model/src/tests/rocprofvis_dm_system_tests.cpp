@@ -8,12 +8,14 @@
 #include <algorithm>
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sqlite3.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -308,6 +310,178 @@ ContainsIgnoringCase(std::string text, std::string part)
     std::transform(part.begin(), part.end(), part.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return text.find(part) != std::string::npos;
+}
+
+// Reads the self duration of one event through its extended data. Returns false when
+// the event reports none.
+bool
+ReadSelfDuration(rocprofvis_dm_trace_t trace, rocprofvis_dm_database_t db, uint64_t op,
+                 uint64_t id, uint64_t& self_duration)
+{
+    rocprofvis_dm_event_id_t event_id;
+    event_id.value             = 0;
+    event_id.bitfield.event_id = id;
+    event_id.bitfield.event_op = op;
+
+    rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(nullptr);
+    REQUIRE(nullptr != object2wait);
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_db_read_event_property_async(db, kRPVDMEventExtData, event_id,
+                                                    object2wait));
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_db_future_wait(object2wait, UINT64_MAX));
+    rocprofvis_db_future_free(object2wait);
+
+    rocprofvis_dm_extdata_t extdata = rocprofvis_dm_get_property_as_handle(
+        trace, kRPVDMExtInfoHandleByEventID, event_id.value);
+    REQUIRE(extdata != nullptr);
+    bool           found   = false;
+    const uint64_t records = rocprofvis_dm_get_property_as_uint64(
+        extdata, kRPVDMNumberOfExtDataRecordsUInt64, 0);
+    for(uint64_t k = 0; k < records; k++)
+    {
+        if(rocprofvis_dm_get_property_as_uint64(extdata, kRPVDMExtDataEnumUint64Indexed,
+                                                k) ==
+           kRocProfVisEventEssentialDataSelfDuration)
+        {
+            CHECK_FALSE(found);
+            found         = true;
+            self_duration = std::strtoull(
+                rocprofvis_dm_get_property_as_charptr(
+                    extdata, kRPVDMExtDataValueCharPtrIndexed, k),
+                nullptr, 10);
+        }
+    }
+    rocprofvis_dm_delete_event_property_for(trace, kRPVDMEventExtData, event_id);
+    return found;
+}
+
+// Loads a small synthetic trace with known nesting and checks each self duration.
+TEST_CASE("Event Self Duration")
+{
+    struct expected_event_t
+    {
+        uint64_t op;
+        uint64_t id;
+        uint64_t self_duration;
+    };
+
+#ifdef ROCPROFVIS_PROFILER_HUB_ENABLED
+    const bool use_profiler_hub = GENERATE(false, true);
+#else
+    const bool use_profiler_hub = false;
+#endif
+    INFO("profiler hub " << use_profiler_hub);
+
+    const std::filesystem::path db_path =
+        std::filesystem::temp_directory_path() / "rocprofvis_self_duration_test.rpd";
+    std::filesystem::remove(db_path);
+
+    // Children have lower ids than their parents, as when rows are written on exit.
+    const char* sql =
+        "CREATE TABLE rocpd_string(id INTEGER PRIMARY KEY, string TEXT);"
+        "CREATE TABLE rocpd_api(id INTEGER PRIMARY KEY, pid INTEGER, tid INTEGER,"
+        " start INTEGER, end INTEGER, apiName_id INTEGER, args_id INTEGER);"
+        "CREATE TABLE rocpd_op(id INTEGER PRIMARY KEY, gpuId INTEGER, queueId INTEGER,"
+        " sequenceId INTEGER, start INTEGER, end INTEGER, description_id INTEGER,"
+        " opType_id INTEGER);"
+        "CREATE TABLE rocpd_api_ops(id INTEGER PRIMARY KEY, api_id INTEGER, op_id INTEGER);"
+        "CREATE TABLE rocpd_monitor(id INTEGER PRIMARY KEY, deviceType TEXT,"
+        " deviceId INTEGER, monitorType TEXT, start INTEGER, end INTEGER, value TEXT);"
+        "CREATE TABLE copy(id INTEGER, start INTEGER, end INTEGER);"
+        "CREATE TABLE copyop(id INTEGER);"
+        "CREATE TABLE kernel(id INTEGER);"
+        "CREATE VIEW api AS SELECT * FROM rocpd_api;"
+        "CREATE VIEW op AS SELECT * FROM rocpd_op;"
+        "INSERT INTO rocpd_string VALUES (1, 'event'), (2, 'args');"
+        "INSERT INTO rocpd_api VALUES"
+        // Two children, one of them with a child of its own.
+        " (1, 1, 1, 1020, 1030, 1, 2),"
+        " (2, 1, 1, 1010, 1040, 1, 2),"
+        " (3, 1, 1, 1050, 1070, 1, 2),"
+        " (4, 1, 1, 1000, 1100, 1, 2),"
+        // Parent and child start together.
+        " (5, 1, 1, 2000, 2050, 1, 2),"
+        " (6, 1, 1, 2000, 2100, 1, 2),"
+        // The child covers its whole parent.
+        " (7, 1, 1, 3000, 3100, 1, 2),"
+        " (8, 1, 1, 3000, 3100, 1, 2),"
+        // Same times as event 4 on another thread, so not nested in it.
+        " (9, 1, 2, 1000, 1100, 1, 2);"
+        // Concurrent dispatches on one queue.
+        "INSERT INTO rocpd_op VALUES"
+        " (1, 0, 0, 0, 1000, 1100, 1, 1),"
+        " (2, 0, 0, 1, 1020, 1080, 1, 1),"
+        " (3, 0, 0, 2, 1050, 1200, 1, 1);"
+        "INSERT INTO rocpd_api_ops VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3);";
+    sqlite3* conn = nullptr;
+    REQUIRE(sqlite3_open(db_path.string().c_str(), &conn) == SQLITE_OK);
+    const int sql_result = sqlite3_exec(conn, sql, nullptr, nullptr, nullptr);
+    INFO(sqlite3_errmsg(conn));
+    REQUIRE(sql_result == SQLITE_OK);
+    REQUIRE(sqlite3_close(conn) == SQLITE_OK);
+
+    rocprofvis_dm_trace_t trace = rocprofvis_dm_create_trace();
+    REQUIRE(nullptr != trace);
+    rocprofvis_dm_database_t db =
+        rocprofvis_db_open_database(db_path.string().c_str(), kAutodetect,
+                                    use_profiler_hub);
+    REQUIRE(nullptr != db);
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_dm_bind_trace_to_database(trace, db, nullptr));
+    rocprofvis_db_future_t object2wait = rocprofvis_db_future_alloc(db_progress);
+    REQUIRE(nullptr != object2wait);
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_db_read_metadata_async(db, object2wait));
+    REQUIRE(kRocProfVisDmResultSuccess ==
+            rocprofvis_db_future_wait(object2wait, UINT64_MAX));
+    rocprofvis_db_future_free(object2wait);
+
+    const expected_event_t expected[] = {
+        { kRocProfVisDmOperationLaunch, 1, 10 },
+        { kRocProfVisDmOperationLaunch, 2, 20 },
+        { kRocProfVisDmOperationLaunch, 3, 20 },
+        { kRocProfVisDmOperationLaunch, 4, 50 },
+        { kRocProfVisDmOperationLaunch, 5, 50 },
+        { kRocProfVisDmOperationLaunch, 6, 50 },
+        { kRocProfVisDmOperationLaunch, 9, 100 },
+        { kRocProfVisDmOperationDispatch, 1, 100 },
+        { kRocProfVisDmOperationDispatch, 2, 60 },
+        { kRocProfVisDmOperationDispatch, 3, 150 },
+    };
+    for(const expected_event_t& event : expected)
+    {
+        INFO("op " << event.op << " id " << event.id);
+        uint64_t self_duration = 0;
+        REQUIRE(ReadSelfDuration(trace, db, event.op, event.id, self_duration));
+        CHECK(self_duration == event.self_duration);
+    }
+
+    // Identical intervals do not say which is the parent, only that one is.
+    uint64_t first  = 0;
+    uint64_t second = 0;
+    REQUIRE(ReadSelfDuration(trace, db, kRocProfVisDmOperationLaunch, 7, first));
+    REQUIRE(ReadSelfDuration(trace, db, kRocProfVisDmOperationLaunch, 8, second));
+    CHECK(std::min(first, second) == 0);
+    CHECK(std::max(first, second) == 100);
+
+    // An event without a level row has no self duration to report. The profiler hub
+    // keeps no level tables in the trace.
+    if(!use_profiler_hub)
+    {
+        REQUIRE(sqlite3_open(db_path.string().c_str(), &conn) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(conn,
+                             "DELETE FROM roc_optiq_event_levels_api WHERE eid = 1;",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(sqlite3_close(conn) == SQLITE_OK);
+        uint64_t missing = 0;
+        CHECK_FALSE(
+            ReadSelfDuration(trace, db, kRocProfVisDmOperationLaunch, 1, missing));
+    }
+
+    rocprofvis_dm_delete_trace(trace);
+    std::error_code error;
+    std::filesystem::remove(db_path, error);
 }
 
 struct RocProfVisDMFixture
@@ -1137,6 +1311,8 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
                                         data_enum == kRocProfVisEventEssentialDataStart ||
                                         data_enum ==
                                             kRocProfVisEventEssentialDataDuration ||
+                                        data_enum ==
+                                            kRocProfVisEventEssentialDataSelfDuration ||
                                         data_enum == kRocProfVisEventEssentialDataLevel ||
                                         data_enum ==
                                             kRocProfVisEventEssentialDataStreamLevel ||
@@ -1351,6 +1527,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
                         break;
                     case kRocProfVisEventEssentialDataStart:
                     case kRocProfVisEventEssentialDataDuration:
+                    case kRocProfVisEventEssentialDataSelfDuration:
                         CHECK(data_type == kRPVDataTypeInt);
                         break;
                     case kRocProfVisEventEssentialDataName:
@@ -1647,6 +1824,73 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
                 spdlog::info("This database builds no event search query, skipping it");
             }
             free(search_query);
+        }
+    }
+
+    // Launch rows of the event table carry the self duration of each event. It must
+    // match the one in the event's extended data and never exceed the duration.
+    // Fixture Reads: m_trace, m_db, m_start_time, m_end_time
+    SECTION("Self Duration Table Column")
+    {
+        PrintHeader("Self duration table column");
+        constexpr uint64_t ROW_LIMIT = 50;
+        uint32_t op[1] = { TABLE_QUERY_PACK_OP_TYPE(kRocProfVisDmOperationLaunch) };
+        std::vector<std::string>              columns;
+        std::vector<std::vector<std::string>> rows;
+        char*                                 query = nullptr;
+        REQUIRE(kRocProfVisDmResultSuccess ==
+                rocprofvis_db_build_table_query(
+                    m_db, kRPVDMTableUseCaseEventTrackTable, m_start_time, m_end_time, 1,
+                    (rocprofvis_db_track_selection_t) op, nullptr, nullptr, nullptr, nullptr,
+                    "duration", kRPVDMSortOrderDesc, ROW_LIMIT, 0, false, &query));
+        REQUIRE(query != nullptr);
+        ReadQueryTable(m_trace, m_db, query, columns, rows);
+        free(query);
+
+        auto column = [&](const char* name) {
+            return static_cast<size_t>(std::find(columns.begin(), columns.end(), name) -
+                                       columns.begin());
+        };
+        const size_t self_column = column("selfDuration");
+        if(self_column == columns.size())
+        {
+            spdlog::info("This database has no self duration table column, skipping it");
+        }
+        else
+        {
+            REQUIRE_FALSE(rows.empty());
+            REQUIRE(self_column == column("duration") + 1);
+            REQUIRE(column("id") < columns.size());
+            REQUIRE(column("__op") < columns.size());
+            size_t num_checked       = 0;
+            size_t num_with_children = 0;
+            for(const std::vector<std::string>& row : rows)
+            {
+                // Rows of an earlier query for another operation can still be in the
+                // table. They have no self duration.
+                if(std::strtoull(row[column("__op")].c_str(), nullptr, 10) !=
+                   kRocProfVisDmOperationLaunch)
+                {
+                    CHECK(row[self_column].empty());
+                    continue;
+                }
+                num_checked++;
+                const uint64_t id = std::strtoull(row[column("id")].c_str(), nullptr, 10);
+                const uint64_t duration =
+                    std::strtoull(row[column("duration")].c_str(), nullptr, 10);
+                const uint64_t self_duration =
+                    std::strtoull(row[self_column].c_str(), nullptr, 10);
+                INFO("id " << id);
+                uint64_t expected = 0;
+                REQUIRE(ReadSelfDuration(m_trace, m_db, kRocProfVisDmOperationLaunch, id,
+                                         expected));
+                CHECK(self_duration == expected);
+                CHECK(self_duration <= duration);
+                num_with_children += self_duration < duration ? 1 : 0;
+            }
+            CHECK(num_checked > 0);
+            spdlog::info(ANSI_COLOR_GREEN "Checked {} rows, {} with nested events",
+                         num_checked, num_with_children);
         }
     }
 

@@ -63,7 +63,7 @@ typedef struct rocprofvis_db_sqlite_slice_query_format
 
 typedef struct rocprofvis_db_sqlite_launch_table_query_format
 {
-    static constexpr const int NUM_PARAMS = 14;
+    static constexpr const int NUM_PARAMS = 15;
     SqliteDatabase*            owner;
     std::string                parameters[NUM_PARAMS];
     std::vector<std::string>   from;
@@ -108,6 +108,13 @@ typedef struct rocprofvis_db_sqlite_memory_copy_table_query_format
     std::vector<std::string>   from;
 } rocprofvis_db_sqlite_memory_copy_table_query_format;
 
+typedef struct rocprofvis_db_sqlite_rocpd_launch_table_query_format
+{
+    static constexpr const int NUM_PARAMS = 12;
+    std::string                parameters[NUM_PARAMS];
+    std::vector<std::string>   from;
+} rocprofvis_db_sqlite_rocpd_launch_table_query_format;
+
 typedef struct rocprofvis_db_sqlite_rocpd_table_query_format
 {
     static constexpr const int NUM_PARAMS = 11;
@@ -141,7 +148,7 @@ typedef struct rocprofvis_db_sqlite_dataflow_query_format
 
 typedef struct rocprofvis_db_sqlite_essential_data_query_format
 {
-    static constexpr const int NUM_PARAMS = 8;
+    static constexpr const int NUM_PARAMS = 9;
     std::string                parameters[NUM_PARAMS];
     std::vector<std::string>   from;
     std::vector<std::string>   where;
@@ -218,6 +225,7 @@ class Builder
         static constexpr const char* ID_PUBLIC_NAME = "__uuid";
         static constexpr const char* DB_ID_PUBLIC_NAME = "id";
         static constexpr const char* DURATION_PUBLIC_NAME = "duration";
+        static constexpr const char* SELF_DURATION_PUBLIC_NAME = "selfDuration";
         static constexpr const char* SIZE_PUBLIC_NAME = "size";
         static constexpr const char* ADDRESS_PUBLIC_NAME = "address";
         static constexpr const char* HANDLE_PUBLIC_NAME = "handle";
@@ -354,6 +362,7 @@ class Builder
             SCHEMA_INDEX_START,
             SCHEMA_INDEX_END,
             SCHEMA_INDEX_DURATION,
+            SCHEMA_INDEX_SELF_DURATION,
             SCHEMA_INDEX_GRID_SIZEX,
             SCHEMA_INDEX_GRID_SIZEY,
             SCHEMA_INDEX_GRID_SIZEZ,
@@ -406,6 +415,7 @@ class Builder
             {START_SERVICE_NAME, {START_PUBLIC_NAME, ColumnType::Qword,SCHEMA_INDEX_START}},
             {END_SERVICE_NAME, {END_PUBLIC_NAME, ColumnType::Qword,SCHEMA_INDEX_END}},
             {DURATION_PUBLIC_NAME, {DURATION_PUBLIC_NAME, ColumnType::Qword,SCHEMA_INDEX_DURATION}},
+            {SELF_DURATION_PUBLIC_NAME, {SELF_DURATION_PUBLIC_NAME, ColumnType::Qword,SCHEMA_INDEX_SELF_DURATION}},
             {GRID_SIZEX_PUBLIC_NAME, {GRID_SIZEX_PUBLIC_NAME, ColumnType::Word,SCHEMA_INDEX_GRID_SIZEX}},
             {GRID_SIZEY_PUBLIC_NAME, {GRID_SIZEY_PUBLIC_NAME, ColumnType::Word,SCHEMA_INDEX_GRID_SIZEY}},
             {GRID_SIZEZ_PUBLIC_NAME, {GRID_SIZEZ_PUBLIC_NAME, ColumnType::Word,SCHEMA_INDEX_GRID_SIZEZ}},
@@ -453,6 +463,7 @@ class Builder
             {START_PUBLIC_NAME, kRPVDataTypeInt},
             {END_PUBLIC_NAME, kRPVDataTypeInt},
             {DURATION_PUBLIC_NAME, kRPVDataTypeInt},
+            {SELF_DURATION_PUBLIC_NAME, kRPVDataTypeInt},
             {GRID_SIZEX_PUBLIC_NAME, kRPVDataTypeInt},
             {GRID_SIZEY_PUBLIC_NAME, kRPVDataTypeInt},
             {GRID_SIZEZ_PUBLIC_NAME, kRPVDataTypeInt},
@@ -511,6 +522,7 @@ class Builder
         static std::string Select(rocprofvis_db_sqlite_hip_event_table_query_format params);
         static std::string Select(rocprofvis_db_sqlite_rocpd_sample_table_query_format params);
         static std::string Select(rocprofvis_db_sqlite_sample_table_query_format params);
+        static std::string Select(rocprofvis_db_sqlite_rocpd_launch_table_query_format params);
         static std::string Select(rocprofvis_db_sqlite_rocpd_table_query_format params);
         static std::string Select(rocprofvis_db_sqlite_dataflow_query_format params);
         static std::string Select(rocprofvis_db_sqlite_essential_data_query_format params);

@@ -60,7 +60,7 @@ namespace DataModel
         {
             kRocOptiqTableVersionMemoryActivity = 0x0002,
             kRocOptiqTableVersionMemoryAllocate = 0x0001,
-            kRocOptiqTableVersionForLevelCalculation = 0x0002,
+            kRocOptiqTableVersionForLevelCalculation = 0x0003,
             kRocOptiqTableVersionKernelDispatchLevel = kRocOptiqTableVersionForLevelCalculation,
             kRocOptiqTableVersionRegionLevel = kRocOptiqTableVersionForLevelCalculation,
             kRocOptiqTableVersionRegionSampleLevel = kRocOptiqTableVersionForLevelCalculation,

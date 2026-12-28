@@ -82,6 +82,11 @@ namespace DataModel
             params.from,
             "");
     }
+    std::string Builder::Select(rocprofvis_db_sqlite_rocpd_launch_table_query_format params)
+    {
+        return BuildQuery(g_select_str, params.NUM_PARAMS, params.parameters, params.from,
+                          "");
+    }
     std::string Builder::Select(rocprofvis_db_sqlite_rocpd_table_query_format params)
     {
         return BuildQuery(g_select_str, params.NUM_PARAMS, params.parameters, params.from,

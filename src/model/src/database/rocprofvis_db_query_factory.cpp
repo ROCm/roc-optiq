@@ -1235,6 +1235,7 @@ namespace DataModel
                 Builder::QParam("TS.value", Builder::START_SERVICE_NAME),
                 Builder::QParam("TE.value", Builder::END_SERVICE_NAME),
                 Builder::QParam("(TE.value-TS.value)", Builder::DURATION_PUBLIC_NAME),
+                Builder::QParam("L.self_duration", Builder::SELF_DURATION_PUBLIC_NAME),
                 Builder::QParam("T.pid", Builder::PROCESS_ID_SERVICE_NAME),
                 Builder::QParam("T.tid", Builder::THREAD_ID_SERVICE_NAME),
                 Builder::QParam("-1", Builder::STREAM_ID_SERVICE_NAME) },
@@ -1244,6 +1245,7 @@ namespace DataModel
                 Builder::InnerJoin("rocpd_timestamp", "TS", "TS.id = R.start_id"),
                 Builder::InnerJoin("rocpd_timestamp", "TE", "TE.id = R.end_id"),
                 Builder::InnerJoin("rocpd_info_thread", "TH", "TH.id = T.tid"),
+                Builder::LeftJoin(Builder::LevelTable(is_sample_track ? "launch_sample":"launch"), "L", "R.id = L.eid"),
                 is_sample_track ? Builder::InnerJoin("rocpd_sample", "SAMPLE", "SAMPLE.event_id = R.event_id") : 
                 Builder::LeftJoin("rocpd_sample", "SAMPLE", "SAMPLE.event_id = R.event_id"),
                 } }));
@@ -1263,6 +1265,7 @@ namespace DataModel
                 Builder::QParam("R.start", Builder::START_SERVICE_NAME),
                 Builder::QParam("R.end", Builder::END_SERVICE_NAME),
                 Builder::QParam("(R.end-R.start)", Builder::DURATION_PUBLIC_NAME),
+                Builder::QParam("L.self_duration", Builder::SELF_DURATION_PUBLIC_NAME),
                 Builder::QParam("R.pid", Builder::PROCESS_ID_SERVICE_NAME),
                 Builder::QParam("R.tid", Builder::THREAD_ID_SERVICE_NAME),
                 Builder::QParam("-1", Builder::STREAM_ID_SERVICE_NAME) },
@@ -1271,7 +1274,8 @@ namespace DataModel
                 Builder::LeftJoin("rocpd_sample", "SAMPLE", "SAMPLE.event_id = R.event_id"),
                 Builder::InnerJoin("rocpd_event", "E", "E.id = R.event_id"),
                 Builder::InnerJoin("rocpd_info_process", "P", "P.id = R.pid"),
-                Builder::InnerJoin("rocpd_info_thread", "T", "T.id = R.tid") } }));
+                Builder::InnerJoin("rocpd_info_thread", "T", "T.id = R.tid"),
+                Builder::LeftJoin(Builder::LevelTable(is_sample_track ? "launch_sample":"launch"), "L", "R.id = L.eid") } }));
         }
     }
 

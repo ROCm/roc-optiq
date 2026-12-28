@@ -1812,6 +1812,61 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "System Trace Data-Model Tests
         }
     }
 
+    // Launch rows of the event table carry the self duration of each event. It must
+    // match the one in the event's extended data and never exceed the duration.
+    // Fixture Reads: m_trace, m_db, m_start_time, m_end_time
+    SECTION("Self Duration Table Column")
+    {
+        PrintHeader("Self duration table column");
+        constexpr uint64_t ROW_LIMIT = 50;
+        uint32_t op[1] = { TABLE_QUERY_PACK_OP_TYPE(kRocProfVisDmOperationLaunch) };
+        std::vector<std::string>              columns;
+        std::vector<std::vector<std::string>> rows;
+        char*                                 query = nullptr;
+        REQUIRE(kRocProfVisDmResultSuccess ==
+                rocprofvis_db_build_table_query(
+                    m_db, kRPVDMTableUseCaseEventTrackTable, m_start_time, m_end_time, 1,
+                    (rocprofvis_db_track_selection_t) op, nullptr, nullptr, nullptr, nullptr,
+                    "duration", kRPVDMSortOrderDesc, ROW_LIMIT, 0, false, &query));
+        REQUIRE(query != nullptr);
+        ReadQueryTable(m_trace, m_db, query, columns, rows);
+        free(query);
+
+        auto column = [&](const char* name) {
+            return static_cast<size_t>(std::find(columns.begin(), columns.end(), name) -
+                                       columns.begin());
+        };
+        const size_t self_column = column("selfDuration");
+        if(self_column == columns.size())
+        {
+            spdlog::info("This database has no self duration table column, skipping it");
+        }
+        else
+        {
+            REQUIRE_FALSE(rows.empty());
+            REQUIRE(self_column == column("duration") + 1);
+            REQUIRE(column("id") < columns.size());
+            size_t num_with_children = 0;
+            for(const std::vector<std::string>& row : rows)
+            {
+                const uint64_t id = std::strtoull(row[column("id")].c_str(), nullptr, 10);
+                const uint64_t duration =
+                    std::strtoull(row[column("duration")].c_str(), nullptr, 10);
+                const uint64_t self_duration =
+                    std::strtoull(row[self_column].c_str(), nullptr, 10);
+                INFO("id " << id);
+                uint64_t expected = 0;
+                REQUIRE(ReadSelfDuration(m_trace, m_db, kRocProfVisDmOperationLaunch, id,
+                                         expected));
+                CHECK(self_duration == expected);
+                CHECK(self_duration <= duration);
+                num_with_children += self_duration < duration ? 1 : 0;
+            }
+            spdlog::info(ANSI_COLOR_GREEN "Checked {} rows, {} with nested events",
+                         rows.size(), num_with_children);
+        }
+    }
+
     // Builds a structured table query, exports the result to a temporary CSV file
     // via rocprofvis_db_export_table_csv_async, validates the file exists and has
     // content, then removes it.

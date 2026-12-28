@@ -614,7 +614,7 @@ rocprofvis_dm_string_t RocpdDatabase::GetEventOperationQuery(const rocprofvis_dm
     {
         case kRocProfVisDmOperationLaunch:
         {
-            return Builder::Select(rocprofvis_db_sqlite_rocpd_table_query_format(
+            return Builder::Select(rocprofvis_db_sqlite_rocpd_launch_table_query_format(
                 { { Builder::QParamOperation(kRocProfVisDmOperationLaunch),
                 Builder::QParam("id", Builder::ID_PUBLIC_NAME),
                 Builder::QParam("id", Builder::DB_ID_PUBLIC_NAME),
@@ -623,10 +623,12 @@ rocprofvis_dm_string_t RocpdDatabase::GetEventOperationQuery(const rocprofvis_dm
                 Builder::QParam("start", Builder::START_SERVICE_NAME),
                 Builder::QParam("end", Builder::END_SERVICE_NAME),
                 Builder::QParam("(end-start)", Builder::DURATION_PUBLIC_NAME),
+                Builder::QParam("L.self_duration", Builder::SELF_DURATION_PUBLIC_NAME),
                 Builder::QParam("pid", Builder::PROCESS_ID_SERVICE_NAME),
                 Builder::QParam("tid", Builder::THREAD_ID_SERVICE_NAME),
                 Builder::QParam("0", Builder::NODE_ID_SERVICE_NAME)},
-                { Builder::From("rocpd_api", MultiNode::No) } }));
+                { Builder::From("rocpd_api", MultiNode::No),
+                Builder::LeftJoin(Builder::LevelTable("api"), "L", "id = L.eid", MultiNode::No) } }));
         }
         case kRocProfVisDmOperationDispatch:
         {

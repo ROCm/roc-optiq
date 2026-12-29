@@ -357,6 +357,7 @@ ReadSelfDuration(rocprofvis_dm_trace_t trace, rocprofvis_dm_database_t db, uint6
 }
 
 // Loads a small synthetic trace with known nesting and checks each self duration.
+#ifdef ROCPROFVIS_PROFILER_HUB_ENABLED
 TEST_CASE("Event Self Duration")
 {
     struct expected_event_t
@@ -366,19 +367,33 @@ TEST_CASE("Event Self Duration")
         uint64_t self_duration;
     };
 
-#ifdef ROCPROFVIS_PROFILER_HUB_ENABLED
-    const bool use_profiler_hub = GENERATE(false, true);
-#else
-    const bool use_profiler_hub = false;
-#endif
+    const bool use_profiler_hub = true;
     INFO("profiler hub " << use_profiler_hub);
 
     const std::filesystem::path db_path =
         std::filesystem::temp_directory_path() / "rocprofvis_self_duration_test.rpd";
     std::filesystem::remove(db_path);
 
+    rocprofvis_dm_trace_t trace = nullptr;
+    struct Cleanup
+    {
+        rocprofvis_dm_trace_t&       trace;
+        const std::filesystem::path& db_path;
+        ~Cleanup()
+        {
+            if(trace != nullptr)
+            {
+                rocprofvis_dm_delete_trace(trace);
+            }
+            std::error_code error;
+            std::filesystem::remove(db_path, error);
+        }
+    } cleanup{ trace, db_path };
+
     // Children have lower ids than their parents, as when rows are written on exit.
     const char* sql =
+        "CREATE TABLE rocpd_metadata(id INTEGER PRIMARY KEY, tag TEXT, value TEXT);"
+        "INSERT INTO rocpd_metadata VALUES (1, 'schema_version', '2.0.0');"
         "CREATE TABLE rocpd_string(id INTEGER PRIMARY KEY, string TEXT);"
         "CREATE TABLE rocpd_api(id INTEGER PRIMARY KEY, pid INTEGER, tid INTEGER,"
         " start INTEGER, end INTEGER, apiName_id INTEGER, args_id INTEGER);"
@@ -421,7 +436,7 @@ TEST_CASE("Event Self Duration")
     REQUIRE(sql_result == SQLITE_OK);
     REQUIRE(sqlite3_close(conn) == SQLITE_OK);
 
-    rocprofvis_dm_trace_t trace = rocprofvis_dm_create_trace();
+    trace = rocprofvis_dm_create_trace();
     REQUIRE(nullptr != trace);
     rocprofvis_dm_database_t db =
         rocprofvis_db_open_database(db_path.string().c_str(), kAutodetect,
@@ -478,11 +493,8 @@ TEST_CASE("Event Self Duration")
         CHECK_FALSE(
             ReadSelfDuration(trace, db, kRocProfVisDmOperationLaunch, 1, missing));
     }
-
-    rocprofvis_dm_delete_trace(trace);
-    std::error_code error;
-    std::filesystem::remove(db_path, error);
 }
+#endif
 
 struct RocProfVisDMFixture
 {

@@ -544,6 +544,22 @@ ProfilerHubExtData::AddTrack(const std::vector<placement_t>& placements,
 }
 
 bool
+ProfilerHubExtData::AddSelfDuration(uint64_t self_duration)
+{
+    // Same category and name as the SQLite readers write.
+    rocprofvis_db_ext_data_t record{};
+    const std::string        text = std::to_string(self_duration);
+    record.category               = "Properties";
+    record.name                   = "selfDuration";
+    record.data                   = text.c_str();
+    record.type                   = kRPVDataTypeInt;
+    record.db_instance            = m_db_instance;
+    record.category_enum          = kRocProfVisEventEssentialDataSelfDuration;
+    return m_hub->BindObject()->FuncAddExtDataRecord(m_container, record) ==
+           kRocProfVisDmResultSuccess;
+}
+
+bool
 ProfilerHubExtData::AddRegion(const ph_region_details_t& region)
 {
     const char*        category  = "region_";

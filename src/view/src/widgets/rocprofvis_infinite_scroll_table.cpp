@@ -29,6 +29,7 @@ constexpr uint64_t    FETCH_CHUNK_SIZE           = 1000;
 constexpr const char* START_TS_COLUMN_NAME       = "start";
 constexpr const char* END_TS_COLUMN_NAME         = "end";
 constexpr const char* DURATION_COLUMN_NAME       = "duration";
+constexpr const char* SELF_DURATION_COLUMN_NAME  = "selfDuration";
 constexpr const char* FILTER_INPUT_PLACEHOLDER = "Filter";
 constexpr const char* FILTER_OPERATORS         = "> < = >= <= !=";
 
@@ -102,7 +103,8 @@ InfiniteScrollTable::InfiniteScrollTable(
 , m_horizontal_scroll(0.0f)
 , m_draw_border(true)
 , m_time_column_indices(
-      { INVALID_UINT64_INDEX, INVALID_UINT64_INDEX, INVALID_UINT64_INDEX })
+      { INVALID_UINT64_INDEX, INVALID_UINT64_INDEX, INVALID_UINT64_INDEX,
+        INVALID_UINT64_INDEX })
 , m_important_column_idxs(std::vector<size_t>(kNumImportantColumns, INVALID_UINT64_INDEX))
 {
     ROCPROFVIS_ASSERT(m_table_model && m_table_model_mutable);
@@ -204,7 +206,8 @@ InfiniteScrollTable::Update()
                 const bool is_time =
                     i == m_time_column_indices[kTimeStartNs] ||
                     i == m_time_column_indices[kTimeEndNs] ||
-                    i == m_time_column_indices[kDurationNs];
+                    i == m_time_column_indices[kDurationNs] ||
+                    i == m_time_column_indices[kSelfDurationNs];
                 m_filter_row_inputs[columns[i]] = { columns[i], column_types[i], "",
                                                     is_time };
             }
@@ -714,9 +717,11 @@ InfiniteScrollTable::Render()
 
                             // Time columns add their raw ns value to the cell tooltip.
                             const bool is_time_column =
-                                m_time_column_indices[kTimeEndNs] == column ||
-                                m_time_column_indices[kTimeStartNs] == column ||
-                                m_time_column_indices[kDurationNs] == column;
+                                !col.empty() &&
+                                (m_time_column_indices[kTimeEndNs] == column ||
+                                 m_time_column_indices[kTimeStartNs] == column ||
+                                 m_time_column_indices[kDurationNs] == column ||
+                                 m_time_column_indices[kSelfDurationNs] == column);
                             std::string time_tooltip;
                             if(is_time_column)
                             {
@@ -1252,7 +1257,7 @@ void
 InfiniteScrollTable::IndexColumns()
 {
     m_time_column_indices = { INVALID_UINT64_INDEX, INVALID_UINT64_INDEX,
-                              INVALID_UINT64_INDEX };
+                              INVALID_UINT64_INDEX, INVALID_UINT64_INDEX };
     m_important_column_idxs =
         std::vector<size_t>(kNumImportantColumns, INVALID_UINT64_INDEX);
     const std::vector<std::string>& column_names =
@@ -1271,6 +1276,10 @@ InfiniteScrollTable::IndexColumns()
         else if(col == DURATION_COLUMN_NAME)
         {
             m_time_column_indices[kDurationNs] = i;
+        }
+        else if(col == SELF_DURATION_COLUMN_NAME)
+        {
+            m_time_column_indices[kSelfDurationNs] = i;
         }
         else if(col == TRACK_ID_COLUMN_NAME)
         {
@@ -1570,11 +1579,18 @@ InfiniteScrollTable::FormatTimeColumns() const
             for(size_t row_idx = 0; row_idx < table_data.size(); row_idx++)
             {
                 const std::string& raw_value = table_data[row_idx][i];
+                if(raw_value.empty())
+                {
+                    // The column does not apply to this row's event type.
+                    formatted_column_data[i].formatted_row_value[row_idx].clear();
+                    continue;
+                }
                 // Format time values
                 try
                 {
                     double time_ns = static_cast<double>(std::stoull(raw_value));
-                    if(i != m_time_column_indices[kDurationNs])
+                    if(i != m_time_column_indices[kDurationNs] &&
+                       i != m_time_column_indices[kSelfDurationNs])
                     {
                         // time is relative to the trace start time
                         time_ns -= start_time;

@@ -2188,6 +2188,11 @@ ProfilerHub::ReadExtEventInfo(rocprofvis_dm_event_id_t event_id, Future* future)
             writer.AddTrack(timed ? EventPlacements(event, start_ts, db_instance, future)
                                   : std::vector<ProfilerHubExtData::placement_t>{},
                             event.track_id, region.event);
+        // The hub sets the self duration only on an event that has details.
+        if(stored && timed)
+        {
+            stored = writer.AddSelfDuration(event.self_duration);
+        }
         if(stored && event.type == PH_EVENT_TYPE_REGION && region.is_valid != 0)
         {
             stored = writer.AddRegion(region);
@@ -2584,6 +2589,7 @@ static char* kRegionColumns[] = {
     hub_column(Builder::START_SERVICE_NAME),
     hub_column(Builder::END_SERVICE_NAME),
     hub_column(Builder::DURATION_PUBLIC_NAME),
+    hub_column(Builder::SELF_DURATION_PUBLIC_NAME),
     hub_column(Builder::PROCESS_ID_SERVICE_NAME),
     hub_column(Builder::THREAD_ID_SERVICE_NAME),
     hub_column(Builder::STREAM_ID_SERVICE_NAME),
@@ -2722,6 +2728,7 @@ fill_region_row(hub_table_row& row, const ph_table_event_t& event, int64_t opera
     push_number(row, (int64_t) event.start);
     push_number(row, (int64_t) event.end);
     push_number(row, event_duration(event));
+    push_number(row, (int64_t) event.self_duration);
     push_number(row, (int64_t) event.process_id);
     push_number(row, (int64_t) event.thread_id);
     push_number(row, -1);

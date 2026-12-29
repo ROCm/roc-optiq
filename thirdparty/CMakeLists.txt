@@ -4,9 +4,38 @@
 find_package(Vulkan REQUIRED)
 set(VULKAN_LIB "Vulkan::Vulkan")
 
+# One zlib for the whole build: the vendored submodule, static only.
+# profiler-hub (PyTorch Kineto traces) and libssh2 (SSH compression) both need
+# it. profiler-hub declares its own FetchContent zlib; declaring ZLIB here first
+# makes that declaration a no-op (first declaration wins), so profiler-hub
+# reuses this copy instead of downloading a second one into _deps/zlib-src,
+# which would clash on the zlibstatic target.
+if(ROCPROFVIS_ENABLE_PROFILER_HUB OR ROCPROFVIS_ENABLE_REMOTE)
+    include(FetchContent)
+    set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
+    # zlib only regenerates zconf.h.cmakein etc. when these cached flags are
+    # unset; clear them so a cleaned build tree can't fail on missing files.
+    unset(ZLIB_CONF_WRITTEN CACHE)
+    unset(ZLIB_DEF_WRITTEN CACHE)
+    unset(ZLIB_MAP_WRITTEN CACHE)
+    FetchContent_Declare(ZLIB SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/zlib)
+    FetchContent_MakeAvailable(ZLIB)
+    set_target_properties(zlibstatic PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(NOT TARGET ZLIB::ZLIB)
+        add_library(ZLIB::ZLIB ALIAS zlibstatic)
+    endif()
+endif()
+
 if(ROCPROFVIS_ENABLE_PROFILER_HUB)
     message(STATUS "Enable profiler hub support")
     include(${CMAKE_SOURCE_DIR}/cmake/profiler-hub.cmake)
+    # profiler-hub-static does not pass its zlib dependency on to in-tree
+    # consumers, which leaves inflate* unresolved when they link.
+    set_property(TARGET profiler-hub-static APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES "$<BUILD_INTERFACE:ZLIB::ZLIB>")
 else()
     # profiler-hub forces SPDLOG_FMT_EXTERNAL ON in the cache. Reset it so a
     # build dir that once had the hub enabled uses spdlog's bundled fmt again.
@@ -174,16 +203,9 @@ if (CRYPTO_BACKEND STREQUAL "OpenSSL")
 
 endif()
 
-# Vendored zlib for SSH transport compression. Static only, and libssh2's
-# find_package(ZLIB) is pointed at it so no system zlib is required.
+# SSH transport compression uses the vendored zlib added at the top of this
+# file. libssh2's find_package(ZLIB) is pointed at it so no system zlib is required.
 set(ENABLE_ZLIB_COMPRESSION ON CACHE BOOL "" FORCE)
-set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
-set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(zlib)
-
-add_library(ZLIB::ZLIB ALIAS zlibstatic)
 set(ZLIB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/zlib CACHE PATH "" FORCE)
 set(ZLIB_LIBRARY zlibstatic CACHE STRING "" FORCE)
 

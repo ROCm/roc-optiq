@@ -66,6 +66,7 @@ protected:
         kTimeStartNs = 0,
         kTimeEndNs,
         kDurationNs,
+        kSelfDurationNs,
         kNumTimeColumns
     };
 

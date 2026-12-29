@@ -41,6 +41,7 @@ public:
      *  keeps the level it read from the timeline. */
     bool AddTrack(const std::vector<placement_t>& placements, uint32_t fallback_track_id,
                   const ph_event_data_t& event);
+    bool AddSelfDuration(uint64_t self_duration);
     bool AddRegion(const ph_region_details_t& region);
     bool AddKernelDispatch(const ph_kernel_dispatch_details_t& kernel);
     bool AddMemoryCopy(const ph_memory_copy_details_t& copy);

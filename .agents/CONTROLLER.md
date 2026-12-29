@@ -1420,12 +1420,23 @@ These supplement `CODING.md`. When the two disagree, `CODING.md` wins.
 - **No globals.** Use `static T& Get()` singletons (matches
   `JobSystem`, `StringTable`, `Analysis`).
 
+### Remote profiler preflight
+
+`SshProfilerExecutor` calls `SshClient::ProbeHost` on the authenticated SSH
+connection before resolving paths or composing the profiler command. The probe
+uses bounded, cancellable SSH exec calls and keeps their output out of the
+profiler stream. It identifies Linux with `uname -s` and can identify Windows
+from either `uname` or `cmd.exe`. Only Linux launches use the POSIX serializer;
+other or unidentified hosts fail with a diagnostic in the profiler console.
+The probe does not run for SSH file browsing or downloads.
+
 ## 11. Reuse Catalog (controller edition)
 
 | You want to...                                          | Use this                                                                |
 |---------------------------------------------------------|-------------------------------------------------------------------------|
 | Validate a `rocprofvis_handle_t*` cast                  | `Reference<HandleT, MyType, kRPVControllerObjectType...>`               |
 | Schedule async work                                     | `JobSystem::Get().IssueJob(jobfn, future)`                              |
+| Detect OS before a remote profiler launch                | `SshClient::ProbeHost(connection, future, os)`                         |
 | Wait or poll on async work                              | `Future::Wait(timeout)` / `kRPVControllerFutureProgressPercentage`      |
 | Cancel async work                                       | `Future::Cancel()` + check `Future::IsCancelled()` in your `JobFunction` |
 | Compose with a model-layer DB future                    | `Future::AddDependentFuture` + `Future::ProgressCallback`               |
@@ -1518,7 +1529,9 @@ Catch2 tests live in `src/controller/tests/`:
   Needs no SSH server: a host name and a prompt answer longer than any
   fixed buffer arrive whole, a host key is named by its port
   (`KnownHostName`), and trusting a host appends one line and leaves the
-  rest of `known_hosts` byte for byte (`AppendKnownHostLine`).
+  rest of `known_hosts` byte for byte (`AppendKnownHostLine`). The OS probe
+  tests cover output classification and rejection of disconnected sessions,
+  including how a remote profiler reports a failed probe.
 - `rocprofvis_controller_script_tests.cpp` - built only with
   `ROCPROFVIS_ENABLE_SCRIPTING=ON`. Phase 0: execute a source string
   and read `optiq.result.text`. Phase 1: load

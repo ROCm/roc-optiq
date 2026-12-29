@@ -83,6 +83,8 @@ namespace Controller
     // carries no exit status (shell convention: 128 + signal; the signal number
     // itself is not reported by SSH, only its name).
     constexpr int EXIT_CODE_KILLED_BY_SIGNAL = 128;
+    constexpr std::chrono::seconds HOST_PROBE_TIMEOUT(5);
+    constexpr size_t HOST_PROBE_OUTPUT_LIMIT = 4096;
 
     rocprofvis_controller_object_type_t SshConnection::GetType(void) 
     {
@@ -836,11 +838,101 @@ namespace Controller
 
 
 
-    SshClient::Result SshClient::ExecuteCommand(SshConnection * connection, const std::string& command, Future* future, int* exit_code_out)
+    RemoteOs classify_remote_os(std::string_view output)
+    {
+        constexpr std::string_view WHITESPACE = " \t\r\n";
+        size_t end = output.find_last_not_of(WHITESPACE);
+        if (end == std::string_view::npos)
+        {
+            return RemoteOs::kUnknown;
+        }
+
+        // Shell startup messages may precede the probe result.
+        size_t begin = output.rfind('\n', end);
+        begin = output.find_first_not_of(WHITESPACE, begin == std::string_view::npos ? 0 : begin + 1);
+        std::string_view name = output.substr(begin, end - begin + 1);
+        if (name == "Linux")
+        {
+            return RemoteOs::kLinux;
+        }
+        if (name == "Darwin")
+        {
+            return RemoteOs::kMacOS;
+        }
+        if (name == "Windows_NT" || name.find("CYGWIN_") == 0 ||
+            name.find("MINGW32_") == 0 || name.find("MINGW64_") == 0 ||
+            name.find("MSYS_") == 0)
+        {
+            return RemoteOs::kWindows;
+        }
+        if (name == "FreeBSD" || name == "OpenBSD" || name == "NetBSD" ||
+            name == "DragonFly" || name == "SunOS" || name == "AIX")
+        {
+            return RemoteOs::kOtherUnix;
+        }
+        return RemoteOs::kUnknown;
+    }
+
+    SshClient::Result SshClient::ProbeHost(SshConnection* connection, Future* future, RemoteOs& os)
+    {
+        os = RemoteOs::kUnknown;
+        if (connection == nullptr || !connection->IsValid() || !connection->IsConnected() ||
+            !libssh2_userauth_authenticated(connection->GetSession()))
+        {
+            return Result::SessionError;
+        }
+
+        const std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::now() + HOST_PROBE_TIMEOUT;
+        std::string output;
+        int exit_code = -1;
+        Result result = ExecuteCommand(connection, "uname -s", future, &exit_code, &output, deadline);
+        if (result != Result::Success)
+        {
+            return result;
+        }
+        if (exit_code == 0 && output.size() <= HOST_PROBE_OUTPUT_LIMIT)
+        {
+            os = classify_remote_os(output);
+        }
+        if (os != RemoteOs::kUnknown)
+        {
+            return Result::Success;
+        }
+
+        // Windows OpenSSH can use cmd.exe or PowerShell as its default shell.
+        // Let cmd.exe expand %OS% in either case; /d skips cmd's AutoRun.
+        result = ExecuteCommand(connection, "cmd.exe /d /c echo %OS%", future, &exit_code,
+                                &output, deadline);
+        if (result == Result::Success && exit_code == 0 && output.size() <= HOST_PROBE_OUTPUT_LIMIT &&
+            classify_remote_os(output) == RemoteOs::kWindows)
+        {
+            os = RemoteOs::kWindows;
+        }
+        return result;
+    }
+
+    SshClient::Result SshClient::ExecuteCommand(SshConnection* connection, const std::string& command,
+        Future* future, int* exit_code_out)
+    {
+        return ExecuteCommand(connection, command, future, exit_code_out, nullptr,
+                              (std::chrono::steady_clock::time_point::max)());
+    }
+
+    SshClient::Result SshClient::ExecuteCommand(SshConnection* connection, const std::string& command,
+        Future* future, int* exit_code_out, std::string* captured_stdout,
+        std::chrono::steady_clock::time_point deadline)
     {
         std::string output;
         int exit_code = -1;
-        connection->GetSshBridge()->SetStatus(kRPVControllerSshExecuting);
+        if (captured_stdout != nullptr)
+        {
+            captured_stdout->clear();
+        }
+        else
+        {
+            connection->GetSshBridge()->SetStatus(kRPVControllerSshExecuting);
+        }
 
         if (!connection->IsValid())
         {
@@ -855,6 +947,42 @@ namespace Controller
             return Result::SessionError;
         }
 
+        const auto interruption = [&]() {
+            if (IsCancelRequested(connection, future))
+            {
+                return Result::Cancelled;
+            }
+            if (captured_stdout != nullptr && std::chrono::steady_clock::now() >= deadline)
+            {
+                return Result::Timeout;
+            }
+            return Result::Success;
+        };
+        const auto wait_for_channel = [&]() {
+            if (captured_stdout == nullptr)
+            {
+                return WaitSocket(connection) ? Result::Success : Result::ChannelError;
+            }
+            // Poll during bounded probes so a stalled channel setup or close
+            // observes the same deadline and cancellation as the output loop.
+            Result stopped = interruption();
+            while (stopped == Result::Success)
+            {
+                WaitResult wait = WaitSocketFor(connection, EXEC_POLL_TIMEOUT_MS);
+                if (wait != WaitResult::Timeout)
+                {
+                    return wait == WaitResult::Ready ? Result::Success : Result::ChannelError;
+                }
+                stopped = interruption();
+            }
+            return stopped;
+        };
+        Result stopped = interruption();
+        if (stopped != Result::Success)
+        {
+            return stopped;
+        }
+
         // Non-blocking setup so the channel open/exec phase observes
         // cancellation and can never hang the worker thread if the server
         // stalls. Each libssh2 EAGAIN is followed by a bounded WaitSocket, and
@@ -865,17 +993,21 @@ namespace Controller
         LIBSSH2_CHANNEL* channel = nullptr;
         while ((channel = libssh2_channel_open_session(connection->GetSession())) == nullptr)
         {
-            if (IsCancelRequested(connection, future))
+            stopped = interruption();
+            if (stopped != Result::Success)
             {
-                return Result::Cancelled;
+                return stopped;
             }
             if (libssh2_session_last_errno(connection->GetSession()) == LIBSSH2_ERROR_EAGAIN)
             {
-                if (!WaitSocket(connection))
+                Result wait = wait_for_channel();
+                if (wait != Result::Success)
                 {
-                    output = "Network failure while opening SSH channel";
-                    connection->GetSshBridge()->SaveError(output);
-                    return Result::ChannelError;
+                    if (wait == Result::ChannelError)
+                    {
+                        connection->GetSshBridge()->SaveError("Network failure while opening SSH channel");
+                    }
+                    return wait;
                 }
             }
             else
@@ -889,17 +1021,21 @@ namespace Controller
         int exec_rc = 0;
         while ((exec_rc = libssh2_channel_exec(channel, command.c_str())) == LIBSSH2_ERROR_EAGAIN)
         {
-            if (IsCancelRequested(connection, future))
+            stopped = interruption();
+            if (stopped != Result::Success)
             {
                 libssh2_channel_free(channel);
-                return Result::Cancelled;
+                return stopped;
             }
-            if (!WaitSocket(connection))
+            Result wait = wait_for_channel();
+            if (wait != Result::Success)
             {
-                output = "Network failure while starting remote command";
-                connection->GetSshBridge()->SaveError(output);
+                if (wait == Result::ChannelError)
+                {
+                    connection->GetSshBridge()->SaveError("Network failure while starting remote command");
+                }
                 libssh2_channel_free(channel);
-                return Result::ChannelError;
+                return wait;
             }
         }
         if (exec_rc != 0)
@@ -921,7 +1057,8 @@ namespace Controller
 
         while (true)
         {
-            if (IsCancelRequested(connection, future))
+            stopped = interruption();
+            if (stopped != Result::Success)
             {
                 break;
             }
@@ -934,7 +1071,16 @@ namespace Controller
             ssize_t n1 = libssh2_channel_read(channel, buffer, sizeof(buffer));
             if (n1 > 0)
             {
-                connection->GetSshBridge()->AddStdOut(buffer, n1);
+                if (captured_stdout != nullptr)
+                {
+                    // Keep one extra byte so the caller can reject truncated data.
+                    size_t remaining = HOST_PROBE_OUTPUT_LIMIT + 1 - captured_stdout->size();
+                    captured_stdout->append(buffer, (std::min)(remaining, static_cast<size_t>(n1)));
+                }
+                else
+                {
+                    connection->GetSshBridge()->AddStdOut(buffer, n1);
+                }
 
                 got_data = true;
             }
@@ -942,7 +1088,10 @@ namespace Controller
             ssize_t n2 = libssh2_channel_read_stderr(channel, buffer, sizeof(buffer));
             if (n2 > 0)
             {
-                connection->GetSshBridge()->AddStdOut(buffer, n2);
+                if (captured_stdout == nullptr)
+                {
+                    connection->GetSshBridge()->AddStdOut(buffer, n2);
+                }
 
                 got_data = true;
             }
@@ -1003,16 +1152,33 @@ namespace Controller
                 }
             }
 
-            if (!got_data)
+            if (!got_data && libssh2_channel_eof(channel))
             {
-                if (libssh2_channel_eof(channel))
-                    break;
+                break;
             }
         }
 
-        libssh2_channel_close(channel);
-
-        libssh2_channel_wait_closed(channel);
+        int close_rc = libssh2_channel_close(channel);
+        if (captured_stdout == nullptr)
+        {
+            libssh2_channel_wait_closed(channel);
+        }
+        else
+        {
+            // A probe is immediately followed by another exec on this
+            // session. Finish closing the first channel and receive its exit
+            // status before using the result or opening the next channel.
+            while (close_rc == LIBSSH2_ERROR_EAGAIN && stopped == Result::Success &&
+                   !transport_failed)
+            {
+                stopped = wait_for_channel();
+                if (stopped == Result::Success)
+                {
+                    close_rc = libssh2_channel_close(channel);
+                }
+            }
+            transport_failed = transport_failed || close_rc != 0;
+        }
 
         if (transport_failed)
         {
@@ -1046,13 +1212,20 @@ namespace Controller
             *exit_code_out = exit_code;
         }
 
-        connection->GetSshBridge()->AddStdOut(output.data(), output.size());
+        if (captured_stdout == nullptr)
+        {
+            connection->GetSshBridge()->AddStdOut(output.data(), output.size());
+        }
 
         libssh2_channel_free(channel);
 
-        if (IsCancelRequested(connection, future))
+        if (stopped == Result::Success)
         {
-            return SshClient::Result::Cancelled;
+            stopped = interruption();
+        }
+        if (stopped != Result::Success)
+        {
+            return stopped;
         }
 
         if (transport_failed)
@@ -1521,7 +1694,7 @@ namespace Controller
         // (rocprofvis_*_cancel) or the bridge (SshBridge::Cancel, used by the
         // profiler executor and the auth-prompt path). Honor both so a cancel
         // request always breaks the transport loop regardless of entry point.
-        if (future->IsCancelled() || connection->GetSshBridge()->IsCancelled())
+        if ((future != nullptr && future->IsCancelled()) || connection->GetSshBridge()->IsCancelled())
         {
             std::string err = "Cancelled by user";
             spdlog::error("[ssh] {}", err);

@@ -6,7 +6,10 @@
 #include "rocprofvis_controller_handle.h"
 #include "rocprofvis_controller_ssh_bridge.h"
 #include "rocprofvis_controller_future.h"
+#include <chrono>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <mutex>
 #include "libssh2.h"
@@ -26,6 +29,19 @@ namespace RocProfVis
 {
 namespace Controller
 {
+
+    /// OS of the environment that executes commands over SSH.
+    enum class RemoteOs : uint8_t
+    {
+        kUnknown,
+        kLinux,
+        kMacOS,
+        kWindows,
+        kOtherUnix
+    };
+
+    /// Classifies the final stdout line of a successful OS probe command.
+    RemoteOs classify_remote_os(std::string_view output);
 
     class SshConnection : public Handle
     {
@@ -83,7 +99,8 @@ namespace Controller
             FileError,
             ReadError,
             WriteError,
-            Cancelled
+            Cancelled,
+            Timeout
         };
 
         // Outcome of waiting on the session socket.
@@ -139,6 +156,9 @@ namespace Controller
             const std::string& passphrase, 
             Future* future);
 
+        /// Identifies the execution OS on an authenticated session. A successful
+        /// probe can still yield kUnknown. Does not publish probe stdout/stderr.
+        static Result ProbeHost(SshConnection* connection, Future* future, RemoteOs& os);
 
         // Executes `command` on the remote host, streaming stdout/stderr into
         // the connection's bridge. If `exit_code` is non-null, the remote
@@ -167,6 +187,9 @@ namespace Controller
         static WaitResult WaitSocketFor(SshConnection* connection, int timeout_ms, bool inbound_only = false);
 
     private:
+        static Result ExecuteCommand(SshConnection* connection, const std::string& command,
+            Future* future, int* exit_code, std::string* captured_stdout,
+            std::chrono::steady_clock::time_point deadline);
 
         static bool MethodListed(const char* methods, const char* needle);
         static std::string ExpandTilde(const std::string& p);

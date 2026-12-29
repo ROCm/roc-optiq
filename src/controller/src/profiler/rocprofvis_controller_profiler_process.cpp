@@ -136,8 +136,8 @@ rocprofvis_result_t ProfilerConfig::ResolveToolPathRemote()
 
     if (!m_tool_directory.empty())
     {
-        // POSIX-absolute: std::filesystem would apply this host's rules (and
-        // join with '\\' on Windows). Remote is always POSIX.
+        // The remote Linux path is POSIX-absolute. std::filesystem would
+        // apply the client host's rules and join with '\\' on Windows.
         if (m_tool_directory.front() != '/')
         {
             spdlog::error("Remote profiler tool directory must be an absolute POSIX path, "
@@ -212,8 +212,8 @@ rocprofvis_result_t ProfilerConfig::ValidatePythonEnvironment(bool remote) const
     }
     else if (remote)
     {
-        // The remote host is POSIX; a relative path would resolve against
-        // whatever directory the remote shell starts in.
+        // A remote Linux launch requires a POSIX-absolute path; a relative
+        // one would resolve against whatever directory the SSH shell starts in.
         if (m_python_environment[0] != '/')
         {
             spdlog::error("Python environment '{}' must be an absolute path",
@@ -1024,7 +1024,6 @@ rocprofvis_result_t ProfilerProcessController::PreparePipeline(bool resolve_tool
                           m_stages.size());
             return kRocProfVisResultNotSupported;
         }
-        m_stage_tool_paths[0] = m_config->GetResolvedToolPath();
         return kRocProfVisResultSuccess;
     }
 
@@ -1260,20 +1259,6 @@ rocprofvis_result_t ProfilerProcessController::LaunchAsyncRemote(ProfilerConfig 
 
     m_config = std::make_unique<ProfilerConfig>(*config);
 
-    rocprofvis_result_t resolved = m_config->ResolveToolPathRemote();
-    if (resolved != kRocProfVisResultSuccess)
-    {
-        m_state = kRPVProfilerStateFailed;
-        return resolved;
-    }
-
-    rocprofvis_result_t python_environment_valid = m_config->ValidatePythonEnvironment(true);
-    if (python_environment_valid != kRocProfVisResultSuccess)
-    {
-        m_state = kRPVProfilerStateFailed;
-        return python_environment_valid;
-    }
-
     std::lock_guard<std::mutex> lock(m_mutex);
 
     // Remote runs one stage, but it goes through the same bookkeeping so the
@@ -1300,7 +1285,7 @@ rocprofvis_result_t ProfilerProcessController::LaunchAsyncRemote(ProfilerConfig 
         return kRocProfVisResultUnknownError;
     }
 
-    spdlog::info("Remote profiler launched successfully");
+    spdlog::info("Remote profiler worker started");
     m_stage_states[0] = kRPVProfilerStateRunning;
     m_state           = kRPVProfilerStateRunning;
     return kRocProfVisResultSuccess;

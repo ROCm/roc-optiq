@@ -16,6 +16,10 @@
 #include "remote/rocprofvis_controller_ssh_known_hosts.h"
 #include "rocprofvis_controller.h"
 
+#ifdef ROCPROFVIS_ENABLE_PROFILER
+#include "profiler/rocprofvis_controller_profiler_process.h"
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
@@ -36,7 +40,10 @@ using RocProfVis::Controller::AppendKnownHostLine;
 using RocProfVis::Controller::KnownHostName;
 using RocProfVis::Controller::PromptItem;
 using RocProfVis::Controller::PromptRequest;
+using RocProfVis::Controller::RemoteOs;
+using RocProfVis::Controller::SshClient;
 using RocProfVis::Controller::SshConnection;
+using RocProfVis::Controller::classify_remote_os;
 
 namespace
 {
@@ -267,3 +274,46 @@ TEST_CASE("Trusting a host adds one line and leaves the rest of known_hosts alon
         CHECK_FALSE(AppendKnownHostLine(ssh_folder.Path().string(), entry));
     }
 }
+
+TEST_CASE("SSH host probes identify the execution OS from stdout", "[remote][host-probe]")
+{
+    CHECK(classify_remote_os("Linux\n") == RemoteOs::kLinux);
+    CHECK(classify_remote_os("Welcome to the cluster\n Linux \r\n\r\n") == RemoteOs::kLinux);
+    CHECK(classify_remote_os("Darwin\n") == RemoteOs::kMacOS);
+    CHECK(classify_remote_os("Windows_NT\r\n") == RemoteOs::kWindows);
+    CHECK(classify_remote_os("CYGWIN_NT-10.0-26100\n") == RemoteOs::kWindows);
+    CHECK(classify_remote_os("MINGW64_NT-10.0-26100\n") == RemoteOs::kWindows);
+    CHECK(classify_remote_os("MSYS_NT-10.0-26100\n") == RemoteOs::kWindows);
+    CHECK(classify_remote_os("FreeBSD\n") == RemoteOs::kOtherUnix);
+    CHECK(classify_remote_os("Restricted Linux login\n") == RemoteOs::kUnknown);
+    CHECK(classify_remote_os("Linux\ncommand unavailable\n") == RemoteOs::kUnknown);
+    CHECK(classify_remote_os("%OS%\r\n") == RemoteOs::kUnknown);
+    CHECK(classify_remote_os(" \r\n") == RemoteOs::kUnknown);
+}
+
+TEST_CASE("An SSH host probe needs a connected session", "[remote][host-probe]")
+{
+    SshConnection connection("unused", 22);
+    RemoteOs os = RemoteOs::kLinux;
+    CHECK(SshClient::ProbeHost(&connection, nullptr, os) == SshClient::Result::SessionError);
+    CHECK(os == RemoteOs::kUnknown);
+}
+
+#ifdef ROCPROFVIS_ENABLE_PROFILER
+TEST_CASE("A remote profiler reports an SSH probe failure before resolving Linux paths",
+          "[remote][host-probe][profiler]")
+{
+    RocProfVis::Controller::ProfilerConfig config;
+    REQUIRE(config.SetTool(kRPVProfilerToolRocprofSysRun) == kRocProfVisResultSuccess);
+    REQUIRE(config.SetToolDirectory("C:\\tools") == kRocProfVisResultSuccess);
+
+    SshConnection connection("unused", 22);
+    RocProfVis::Controller::Future future;
+    RocProfVis::Controller::ProfilerProcessController controller;
+    REQUIRE(controller.LaunchAsyncRemote(&config, &connection, &future) == kRocProfVisResultSuccess);
+    CHECK(controller.ExecuteJob(&controller, &future) == kRocProfVisResultUnknownError);
+    CHECK(controller.GetState() == kRPVProfilerStateFailed);
+    CHECK(controller.GetExitCode() == -1);
+    CHECK(controller.GetOutput().find("SSH failed during remote host OS detection") != std::string::npos);
+}
+#endif

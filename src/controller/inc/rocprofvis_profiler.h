@@ -196,8 +196,11 @@ rocprofvis_result_t rocprofvis_profiler_launch_async(rocprofvis_profiler_t* prof
 
 /*
 * TEMPORARY (remote/SSH): remove this guard when remote graduates.
-* Runs on a borrowed, idle, already-authenticated connection. Caller keeps it
-* alive until a terminal state. Trace download is the caller's job.
+* Runs on a borrowed, idle, already-authenticated connection. The worker
+* identifies the remote OS before launching; if it cannot confirm Linux, it
+* reports a diagnostic in the profiler output and does not start the tool.
+* Caller keeps the connection alive until the future resolves. Trace download
+* is the caller's job.
 * @param profiler The profiler session.
 * @param config The profiler configuration.
 * @param connection Connected SSH handle.

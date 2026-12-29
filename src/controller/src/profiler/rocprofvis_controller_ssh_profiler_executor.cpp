@@ -57,8 +57,72 @@ bool SshProfilerExecutor::Start(const ProfilerConfig& config)
         return false;
     }
 
-    // Compose the remote command from the canonical argv/env schema, serialized
-    // for a POSIX shell (the remote host).
+    m_is_running = true;
+    m_exit_code  = -1;
+    m_worker = std::thread([this, config = ProfilerConfig(config)]() mutable
+    {
+        m_exit_code = Run(config);
+        m_is_running = false;
+    });
+    return true;
+}
+
+int SshProfilerExecutor::Run(ProfilerConfig& config)
+{
+    const auto report = [this](const char* message) {
+        std::lock_guard<std::mutex> lock(m_output_mutex);
+        m_diagnostics += message;
+    };
+
+    RemoteOs os = RemoteOs::kUnknown;
+    report("[optiq] Detecting remote host OS...\n");
+    SshClient::Result probe = SshClient::ProbeHost(m_connection, m_future, os);
+    if (probe == SshClient::Result::Cancelled)
+    {
+        return -1;
+    }
+    if (probe == SshClient::Result::Timeout)
+    {
+        report("[optiq] Remote host OS detection timed out; the profiler was not started.\n");
+        return -1;
+    }
+    if (probe != SshClient::Result::Success)
+    {
+        report("[optiq] SSH failed during remote host OS detection; the profiler was not started.\n");
+        return -1;
+    }
+
+    switch (os)
+    {
+        case RemoteOs::kLinux:
+            report("[optiq] Remote host OS: Linux.\n");
+            break;
+        case RemoteOs::kMacOS:
+            report("[optiq] Remote host OS: macOS. Remote profiling requires Linux.\n");
+            return -1;
+        case RemoteOs::kWindows:
+            report("[optiq] Remote host OS: Windows. Remote profiling requires Linux.\n");
+            return -1;
+        case RemoteOs::kOtherUnix:
+            report("[optiq] Remote host OS: unsupported Unix. Remote profiling requires Linux.\n");
+            return -1;
+        case RemoteOs::kUnknown:
+            report("[optiq] Could not identify the remote host OS. Remote profiling requires Linux.\n");
+            return -1;
+    }
+
+    if (config.ResolveToolPathRemote() != kRocProfVisResultSuccess)
+    {
+        report("[optiq] Could not resolve the remote profiler tool. Check the tool and its directory.\n");
+        return -1;
+    }
+    if (config.ValidatePythonEnvironment(true) != kRocProfVisResultSuccess)
+    {
+        report("[optiq] The remote Python environment must use an absolute Linux path.\n");
+        return -1;
+    }
+
+    // Linux uses the canonical argv/env schema serialized for a POSIX shell.
     std::vector<std::string> argv = Cmdline::BuildArgv(config);
     std::vector<std::pair<std::string, std::string>> env = Cmdline::BuildEnv(config);
     std::string remote_cmd = Cmdline::ToPosixShellCommand(
@@ -76,40 +140,12 @@ bool SshProfilerExecutor::Start(const ProfilerConfig& config)
 
     spdlog::info("SSH profiler launch: {}", Cmdline::ToDisplayString(argv, env));
 
-    m_is_running = true;
-    m_exit_code  = -1;
-
-    SshConnection* connection = m_connection;
-    Future*        future     = m_future;
-    m_worker = std::thread([this, connection, future, remote_cmd]()
-    {
-        // ExecuteCommand streams stdout/stderr into the connection's bridge and
-        // blocks until the remote channel closes or a cancel is requested. The
-        // exec loop polls SshClient::IsCancelRequested(), which observes both the
-        // bound future and the bridge (Cancel() below routes through the bridge).
-        // On a clean run it writes the remote process's exit status into
-        // `remote_exit`.
-        int               remote_exit = -1;
-        SshClient::Result result =
-            SshClient::ExecuteCommand(connection, remote_cmd, future, &remote_exit);
-
-        if (result == SshClient::Result::Success)
-        {
-            // SSH transport succeeded: the remote profiler's own exit code is
-            // the success/failure key (0 == success). UpdateState() maps a
-            // zero exit to Completed, non-zero to Failed.
-            m_exit_code = remote_exit;
-        }
-        else
-        {
-            // SSH transport error or cancellation: surface as a failure with a
-            // non-zero exit code (use the remote exit if it was captured).
-            m_exit_code = (remote_exit != 0) ? remote_exit : 1;
-        }
-        m_is_running = false;
-    });
-
-    return true;
+    // Stream output until the command exits or is cancelled. Only a
+    // successful transport and a zero remote exit code count as success.
+    int remote_exit = -1;
+    SshClient::Result result =
+        SshClient::ExecuteCommand(m_connection, remote_cmd, m_future, &remote_exit);
+    return (result == SshClient::Result::Success || remote_exit != 0) ? remote_exit : 1;
 }
 
 bool SshProfilerExecutor::IsRunning()
@@ -152,7 +188,10 @@ std::string SshProfilerExecutor::DrainBridgeOutput()
 std::string SshProfilerExecutor::ReadOutput()
 {
     std::lock_guard<std::mutex> lock(m_output_mutex);
-    return DrainBridgeOutput();
+    std::string output;
+    output.swap(m_diagnostics);
+    output += DrainBridgeOutput();
+    return output;
 }
 
 int SshProfilerExecutor::GetExitCode() const

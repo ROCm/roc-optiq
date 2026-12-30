@@ -22,8 +22,8 @@ Tech Preview
 The functionality of these features might change.
 
 * **Profiler launch**: Launch ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK on the local computer or on a remote host over SSH, and open the resulting trace or analysis data.
-* **Remote file access**: Browse and open files on a remote host over SSH, choose where downloaded files are saved, and cancel downloads.
-* **Ask Optiq**: Ask questions about a ROCm Systems Profiler or ROCprofiler-SDK trace and change the view from a chat panel that connects to an OpenAI-compatible endpoint. You can also link two traces and compare their summaries.
+* **Remote file access**: Browse and open files on a remote host over SSH, and choose where downloaded files are saved.
+* **Ask Optiq**: An AI agent that analyzes ROCm Systems Profiler or ROCprofiler-SDK traces and highlights key performance findings. Ask questions, adjust the trace view, and compare summaries of linked traces in chat. Connects to an OpenAI-compatible endpoint.
 
 Viewing ROCm Systems Profiler traces
 ------------------------------------

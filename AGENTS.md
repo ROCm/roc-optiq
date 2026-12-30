@@ -7,7 +7,7 @@ live in `.agents/`:
 >   widgets, timelines, profiler launch, and remote UI
 > - [`.agents/CONTROLLER.md`](./.agents/CONTROLLER.md) - deep dive on
 >   `src/controller/` (C ABI, async fetch, memory manager, segment
->   timeline)
+>   timeline, Ask Optiq engine)
 > - [`.agents/DATABASE.md`](./.agents/DATABASE.md) - deep dive on
 >   `src/model/` (SQLite adapters, query pipeline, packed table,
 >   data model, topology, metadata versioning)

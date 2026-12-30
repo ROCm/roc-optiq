@@ -261,10 +261,11 @@ installer artwork or icon positions, see `resources/mac/dmg/`.
 
 ## Experimental features
 
-In-development features (in-app profiler launch, remote/SSH, Ask Optiq,
-scripting, trace comparison, multi-window) are each behind their own
-`ROCPROFVIS_ENABLE_*` option and are off by default. To build all of them at
-once, configure with `-DROCPROFVIS_ENABLE_EXPERIMENTAL=ON`; an explicit
+In-app profiler launch, remote/SSH, and Ask Optiq are Tech Previews, each behind
+its own `ROCPROFVIS_ENABLE_*` option and on by default. In-development features
+(scripting, compute traces in Ask Optiq, trace comparison, multi-window) have
+options of their own and are off by default. To build all of those at once,
+configure with `-DROCPROFVIS_ENABLE_EXPERIMENTAL=ON`; an explicit
 `-DROCPROFVIS_ENABLE_<X>=OFF` still turns a single feature back off. CI
 experimental builds use this switch.
 
@@ -285,22 +286,24 @@ not enable this feature.
 
 ## Agentic profiling (Ask Optiq)
 
-The in-app assistant is opt-in and **disabled by default** (the feature set is
-in development). Enable it at configure time with
-`-DROCPROFVIS_ENABLE_AGENTIC_PROFILING=ON`. When enabled, the build pulls in
-`cpp-httplib` for in-process HTTPS, the TLS backend selected by
-`CRYPTO_BACKEND`, and the OS credential vault used to hold the API token; with
-the option off, none of the three is compiled and the panel, its toolbar
-buttons, its View-menu entry, and its settings page are all absent. Sources
-live under `src/view/src/agenticprofiling/`.
+The in-app assistant is a Tech Preview and is **on by default**. Configure with
+`-DROCPROFVIS_ENABLE_AGENTIC_PROFILING=OFF` to leave it out. When enabled, the
+build pulls in `cpp-httplib` for in-process HTTPS, the TLS backend selected by
+`CRYPTO_BACKEND`, and the OS credential vault used to hold the API token. With
+the option off, `cpp-httplib` is not compiled, the other two are compiled only
+for remote/SSH, and the panel, its toolbar buttons, its View-menu entry, and its
+settings page are all absent.
+
+The sources are in two places. The engine, which talks to the model, is part of
+the controller (`src/controller/src/assistant/`). The panel, and the tools that
+read or show a trace, are under `src/view/src/agenticprofiling/`.
 
 Reading compute traces is a separate, in-development part of the assistant with
-its own switch, `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`. It defaults ON whenever
-`ROCPROFVIS_ENABLE_AGENTIC_PROFILING` is on and is forced OFF without it.
-Configure with `-DROCPROFVIS_ENABLE_AGENTIC_COMPUTE=OFF` to build the assistant
-for system traces only: the compute tools are compiled out, and on a compute tab
-the assistant answers that this build reads system traces only. System traces
-behave the same either way.
+its own switch, `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`. It is off by default, and
+forced off without the assistant. Configure with
+`-DROCPROFVIS_ENABLE_AGENTIC_COMPUTE=ON` to include it. Without it the compute
+tools are compiled out, and on a compute tab the assistant answers that this
+build reads system traces only. System traces behave the same either way.
 
 `cpp-httplib` is a submodule. The default backend also needs the `mbedtls`
 submodule; `-DCRYPTO_BACKEND=OpenSSL` uses a system OpenSSL and does not build
@@ -317,17 +320,17 @@ and is only reachable from a build with the option enabled.
 
 ## Remote / SSH support
 
-Remote/SSH connectivity and remote profiling are opt-in and **disabled by
-default** (the feature set is in development). Enable it at configure time with
-`-DROCPROFVIS_ENABLE_REMOTE=ON`. When enabled, the build pulls in the SSH
-transport (`libssh2`), a crypto backend, and the OS credential vault used to
-persist SSH secrets. Each of these has its own dependency notes below.
+Remote/SSH connectivity and remote profiling are a Tech Preview and are **on by
+default**. Configure with `-DROCPROFVIS_ENABLE_REMOTE=OFF` to leave them out.
+When enabled, the build pulls in the SSH transport (`libssh2`), a crypto
+backend, and the OS credential vault used to persist SSH secrets. Each of these
+has its own dependency notes below.
 
 ### Crypto backend
 
 The SSH and remote-profiling features use `libssh2`, which needs a crypto backend selected at configure time via `CRYPTO_BACKEND`.
 
-- **Default: `mbedTLS`** — vendored under `thirdparty/mbedtls` and linked statically. This is the default build and requires **no extra dependency to install** and **nothing extra to deploy**. While remote features are disabled by default this is what ships. The same choice backs Ask Optiq when `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` is on. mbedTLS is built only when that backend is selected and at least one of those two options is on; with both options off it is not built at all.
+- **Default: `mbedTLS`** — vendored under `thirdparty/mbedtls` and linked statically. This is the default build and requires **no extra dependency to install** and **nothing extra to deploy**. The same choice backs Ask Optiq when `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` is on. mbedTLS is built only when that backend is selected and at least one of those two options is on; with both options off it is not built at all.
 - **Opt-in: `OpenSSL`** — configure with `-DCRYPTO_BACKEND=OpenSSL`. OpenSSL is **not** vendored; it is resolved as an external dependency via `find_package(OpenSSL)`, the same way the Vulkan SDK is treated. Install a system OpenSSL first:
 
 | Platform | Install | Notes |

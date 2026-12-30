@@ -46,6 +46,7 @@
 #    include "agenticprofiling/rocprofvis_ai_assistant.h"
 #    include "agenticprofiling/rocprofvis_ai_tools.h"
 #    include "agenticprofiling/rocprofvis_ai_trace_links.h"
+#    include "fake_chat_endpoint.h"
 #endif
 using namespace RocProfVis::View;
 
@@ -5346,6 +5347,142 @@ void RegisterAppTests(ImGuiTestEngine* e)
         ctx->ItemClick("**/##assistant_setup_chip");
         ctx->Yield(3);
         IM_CHECK(CancelAssistantSettings(ctx));
+    };
+
+    // A whole turn through the panel, with a loopback endpoint for the model: the
+    // question is typed and sent, the tools it calls read the open trace - one
+    // from memory, one with a query - and the answer lands under them. Then one is
+    // stopped, and the conversation goes on from there.
+    t           = IM_REGISTER_TEST(e, "app", "common_assistant_turn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppWindow* app = AppWindow::GetInstance();
+        IM_CHECK(app != nullptr);
+        if(app == nullptr || app->GetCurrentProject() == nullptr)
+        {
+            ctx->LogWarning("SKIP: start the UI tests with a trace");
+            return;
+        }
+        const std::string id = app->GetCurrentProject()->GetID();
+        for(int i = 0; i < 3000 && !AssistantTraceReady(id); i++)
+        {
+            ctx->Yield();
+        }
+        IM_CHECK(AssistantTraceReady(id));
+        const bool is_compute = MakeAssistantToolContext(id).is_compute;
+#    ifndef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
+        if(is_compute)
+        {
+            ctx->LogWarning("SKIP: this build does not read compute traces");
+            return;
+        }
+#    endif
+
+        FakeChatEndpoint endpoint;
+        IM_CHECK(endpoint.IsRunning());
+        if(!endpoint.IsRunning())
+        {
+            return;
+        }
+
+        // A provider of its own, under a name no key is stored for, so the
+        // user's saved key is never read for, or bound to, the loopback URL.
+        AssistantSettingsRestore settings_restore;
+        AssistantPanelOpen       panel_open;
+        AssistantPanelTestPeer   peer{ *AssistantPanel::GetInstance() };
+        AssistantSettings&       assistant =
+            SettingsManager::GetInstance().GetUserSettings().assistant;
+        AssistantProvider provider = MakeDefaultAssistantProvider();
+        provider.name              = "ask-optiq-turn-ui-test";
+        provider.endpoint_url      = endpoint.Url();
+        provider.model             = "fake-model";
+        assistant.providers.push_back(provider);
+        assistant.active = assistant.providers.size() - 1;
+        peer.DropConversation(id);
+        ctx->Yield(3);
+        ctx->SetRef("Main Window");
+
+        const auto type = [&](const char* question) {
+            ctx->ItemInput("**/##assistant_input");
+            ctx->KeyCharsReplace(question);
+        };
+        const auto send = [&](const char* question) {
+            type(question);
+            ctx->ItemClick("**/Send");
+            ctx->Yield(2);
+        };
+        const auto finish = [&]() {
+            for(int i = 0; i < 6000 && peer.Busy(); i++)
+            {
+                ctx->Yield();
+            }
+            return !peer.Busy();
+        };
+
+        endpoint.QueueToolCall(is_compute ? "compute_overview" : "trace_overview", "{}");
+        endpoint.QueueToolCall(is_compute ? "list_metrics" : "top_events",
+                               is_compute ? "{}"
+                                          : R"({"category":"dispatch","limit":3})");
+        endpoint.QueueToolCall("offer_next_steps", R"({"steps":["Look closer"]})");
+        endpoint.SetReply("One kernel dominates.");
+        type("What ran longest?");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK(finish());
+        IM_CHECK_STR_EQ(peer.LastLine(id).c_str(), "One kernel dominates.");
+        IM_CHECK(peer.HasChart(id) == !is_compute);
+        IM_CHECK(peer.NextSteps(id) == std::vector<std::string>{ "Look closer" });
+        // Three rounds of tools, then the answer: an offer of next steps on its own
+        // leaves nothing to draft from.
+        IM_CHECK_EQ(endpoint.RequestCount(), 4);
+
+        // The model was briefed about this trace, and was given what the tools read
+        // from it rather than an error.
+        const std::string question = endpoint.RequestBody(0);
+        IM_CHECK(question.find("What ran longest?") != std::string::npos);
+        IM_CHECK(question.find(is_compute ? "compute_trace" : "system_trace") !=
+                 std::string::npos);
+        const std::string results = endpoint.RequestBody(3);
+        IM_CHECK(results.find(is_compute ? "kernel_id" : "trace_duration_ns") !=
+                 std::string::npos);
+        IM_CHECK(is_compute || results.find("DurationTotal") != std::string::npos);
+        IM_CHECK(results.find("Unknown tool") == std::string::npos);
+        IM_CHECK(results.find("Fetch failed") == std::string::npos);
+        // Only the answer goes out without tools.
+        IM_CHECK(endpoint.RequestBody(2).find("\"tools\"") != std::string::npos);
+        IM_CHECK(endpoint.RequestBody(3).find("\"tools\"") == std::string::npos);
+
+        // Stopped while the endpoint is thinking: the panel is free at once.
+        endpoint.Hold(true);
+        send("And why?");
+        for(int i = 0; i < 3000 && endpoint.RequestCount() < 5; i++)
+        {
+            ctx->Yield();
+        }
+        IM_CHECK_EQ(endpoint.RequestCount(), 5);
+        IM_CHECK(peer.Busy());
+        ctx->ItemClick("**/Stop");
+        ctx->Yield(2);
+        IM_CHECK(!peer.Busy());
+        IM_CHECK_STR_EQ(peer.LastLine(id).c_str(),
+                        "Stopped before an answer was written.");
+        endpoint.Hold(false);
+
+        // The next question carries on in the same conversation.
+        send("Never mind, how many kernels?");
+        IM_CHECK(finish());
+        IM_CHECK_STR_EQ(peer.LastLine(id).c_str(), "One kernel dominates.");
+        const std::string last = endpoint.RequestBody(endpoint.RequestCount() - 1);
+        IM_CHECK(last.find("What ran longest?") != std::string::npos);
+        IM_CHECK(last.find("The user stopped this turn") != std::string::npos);
+
+        // An endpoint that is gone ends the turn with a notice, not a hang.
+        assistant.providers[assistant.active].endpoint_url = "http://127.0.0.1:1";
+        send("Still there?");
+        IM_CHECK(finish());
+        IM_CHECK(peer.LastLine(id).find("The assistant request failed") !=
+                 std::string::npos);
+
+        peer.DropConversation(id);
     };
 #endif
 }

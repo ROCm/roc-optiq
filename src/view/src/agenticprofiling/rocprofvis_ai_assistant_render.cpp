@@ -4,7 +4,7 @@
 // The Ask Optiq panel's drawing half: the dock and its splitter, the
 // transcript and its cards, the composer, the context pill, the activity
 // strip, and the toolbar button that opens it. Everything here reads panel
-// state and emits ImGui; the turn machinery that fills that state lives in
+// state and emits ImGui; what fills that state lives in
 // rocprofvis_ai_assistant.cpp, and the two only meet through AssistantPanel
 // members.
 
@@ -972,8 +972,7 @@ AssistantPanel::RenderSetupChip()
 void
 AssistantPanel::RenderContextChip(const std::string& model, const std::string& endpoint)
 {
-    Conversation&     conversation = ViewConversation();
-    const ContextLoad load         = MeasureContext();
+    const ContextLoad load = MeasureContext();
     const float       fill = ContextFill(load.history_chars, load.history_budget_chars);
 
     SettingsManager& settings = SettingsManager::GetInstance();
@@ -992,9 +991,9 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     const std::string used   = FormatTokensShort(load.history_tokens);
     const std::string budget = " / " + FormatTokensShort(load.history_budget_tokens);
     const std::string in_n =
-        FormatTokensShort(static_cast<size_t>(conversation.session_prompt_tokens));
+        FormatTokensShort(static_cast<size_t>(load.usage.total_prompt_tokens));
     const std::string out_n =
-        FormatTokensShort(static_cast<size_t>(conversation.session_completion_tokens));
+        FormatTokensShort(static_cast<size_t>(load.usage.total_completion_tokens));
     const char* in_label  = " in";
     const char* out_label = " out";
 
@@ -1021,7 +1020,7 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     // A narrow dock drops the usage first, then the budget, then shortens the
     // model name. The ring and the conversation size always stay.
     std::string label       = model;
-    bool        show_usage  = conversation.usage_reported;
+    bool        show_usage  = load.usage.reported;
     bool        show_budget = true;
     auto        total       = [&]() {
         return pads + ImGui::CalcTextSize(label.c_str()).x + picker_w + divider_w +
@@ -1152,7 +1151,7 @@ AssistantPanel::RenderContextChip(const std::string& model, const std::string& e
     if(hovered && !ImGui::IsPopupOpen(ASSISTANT_MODEL_POPUP))
     {
         BeginTooltipStyled();
-        RenderContextTooltip(conversation, load, fill, model, endpoint);
+        RenderContextTooltip(load, fill, model, endpoint);
         EndTooltipStyled();
     }
 #endif
@@ -1328,8 +1327,7 @@ AssistantPanel::RenderModelMenu(const ImVec2& anchor, const std::string& endpoin
 // The pill's hover card: which endpoint answers, the history against its
 // budget, what rides along on every request, and the reported token counts.
 void
-AssistantPanel::RenderContextTooltip(const Conversation& conversation,
-                                     const ContextLoad& load, float fill,
+AssistantPanel::RenderContextTooltip(const ContextLoad& load, float fill,
                                      const std::string& model,
                                      const std::string& endpoint) const
 {
@@ -1400,10 +1398,10 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
     ImGui::Spacing();
 
     ImGui::TextUnformatted("Token usage");
-    if(!conversation.usage_reported)
+    if(!load.usage.reported)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, dim);
-        ImGui::TextWrapped("%s", conversation.messages.empty()
+        ImGui::TextWrapped("%s", load.empty
                                      ? "Counts appear after the first reply."
                                      : "This endpoint did not report token counts.");
         ImGui::PopStyleColor();
@@ -1426,7 +1424,7 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
         ImGui::TableSetColumnIndex(2);
         RightAlignedText("Out", dim);
 
-        auto row = [&](const char* label, int in_tokens, int out_tokens) {
+        auto row = [&](const char* label, uint64_t in_tokens, uint64_t out_tokens) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::PushStyleColor(ImGuiCol_Text, dim);
@@ -1437,19 +1435,19 @@ AssistantPanel::RenderContextTooltip(const Conversation& conversation,
             ImGui::TableSetColumnIndex(2);
             RightAlignedText(FormatCount(static_cast<size_t>(out_tokens)), main);
         };
-        row("Last reply", conversation.last_prompt_tokens,
-            conversation.last_completion_tokens);
-        row("This conversation", conversation.session_prompt_tokens,
-            conversation.session_completion_tokens);
+        row("Last reply", load.usage.last_prompt_tokens,
+            load.usage.last_completion_tokens);
+        row("This conversation", load.usage.total_prompt_tokens,
+            load.usage.total_completion_tokens);
         ImGui::EndTable();
     }
 
-    std::string note = "Over " + std::to_string(conversation.session_rounds) +
-                       (conversation.session_rounds == 1 ? " request" : " requests") +
+    std::string note = "Over " + std::to_string(load.usage.total_requests) +
+                       (load.usage.total_requests == 1 ? " request" : " requests") +
                        ". Input counts the whole history again on every request.";
-    if(conversation.last_cached_known && conversation.last_cached_tokens > 0)
+    if(load.usage.last_cached_reported && load.usage.last_cached_tokens > 0)
     {
-        note += " " + FormatCount(static_cast<size_t>(conversation.last_cached_tokens)) +
+        note += " " + FormatCount(static_cast<size_t>(load.usage.last_cached_tokens)) +
                 " of the last reply's input came from the endpoint's cache.";
     }
     ImGui::PushStyleColor(ImGuiCol_Text, dim);
@@ -1930,8 +1928,10 @@ AssistantPanel::ClearConversation()
     conversation.message_views.clear();
     conversation.input.clear();
     conversation.next_steps.clear();
-    ResetHistory(conversation);
-    ClearTokenUsage(conversation);
+    if(conversation.session != nullptr)
+    {
+        conversation.session->Clear();
+    }
 }
 
 void

@@ -5,8 +5,7 @@
 // where the model list is asked for, how the key travels, what is refused,
 // and the /v1 a self-hosted URL with no path gets for chat.
 
-#include "agenticprofiling/rocprofvis_ai_client.h"
-#include "agenticprofiling/rocprofvis_ai_tool_schema.h"
+#include "rocprofvis_controller_assistant_client.h"
 
 // Vendored single-header library; it does not compile clean at /W4.
 #ifdef _MSC_VER
@@ -26,21 +25,7 @@
 #include <thread>
 #include <vector>
 
-namespace RocProfVis
-{
-namespace View
-{
-// Send() attaches the tool schema, which lives with the tools. A request here
-// that offers tools sends an empty one, which the test endpoints never read.
-jt::Json
-BuildAssistantToolsJson(bool)
-{
-    return jt::Json();
-}
-}  // namespace View
-}  // namespace RocProfVis
-
-using namespace RocProfVis::View;
+using namespace RocProfVis::Controller;
 
 namespace
 {
@@ -138,20 +123,6 @@ Completion(const std::string& reply)
 }
 
 }  // namespace
-
-TEST_CASE("Assistant endpoint credential ownership is scheme host and port",
-          "[assistant][models]")
-{
-    CHECK(AssistantEndpointsShareOrigin(" HTTPS://Example.COM/v1 ",
-                                        "https://example.com/azure?apiVersion=1"));
-    CHECK_FALSE(
-        AssistantEndpointsShareOrigin("https://example.com/v1", "http://example.com/v1"));
-    CHECK_FALSE(AssistantEndpointsShareOrigin("https://example.com/v1",
-                                              "https://other.example/v1"));
-    CHECK_FALSE(AssistantEndpointsShareOrigin("https://example.com/v1",
-                                              "https://example.com:8443/v1"));
-    CHECK_FALSE(AssistantEndpointsShareOrigin("not a URL", "not a URL"));
-}
 
 TEST_CASE("A hostname beginning with 127 is not trusted as loopback",
           "[assistant][models]")
@@ -667,14 +638,16 @@ TEST_CASE("Asking again while a lookup runs sends nothing new unless the key cha
 TEST_CASE("Default ports and fragments keep the same origin while malformed URLs have none",
           "[assistant][url]")
 {
-    CHECK(AssistantEndpointsShareOrigin("https://example.com:443/v1",
-                                        "https://example.com/v1#frag"));
-    CHECK(AssistantEndpointsShareOrigin("http://example.com:80/v1",
-                                        "http://example.com/v2"));
-    CHECK_FALSE(AssistantEndpointsShareOrigin("https://", "https://"));
-    CHECK_FALSE(AssistantEndpointsShareOrigin("https://:443/v1", "https://:443/v1"));
-    CHECK_FALSE(AssistantEndpointsShareOrigin("ftp://example.com/v1",
-                                              "ftp://example.com/v1"));
+    CHECK(AssistantUrlOrigin(" HTTPS://Example.COM/v1 ") == "https://example.com");
+    CHECK(AssistantUrlOrigin("https://example.com:443/v1") == "https://example.com");
+    CHECK(AssistantUrlOrigin("https://example.com/v1#frag") == "https://example.com");
+    CHECK(AssistantUrlOrigin("https://example.com:8443/v1") ==
+          "https://example.com:8443");
+    CHECK(AssistantUrlOrigin("http://example.com:80/v1") == "http://example.com");
+    CHECK(AssistantUrlOrigin("not a URL").empty());
+    CHECK(AssistantUrlOrigin("https://").empty());
+    CHECK(AssistantUrlOrigin("https://:443/v1").empty());
+    CHECK(AssistantUrlOrigin("ftp://example.com/v1").empty());
     CHECK(AssistantUrlOrigin("http://").empty());
     CHECK(AssistantUrlOrigin("http://[::1].attacker.example/v1").empty());
     CHECK_FALSE(AssistantUrlIsCleartext("http://"));
@@ -757,30 +730,34 @@ TEST_CASE("An OpenAI-compatible API on a longer path ending in /openai is not Az
     }
 }
 
-TEST_CASE("A blank model is required only when the URL does not already name one",
-          "[assistant][url]")
+TEST_CASE("The shape of the URL settles what the model name is for", "[assistant][url]")
 {
-    CHECK(AssistantUrlNeedsModel("https://api.openai.com/v1"));
-    CHECK(AssistantUrlNeedsModel("http://127.0.0.1:11434"));
-    CHECK(AssistantUrlNeedsModel("https://host.example/v1beta/openai"));
-    CHECK(AssistantUrlNeedsModel("https://host.example/openai"));
-    CHECK(AssistantUrlNeedsModel("https://host.example/azure"));
-    CHECK(AssistantUrlNeedsModel("https://host.example/azure/engines"));
-    CHECK(AssistantUrlNeedsModel("https://host.example/openai/deployments"));
-    CHECK(AssistantUrlNeedsModel("https://host.example/v1?x=/deployments/my-dep"));
-    CHECK_FALSE(
-        AssistantUrlNeedsModel("https://host.example/openai/deployments/my-dep"));
-    CHECK_FALSE(AssistantUrlNeedsModel(
-        "https://host.example/openai/deployments/my-dep/chat/completions"));
-    CHECK_FALSE(AssistantUrlNeedsModel(
-        "https://host.example/azure/engines/my-dep?api-version=2024-09-01-preview"));
-    CHECK_FALSE(
-        AssistantUrlNeedsModel("  https://host.example/azure/engines/my-dep/  "));
-    // An Azure-flavoured URL that is not a bare base and does not name a
-    // deployment never reads the model name, so a blank one is allowed.
-    CHECK_FALSE(AssistantUrlNeedsModel("https://host.example/service/azure/health"));
-    CHECK(
-        AssistantModelCaption("https://host.example/service/azure/health", "").empty());
+    for(const char* url : { "https://api.openai.com/v1", "http://127.0.0.1:11434",
+                            "https://host.example/v1beta/openai",
+                            "https://host.example/v1?x=/deployments/my-dep" })
+    {
+        INFO(url);
+        CHECK(AssistantUrlModelUse(url) == AssistantModelUse::kModelName);
+    }
+    for(const char* url : { "https://host.example/openai", "https://host.example/azure",
+                            "https://host.example/azure/engines",
+                            "https://host.example/openai/deployments" })
+    {
+        INFO(url);
+        CHECK(AssistantUrlModelUse(url) == AssistantModelUse::kDeploymentId);
+    }
+    // The last one is an Azure-flavoured URL that is not a bare base and does not
+    // name a deployment. It never reads the model name, so a blank one is allowed.
+    for(const char* url :
+        { "https://host.example/openai/deployments/my-dep",
+          "https://host.example/openai/deployments/my-dep/chat/completions",
+          "https://host.example/azure/engines/my-dep?api-version=2024-09-01-preview",
+          "  https://host.example/azure/engines/my-dep/  ",
+          "https://host.example/service/azure/health" })
+    {
+        INFO(url);
+        CHECK(AssistantUrlModelUse(url) == AssistantModelUse::kNotRead);
+    }
 
     CHECK(AssistantNamedDeployment("https://host.example/openai/deployments/my-dep") ==
           "my-dep");
@@ -790,32 +767,8 @@ TEST_CASE("A blank model is required only when the URL does not already name one
               "https://host.example/openai/deployments/my-dep#section") == "my-dep");
     CHECK(AssistantNamedDeployment("https://api.openai.com/v1").empty());
     CHECK(AssistantNamedDeployment("https://host.example/openai").empty());
-
-    CHECK(AssistantModelCaption("https://api.openai.com/v1", "  ").empty());
-    CHECK(AssistantModelCaption("https://api.openai.com/v1", "  listed  ") == "listed");
-    CHECK(AssistantModelCaption("https://host.example/openai/deployments/my-dep", "") ==
-          "my-dep");
-    CHECK(AssistantModelCaption("https://host.example/openai/deployments/my-dep",
-                                "other") == "other");
-
-    const std::string openai_blank =
-        AssistantBlankModelReason("https://api.openai.com/v1", " \t\n\v\f\r", false);
-    CHECK(openai_blank.find("No model") != std::string::npos);
-    CHECK(openai_blank.find("list") == std::string::npos);
-    const std::string openai_listed =
-        AssistantBlankModelReason("https://api.openai.com/v1", "", true);
-    CHECK(openai_listed.find("No model") != std::string::npos);
-    CHECK(openai_listed.find("list") != std::string::npos);
-    CHECK(AssistantBlankModelReason("https://api.openai.com/v1", "listed", true).empty());
-    CHECK(AssistantBlankModelReason("https://host.example/openai/deployments/my-dep", "",
-                                    true)
-              .empty());
-    CHECK(AssistantBlankModelReason("https://host.example/openai", "  ", false)
-              .find("deployment") != std::string::npos);
-    CHECK(AssistantBlankModelReason("https://host.example/azure", "", true)
-              .find("deployment") != std::string::npos);
+    CHECK(AssistantNamedDeployment("https://host.example/service/azure/health").empty());
 }
-
 TEST_CASE("A blank model is refused on an OpenAI URL and accepted when Azure names "
           "the deployment",
           "[assistant][chat]")
@@ -852,7 +805,7 @@ TEST_CASE("A blank model is refused on an OpenAI URL and accepted when Azure nam
     const AssistantChatResult openai =
         openai_call.Send(ChatRequest(server.Url("/v1"), " \t\n\v\f\r"));
     CHECK_FALSE(openai.ok);
-    CHECK(openai.error.find("No model") != std::string::npos);
+    CHECK(openai.error.find("model name") != std::string::npos);
     CHECK(openai_posts == 0);
 
     AssistantChatCall         named_call;

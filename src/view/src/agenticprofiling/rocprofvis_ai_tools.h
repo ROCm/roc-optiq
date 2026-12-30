@@ -3,9 +3,11 @@
 
 #pragma once
 
-// The tool set is described in rocprofvis_ai_tool_schema.h and the query
-// arguments are turned into table filters in rocprofvis_ai_tool_query.h; this
-// header is the executor that sits between them.
+// The host tools of Ask Optiq: the ones the engine in the controller asks the
+// View to run, because they read a trace through DataProvider or drive the
+// window. The engine describes them to the model, and only the ones named by
+// AssistantHostToolNames. Query arguments are turned into table filters in
+// rocprofvis_ai_tool_query.h.
 #include "json.h"
 #include "model/rocprofvis_common_defs.h"
 #include "model/rocprofvis_tables_model.h"
@@ -168,14 +170,11 @@ struct AssistantToolStartResult
     // Ask the panel to draw the timeline activity strip under this result.
     bool                  chart          = false;
     uint64_t              chart_track_id = INVALID_UINT64_INDEX;
-    // When true, replace the stacked follow-up buttons under the transcript.
-    bool                     set_next_steps = false;
-    std::vector<std::string> next_steps;
-    // A trace switch is a barrier: later calls in the same batch were planned
-    // for a tab state that has not landed yet, so they receive skipped replies.
+    // A trace switch is a barrier: later calls in the same round were planned
+    // for a tab state that has not landed yet, so the engine skips them.
     bool stop_tool_queue = false;
     // An action carried out exactly as asked, with nothing in its reply to
-    // react to. A batch of only these and an offer of next steps is the last.
+    // react to. A round of only these and an offer of next steps is the last.
     bool settled = false;
     // How long the panel waits before calling this a timeout. Zero takes the
     // default, which suits a query; a tool waiting on the user needs longer.
@@ -222,6 +221,11 @@ std::string BuildAssistantBriefing(const AssistantToolContext& context);
 
 // Whether the trace summary has been fetched and carries any data.
 bool AssistantSummaryLoaded(const AssistantToolContext& context);
+
+// The tools the View runs for one kind of trace, straight from the handler
+// tables, so the model is never told about one this build has no body for.
+std::vector<std::string>
+AssistantHostToolNames(bool is_compute);
 
 // Runs one named tool. Returns finished content, or the requests to wait on.
 AssistantToolStartResult StartAssistantTool(const AssistantToolContext& context,

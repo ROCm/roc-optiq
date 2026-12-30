@@ -16,7 +16,7 @@
 #include "icons/rocprovfis_icon_defines.h"
 #include "remote/rocprofvis_secret_store.h"
 #include "rocprofvis_ai_assistant.h"
-#include "rocprofvis_ai_client.h"
+#include "rocprofvis_ai_engine.h"
 #include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_font_manager.h"
 #include "rocprofvis_settings_manager.h"

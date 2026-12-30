@@ -126,6 +126,10 @@ typedef enum rocprofvis_controller_object_type_t
     kRPVControllerObjectTypeScriptResult = 30,
     // Source sampling object owned by a compute workload
     kRPVControllerObjectTypeWorkloadSourceSampling = 31,
+    // Ask Optiq conversation
+    kRPVControllerObjectTypeAssistantSession = 32,
+    // Models an Ask Optiq endpoint offers
+    kRPVControllerObjectTypeAssistantModelList = 33,
 #ifdef ROCPROFVIS_ENABLE_REMOTE
     // Remote connection object
     kRPVControllerObjectTypeRemoteConnection = 205,

@@ -345,18 +345,14 @@ list(APPEND VIEW_FILES
     src/view/src/agenticprofiling/rocprofvis_ai_assistant.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_assistant.h
     src/view/src/agenticprofiling/rocprofvis_ai_assistant_render.cpp
-    src/view/src/agenticprofiling/rocprofvis_ai_client.cpp
-    src/view/src/agenticprofiling/rocprofvis_ai_client.h
     src/view/src/agenticprofiling/rocprofvis_ai_compute_tools.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_data_tools.cpp
-    src/view/src/agenticprofiling/rocprofvis_ai_prompts.cpp
-    src/view/src/agenticprofiling/rocprofvis_ai_prompts.h
+    src/view/src/agenticprofiling/rocprofvis_ai_engine.cpp
+    src/view/src/agenticprofiling/rocprofvis_ai_engine.h
     src/view/src/agenticprofiling/rocprofvis_ai_script_tools.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_settings.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_tool_query.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_tool_query.h
-    src/view/src/agenticprofiling/rocprofvis_ai_tool_schema.cpp
-    src/view/src/agenticprofiling/rocprofvis_ai_tool_schema.h
     src/view/src/agenticprofiling/rocprofvis_ai_tools.cpp
     src/view/src/agenticprofiling/rocprofvis_ai_tools.h
     src/view/src/agenticprofiling/rocprofvis_ai_tools_internal.h
@@ -508,16 +504,6 @@ target_link_libraries(${TARGET_NAME} PRIVATE ${TARGET_NAME}-core)
 target_link_libraries(${TARGET_NAME} PRIVATE spdlog)
 target_link_libraries(${TARGET_NAME} PRIVATE sqlite3)
 target_link_libraries(${TARGET_NAME} PRIVATE json)
-if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
-    target_link_libraries(${TARGET_NAME} PRIVATE cpp-httplib)
-    # httplib.h is one 21k-line header, which overruns the default section limit.
-    if(MSVC)
-        set_source_files_properties(
-            src/view/src/agenticprofiling/rocprofvis_ai_client.cpp PROPERTIES
-            COMPILE_OPTIONS "/bigobj"
-        )
-    endif()
-endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
 
 if(BUILD_TESTING)
     # Parser-only Memory Chart tests: need no GPU, database, or UI, so every
@@ -590,24 +576,22 @@ if(BUILD_TESTING)
                           Catch2::Catch2WithMain)
     add_test(NAME ${ASSISTANT_TEST_NAME} COMMAND ${ASSISTANT_TEST_NAME})
 
-    # The endpoint client against an HTTP server on loopback: model lists, the
-    # key's header, refused responses, and cancellation. Needs cpp-httplib,
-    # which only an assistant build has.
+    # The View's wrapper over the assistant engine, against an HTTP server on
+    # loopback. The engine's own tests are the controller's.
     if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
-        set(ASSISTANT_CLIENT_TEST_NAME ${TARGET_NAME}-assistant-client-tests)
-        add_executable(${ASSISTANT_CLIENT_TEST_NAME}
-            src/view/test/rocprofvis_ai_client_tests.cpp
-            src/view/src/agenticprofiling/rocprofvis_ai_client.cpp)
-        target_include_directories(${ASSISTANT_CLIENT_TEST_NAME} PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/inc)
-        target_link_libraries(${ASSISTANT_CLIENT_TEST_NAME} PRIVATE cpp-httplib json spdlog
-                              Catch2::Catch2WithMain)
+        set(ASSISTANT_ENGINE_TEST_NAME ${TARGET_NAME}-assistant-engine-tests)
+        add_executable(${ASSISTANT_ENGINE_TEST_NAME}
+            src/view/test/rocprofvis_ai_engine_tests.cpp
+            src/view/src/agenticprofiling/rocprofvis_ai_engine.cpp)
+        target_include_directories(${ASSISTANT_ENGINE_TEST_NAME} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/view/src)
+        target_link_libraries(${ASSISTANT_ENGINE_TEST_NAME} PRIVATE
+            ${TARGET_NAME}-controller cpp-httplib Catch2::Catch2WithMain)
         if(MSVC)
-            set_source_files_properties(src/view/test/rocprofvis_ai_client_tests.cpp
+            set_source_files_properties(src/view/test/rocprofvis_ai_engine_tests.cpp
                                         PROPERTIES COMPILE_OPTIONS "/bigobj")
         endif()
-        add_test(NAME ${ASSISTANT_CLIENT_TEST_NAME} COMMAND ${ASSISTANT_CLIENT_TEST_NAME})
+        add_test(NAME ${ASSISTANT_ENGINE_TEST_NAME} COMMAND ${ASSISTANT_ENGINE_TEST_NAME})
     endif()
 endif()
 
@@ -693,9 +677,18 @@ if(BUILD_TESTING AND ROCPROFVIS_ENABLE_UI_TESTS)
         "${Vulkan_LIBRARIES}"
         OpenGL::GL
     )
+    # A loopback chat endpoint, for the UI test that runs a whole Ask Optiq turn.
     if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+        target_sources(${TEST_TARGET} PRIVATE
+            src/app/test/fake_chat_endpoint.cpp
+            src/app/test/fake_chat_endpoint.h)
         target_link_libraries(${TEST_TARGET} PRIVATE cpp-httplib)
-    endif(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+        # httplib.h is one 21k-line header, which overruns the default section limit.
+        if(MSVC)
+            set_source_files_properties(src/app/test/fake_chat_endpoint.cpp
+                                        PROPERTIES COMPILE_OPTIONS "/bigobj")
+        endif()
+    endif()
     if(USE_NATIVE_FILE_DIALOG)
         target_link_libraries(${TEST_TARGET} PRIVATE nfd)
         target_compile_definitions(${TEST_TARGET} PRIVATE ROCPROFVIS_HAVE_NATIVE_FILE_DIALOG)

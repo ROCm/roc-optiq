@@ -11,15 +11,68 @@
 // not agreeing because they sound sure, and the shape of a finished answer.
 // That lives in the shared parts so it is edited once and cannot drift into two
 // assistants with different manners.
-#include "rocprofvis_ai_prompts.h"
+//
+// The bodies are split into passages, because some of what they say is about
+// tools only a front end can run. A session is told about the ones it has.
+#include "rocprofvis_controller_assistant_prompts.h"
+
+#include "rocprofvis_controller_assistant_tool_schema.h"
+
+#include <cstddef>
+#include <cstdint>
 
 namespace RocProfVis
 {
-namespace View
+namespace Controller
 {
 
 namespace
 {
+
+// The front-end tools a passage can name.
+enum host_tool_bits_t : uint32_t
+{
+    kHostGoto       = 1u << 0,
+    kHostShowPanel  = 1u << 1,
+    kHostSwitchTab  = 1u << 2,
+    kHostFlowArrows = 1u << 3,
+    kHostAnnotate   = 1u << 4,
+    kHostBookmark   = 1u << 5,
+    kHostMeasure    = 1u << 6,
+    kHostResetView  = 1u << 7,
+    kHostScript     = 1u << 8
+};
+
+struct host_tool_bit_t
+{
+    const char* name;
+    uint32_t    bit;
+};
+
+constexpr host_tool_bit_t HOST_TOOL_BITS[] = {
+    { "goto", kHostGoto },
+    { "show_panel", kHostShowPanel },
+    { "switch_tab", kHostSwitchTab },
+    { "flow_arrows", kHostFlowArrows },
+    { "annotate", kHostAnnotate },
+    { "bookmark", kHostBookmark },
+    { "measure", kHostMeasure },
+    { "reset_view", kHostResetView },
+    { "run_analysis_script", kHostScript },
+};
+
+// One stretch of a prompt body, sent in the order written. Name a front-end tool
+// in a passage and it belongs in needs, or a session without that tool is told
+// to use it.
+struct prompt_passage_t
+{
+    // Sent only when the front end offers all of these. Zero is always sent.
+    uint32_t    needs;
+    // The other wording of the passage before it, for a front end that lacks
+    // these. Zero when there is no other wording.
+    uint32_t    lacks;
+    const char* text;
+};
 
 // Identity, voice, and the rules about honesty. Sent first, whatever the trace.
 constexpr const char* ASSISTANT_SHARED_OPENING =
@@ -101,7 +154,8 @@ constexpr const char* ASSISTANT_SHARED_NEXT_STEPS =
     "and do not spell the options out again in the prose - one line inviting the "
     "user to go deeper is enough.";
 
-constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
+constexpr prompt_passage_t ASSISTANT_SYSTEM_TRACE_PROMPT[] = {
+    { 0, 0,
     "THIS IS A SYSTEM TRACE: events on a timeline, across CPU threads and GPU "
     "queues. Everything has a start and a duration, so when something happened "
     "and what it overlapped with are both answerable. The closing line reads "
@@ -129,14 +183,26 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "group by name and give back counts and "
     "totals - Invocations, DurationTotal, DurationMax - and never a __uuid. Only "
     "event_instances, search_events and track_events return individual events, "
-    "and only they can hand you the __uuid and __trackId that goto needs. So the "
+    "and only they can hand you " },
+    { kHostGoto, 0,
+    "the __uuid and __trackId that goto needs. So the "
     "moment you want to put the user on the thing itself - worth far more than "
     "another sentence about it - carry the name from the aggregate into one of "
-    "those three: event_instances for a kernel, memory operation or thread "
+    "those three: " },
+    { 0, kHostGoto,
+    "the __uuid that event_details needs. So the moment one event would settle "
+    "the question, carry the name from the aggregate into one of those three: " },
+    { 0, 0,
+    "event_instances for a kernel, memory operation or thread "
     "operation from the summary - with the same level and id you read it at, "
     "so the instances stay in that device, process or thread - search_events "
     "for anything else you can name, track_events when you already know the "
-    "track. An aggregate row is a lead, not something you can click.\n"
+    "track. " },
+    { kHostGoto, 0,
+    "An aggregate row is a lead, not something you can click.\n" },
+    { 0, kHostGoto,
+    "An aggregate row is a lead, not an event.\n" },
+    { 0, 0,
     "Then land on one line of suspicion, last in the prose and just above the "
     "Checked: line, phrased the way the user would say it rather than the way a "
     "tool would: 'I suspect the GPU is sitting idle waiting on the host', 'I "
@@ -249,21 +315,35 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "noise, so say that rather than calling it a win, and a user hoping the "
     "change worked is not evidence that it did. Report anything that got slower "
     "even when the total improved. A replaced kernel shows up as one name gone and "
-    "another new; pair them when their call counts match. goto and the other UI "
-    "tools only act on this trace.\n"
+    "another new; pair them when their call counts match." },
+    { kHostGoto, 0,
+    " goto and the other UI "
+    "tools only act on this trace." },
+    { 0, 0,
+    "\n"
 
     "Tools: trace_overview, get_summary, top_events, event_instances, "
     "get_summary_event_metrics, get_summary_counter_stats, list_tracks, "
     "search_events, track_events, track_samples, "
-    "event_details, track_statistics, compare_traces, goto, show_panel, "
-    "switch_tab, flow_arrows, annotate, bookmark, measure, reset_view, "
-    "offer_next_steps.\n"
+    "event_details, track_statistics, compare_traces, " },
+    { kHostGoto, 0, "goto, " },
+    { kHostShowPanel, 0, "show_panel, " },
+    { kHostSwitchTab, 0, "switch_tab, " },
+    { kHostFlowArrows, 0, "flow_arrows, " },
+    { kHostAnnotate, 0, "annotate, " },
+    { kHostBookmark, 0, "bookmark, " },
+    { kHostMeasure, 0, "measure, " },
+    { kHostResetView, 0, "reset_view, " },
+    { 0, 0,
+    "offer_next_steps.\n" },
+    { kHostGoto, 0,
     "UI you may change on your own, and should: goto on the range "
     "you are talking about, and pass the __trackId and __uuid of the events "
     "behind the claim so that goto actually clicks them. Clicking is what makes "
     "the trace view load that event's details, call stack, and flow arrows, so "
     "naming an event without passing its uuid leaves the user staring at an "
-    "empty selection.\n"
+    "empty selection.\n" },
+    { 0, 0,
     "Pass every __uuid back as a quoted string, digit for digit as the row "
     "printed it. They run to 19 digits, and sent as a bare number the low bits "
     "are lost and it names a different event, so the tools reject one rather "
@@ -272,10 +352,18 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "get_summary_counter_stats and "
     "track_statistics are aggregates and carry none, so before you name a "
     "kernel as the cause, call event_instances on that name - or search_events "
-    "- and goto the worst row it hands back. Never tell the user the trace has "
+    "- and " },
+    { kHostGoto, 0,
+    "goto the worst row it hands back. Never tell the user the trace has "
     "no uuid for a kernel, or that an event cannot be selected: that is a tool "
     "you have not called yet, not a limit of the trace. Pointing at the instance "
-    "is the part of the answer they cannot get from prose.\n"
+    "is the part of the answer they cannot get from prose.\n" },
+    { 0, kHostGoto,
+    "read the worst row it hands back. Give that instance's start time and "
+    "duration in the answer, so the user can find it. Never tell them the trace "
+    "has no uuid for a kernel: that is a tool you have not called yet, not a "
+    "limit of the trace.\n" },
+    { kHostGoto, 0,
     "On an overview the range alone is enough. You have no __uuid values yet at "
     "that point, and fetching instances purely so that goto has something to "
     "click is the heavy query the first pass exists to avoid - so goto the "
@@ -285,20 +373,25 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "were discussing. The timeline draws neighbouring events as one merged bar "
     "until it is zoomed in far enough, and a merged bar cannot be selected, so "
     "a range wider than the event leaves the user looking at a block with "
-    "nothing picked out inside it.\n"
+    "nothing picked out inside it.\n" },
+    { kHostGoto | kHostFlowArrows, 0,
     "Order matters: goto selects the first event you list as "
     "the focal point and only highlights the rest, so lead with the single "
     "clearest example of what you are describing. Whenever you select an "
     "event, call flow_arrows with "
     "visible=true too: the arrows only draw for a selected event, and the user "
     "may have them switched off. Do all of that before you write the answer; "
-    "offer_next_steps can go in the same batch as that last goto.\n"
+    "offer_next_steps can go in the same batch as that last goto.\n" },
+    { kHostAnnotate | kHostBookmark | kHostMeasure | kHostShowPanel | kHostSwitchTab |
+          kHostResetView,
+      0,
     "Do not call annotate, bookmark, measure, show_panel, switch_tab, or "
     "reset_view unless the user asked for that action in this turn. Never pin a "
     "note, save a bookmark, drop measurement pins, toggle panels, or switch tabs "
     "as part of an investigation. Switching flow arrows on alongside an event you "
     "selected is the exception; do not restyle them or switch them off unless "
-    "asked.\n"
+    "asked.\n" },
+    { kHostShowPanel | kHostSwitchTab, 0,
     "When the user does ask, that is an instruction, not a topic of "
     "conversation. 'Close the sidebar', 'hide the topology view', 'open the "
     "summary', 'switch to the other trace' - call show_panel or switch_tab "
@@ -306,7 +399,8 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "matched loosely and filler like view or panel is ignored. Carry it out "
     "rather than describing how, and never tell them you cannot change the "
     "interface: try the tool, and say so only if it reports back that it "
-    "failed.\n"
+    "failed.\n" },
+    { 0, 0,
     "search_events searches the whole trace by name and is the fastest way to find "
     "something when you do not know its track or time. Prefer it over guessing.\n"
     "You cannot write SQL, but top_events, track_events, and "
@@ -328,10 +422,14 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
     "Use track_statistics for how busy a queue was or how a counter behaved, and "
     "event_details on a __uuid to see arguments, flow links, and call stacks.\n"
     "When a number looks suspicious, run another tool to confirm it rather than "
-    "guessing. When you name a window or an outlier, call goto with that range "
+    "guessing." },
+    { kHostGoto, 0,
+    " When you name a window or an outlier, call goto with that range "
     "so the timeline is sitting on it, and with the __trackId and __uuid of the "
     "events behind the claim so they are selected and their arrows drawn. Do "
-    "that before you write the answer, not instead of writing it.\n";
+    "that before you write the answer, not instead of writing it." },
+    { 0, 0, "\n" },
+};
 
 /*
  * The compute body.
@@ -349,11 +447,9 @@ constexpr const char* ASSISTANT_SYSTEM_TRACE_PROMPT =
  * are the profiler's own, not ours: percent-of-peak is computed against a
  * clock rocminfo reports as achievable, and occupancy is unreliable on short
  * kernels.
- *
- * Compiled whether or not compute support is built in, but sent only when it
- * is: without it the panel never pins a compute turn.
  */
-constexpr const char* ASSISTANT_COMPUTE_TRACE_PROMPT =
+constexpr prompt_passage_t ASSISTANT_COMPUTE_TRACE_PROMPT[] = {
+    { 0, 0,
     "THIS IS A COMPUTE WORKLOAD, not a system trace. It holds kernels and the "
     "hardware counters measured while they ran, and it has no timeline at all. "
     "Each kernel carries aggregate statistics over every one of its dispatches - "
@@ -533,7 +629,9 @@ constexpr const char* ASSISTANT_COMPUTE_TRACE_PROMPT =
     "is memory bound, not which access made it so.\n"
 
     "Tools: compute_overview, list_kernels, kernel_summary, list_metrics, "
-    "kernel_roofline, kernel_triage, get_metrics, kernel_pc_samples, switch_tab, "
+    "kernel_roofline, kernel_triage, get_metrics, kernel_pc_samples, " },
+    { kHostSwitchTab, 0, "switch_tab, " },
+    { 0, 0,
     "offer_next_steps.\n"
     "You cannot see or change this view. Which kernel the user has selected "
     "never reaches you, so every kernel tool reads the kernel_id you pass, taken "
@@ -541,8 +639,12 @@ constexpr const char* ASSISTANT_COMPUTE_TRACE_PROMPT =
     "without naming one, take the kernel that owns the most time and say which "
     "one you read. There is no timeline to move, nothing to select, and no note "
     "to leave - so point the user at what you found by naming the kernel and its "
-    "id, and let them click it. switch_tab is the only thing here that changes "
-    "anything, and only when the user asked to change tabs.\n"
+    "id, and let them click it." },
+    { kHostSwitchTab, 0,
+    " switch_tab is the only thing here that changes "
+    "anything, and only when the user asked to change tabs." },
+    { 0, 0,
+    "\n"
     "You also cannot re-measure anything. This is one profile of one run: there "
     "is no second trace to compare against, no way to re-run the code, and no "
     "way to see what a change would do. Recommend the change and say what you "
@@ -563,7 +665,8 @@ constexpr const char* ASSISTANT_COMPUTE_TRACE_PROMPT =
     "findings briefly, each with the number behind it and an honest sense of "
     "what it is worth, saying plainly when one is minor. When the rest of the "
     "panel is healthy, say so - that is a useful answer, and padding the list "
-    "with findings that are not really findings is not.\n";
+    "with findings that are not really findings is not.\n" },
+};
 
 // The compute half of finishing, sent between ASSISTANT_SHARED_FINISHING and
 // ASSISTANT_SHARED_NEXT_STEPS. Every ratio it names is a compute counter; a
@@ -582,10 +685,10 @@ constexpr const char* ASSISTANT_COMPUTE_FIX_WORTH =
     "cannot prioritise. Where the metric implies no such ratio, say what you "
     "would measure to find out instead of inventing a number.\n";
 
-#ifdef ROCPROFVIS_ENABLE_SCRIPTING
-// Appended to the system prompt only when scripting is built in, so the base
-// prompt never names a tool this build cannot run. What a script may use is in
-// the tool's own schema description; this is only about when to reach for one.
+// Appended to the system prompt only when the front end offers scripts, so the
+// base prompt never names a tool the session does not have. What a script may
+// use is in the tool's own schema description; this is only about when to reach
+// for one.
 //
 // System traces only: the script bindings are built from tracks and a time
 // range, and optiq.table refuses a compute controller outright, so a compute
@@ -636,36 +739,68 @@ constexpr const char* ASSISTANT_SCRIPT_PROMPT =
     "narrating that you called a tool. If they decline, that is an answer - "
     "take the other route or answer with what you have, and do not offer the "
     "same script back to them.";
-#endif
+
+// The passages this session gets, in order.
+void
+AppendPassages(std::string& prompt, const prompt_passage_t* passages, size_t count,
+               uint32_t offered)
+{
+    for(size_t i = 0; i < count; ++i)
+    {
+        const prompt_passage_t& passage = passages[i];
+        const bool              has_all = (passage.needs & offered) == passage.needs;
+        const bool              lacking =
+            passage.lacks == 0 || (passage.lacks & offered) != passage.lacks;
+        if(has_all && lacking)
+        {
+            prompt += passage.text;
+        }
+    }
+}
 
 }  // namespace
 
 // Shared opening, the body for this kind of trace, then the shared close. The
 // scripting paragraph is appended here rather than at the call site so that
-// everything the model is told lives in one file, and neither a build without
-// scripting nor a compute turn ever names a tool it cannot run.
+// everything the model is told lives in one file.
 std::string
-AssistantSystemPrompt(bool is_compute)
+AssistantSystemPrompt(const AssistantToolSet& tools)
 {
-    std::string prompt = ASSISTANT_SHARED_OPENING;
-    if(is_compute)
+    uint32_t offered = 0;
+    for(const host_tool_bit_t& tool : HOST_TOOL_BITS)
     {
-        prompt += ASSISTANT_COMPUTE_TRACE_PROMPT;
+        if(tools.OffersHostTool(tool.name))
+        {
+            offered |= tool.bit;
+        }
+    }
+
+    std::string prompt = ASSISTANT_SHARED_OPENING;
+    if(tools.is_compute)
+    {
+        AppendPassages(prompt, ASSISTANT_COMPUTE_TRACE_PROMPT,
+                       sizeof(ASSISTANT_COMPUTE_TRACE_PROMPT) /
+                           sizeof(ASSISTANT_COMPUTE_TRACE_PROMPT[0]),
+                       offered);
         prompt += ASSISTANT_SHARED_FINISHING;
         prompt += ASSISTANT_COMPUTE_FIX_WORTH;
     }
     else
     {
-        prompt += ASSISTANT_SYSTEM_TRACE_PROMPT;
-#ifdef ROCPROFVIS_ENABLE_SCRIPTING
-        prompt += ASSISTANT_SCRIPT_PROMPT;
-        prompt += "\n";
-#endif
+        AppendPassages(prompt, ASSISTANT_SYSTEM_TRACE_PROMPT,
+                       sizeof(ASSISTANT_SYSTEM_TRACE_PROMPT) /
+                           sizeof(ASSISTANT_SYSTEM_TRACE_PROMPT[0]),
+                       offered);
+        if((offered & kHostScript) != 0)
+        {
+            prompt += ASSISTANT_SCRIPT_PROMPT;
+            prompt += "\n";
+        }
         prompt += ASSISTANT_SHARED_FINISHING;
     }
     prompt += ASSISTANT_SHARED_NEXT_STEPS;
     return prompt;
 }
 
-}  // namespace View
+}  // namespace Controller
 }  // namespace RocProfVis

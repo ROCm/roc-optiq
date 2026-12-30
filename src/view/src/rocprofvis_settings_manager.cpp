@@ -6,7 +6,7 @@
 #include "imgui.h"
 #include "implot.h"
 #ifdef ROCPROFVIS_ENABLE_AGENTIC_PROFILING
-#    include "agenticprofiling/rocprofvis_ai_client.h"
+#    include "agenticprofiling/rocprofvis_ai_engine.h"
 #    include "remote/rocprofvis_secret_store.h"
 #endif
 #include "profiler/rocprofvis_launch_config.h"

@@ -82,8 +82,9 @@ When humans and `CODING.md` disagree with this file, `CODING.md` wins.
 - **HTTPS (Ask Optiq):** cpp-httplib (`thirdparty/cpp-httplib/`, a submodule
   pinned to v0.53.1). TLS follows `CRYPTO_BACKEND`: vendored mbedTLS by
   default, or a system OpenSSL when `-DCRYPTO_BACKEND=OpenSSL` (the same
-  choice as remote/SSH). Targets the OpenAI chat-completions API. Built
-  only under `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` (default OFF).
+  choice as remote/SSH). Targets the OpenAI chat-completions API. Used
+  only by the assistant engine in the controller, and built only under
+  `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` (default ON).
 - **Markdown and selectable text:** `MarkdownView`
   (`src/view/src/widgets/rocprofvis_markdown.h`). It is app code, not a
   third-party library. Parsing lives in `rocprofvis_markdown_parser` and
@@ -119,8 +120,8 @@ Output executable:
 CMake options worth knowing:
 
 - `ROCPROFVIS_ENABLE_EXPERIMENTAL` - umbrella that flips the default of
-  every in-development option below (profiler, remote, Ask Optiq,
-  scripting, trace compare, multi-window) to on; an explicit
+  every in-development option (scripting, compute traces in Ask Optiq,
+  trace compare, multi-window) to on; an explicit
   `-DROCPROFVIS_ENABLE_<X>=OFF` still wins. CI experimental builds set only
   this, so new in-development options need no workflow change. Add new ones
   with `${ROCPROFVIS_EXPERIMENTAL_DEFAULT}` as the default.
@@ -129,10 +130,13 @@ CMake options worth knowing:
 - `ROCPROFVIS_DEVELOPER_MODE` - enables extra menus, the Debug Window, and
   `ComputeTester`. Guarded with `#ifdef ROCPROFVIS_DEVELOPER_MODE` in code.
 - `ROCPROFVIS_ENABLE_PROFILER` - enables the in-app profiler launcher
-  (default off).
+  (Tech Preview, default on).
 - `ROCPROFVIS_ENABLE_REMOTE` - enables SSH connection, browse, transfer,
-  and remote-trace UI (default off). Remote profiling needs both remote
-  and profiler support.
+  and remote-trace UI (Tech Preview, default on). Remote profiling needs
+  both remote and profiler support.
+- `ROCPROFVIS_ENABLE_AGENTIC_PROFILING` - enables Ask Optiq (Tech Preview,
+  default on). `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` lets it read compute
+  traces (in development, default off).
 - `ROCPROFVIS_ENABLE_TRACE_COMPARE` - enables the in-development systems
   trace comparison UI (`File > Compare`, default off). Guarded with
   `#ifdef ROCPROFVIS_ENABLE_TRACE_COMPARE` in code.
@@ -168,6 +172,7 @@ at runtime (see `src/app/src/rocprofvis_cli_parser.h`).
 |   |   +-- src/compute/  # Compute-profile-specific (kernels, roofline...)
 |   |   +-- src/remote/   # SSH bridge/client/known-host handling
 |   |   +-- src/profiler/ # Local/remote profiler process execution
+|   |   +-- src/assistant/ # Ask Optiq engine: prompt, turn loop, HTTP (optional)
 |   |   +-- tests/        # System & compute Catch2 tests
 |   \-- view/             # << This is the UI. Read sections 6-14. >>
 |       +-- inc/          # rocprofvis_view_module.h (entry: init/render/destroy)
@@ -359,6 +364,9 @@ The bridge between model and view. **Public** API in `inc/`:
   summary fetch and its per-category instance tables), plus every
   summary enum: categories, aggregation levels, the property groups,
   and the metric index enums `SummaryInfo` uses to index its arrays.
+- `rocprofvis_controller_assistant.h` - `rocprofvis_assistant_*` C API:
+  a conversation with a language model, whose tools the caller runs. Ask
+  Optiq is its View front end (section 12).
 
 Only `inc/` is exported to consumers; `src/` is a `PRIVATE` include
 directory of `roc-optiq-controller`, so a View include of a controller
@@ -397,6 +405,8 @@ Internal source layout under `src/controller/src/`:
   controller C API; the View never links libssh2 directly.
 - `profiler/` - profiler command construction, process execution, and
   optional SSH executor.
+- `assistant/` - the Ask Optiq engine, an object library that cannot
+  include the rest of `src/`.
 - `tests/` - Catch2 system + compute tests.
 
 ### `src/view/`
@@ -2951,14 +2961,33 @@ Use these instead of writing your own.
 An in-app LLM analyst that reads the open trace through the normal
 view APIs and drives the UI the way a user would.
 
+**It is in two halves.** The *engine* talks to the model: the
+conversation as the model has it, the prompt, the tool descriptions, the
+turn loop and the HTTP client. It is part of the controller and knows
+nothing about any trace; `CONTROLLER.md` section 2.8 is its guide. The
+*View* is one front end of it: the transcript, the settings, and the
+*host tools*, which read or show the trace and which the engine asks the
+View to run. `rocprofvis_ai_engine.{h,cpp}` is the only View code that
+calls the engine's C ABI. A turn alternates between the two:
+
+```
+SendCurrentInput -> [summary preload] -> AskEngine -> engine: request
+    engine: the model calls a tool
+Update -> PollEngine -> RunHostTool -> StartAssistantTool
+    answers now, or parks on a fetch (PollToolFetch) and answers later
+FinishHostTool -> engine: next call, or the next request
+Update -> PollEngine -> ShowAnswer / ShowFailure
+```
+
 **Both trace kinds, with disjoint tool sets.** A system trace is events
 on a timeline; a compute workload is kernels and hardware counters with
 no time axis at all, and almost nothing transfers between them. So the
 two are kept apart rather than merged: `StartAssistantTool` searches
 either the system tables (UI, data, script) or the compute ones
-(`GetAssistantSharedUiToolHandlers`, `GetAssistantComputeToolHandlers`),
-`BuildAssistantToolsJson(is_compute)` sends only the matching schema,
-and `AssistantSystemPrompt(is_compute)` sends only the matching body.
+(`GetAssistantSharedUiToolHandlers`, `GetAssistantComputeToolHandlers`).
+`AssistantHostToolNames(is_compute)` lists the names in those same
+tables, and that list is what the engine is offered, so the model is
+never told about a tool this build has no body for.
 
 Reading the wrong model is the failure this prevents, and it fails
 silently rather than loudly: `DataProvider` owns a `TraceDataModel` and
@@ -2968,14 +2997,12 @@ it reports a trace with no tracks and no events, which the model then
 answers around. Compute data lives in `ComputeModel()` and shares none
 of its vocabulary.
 
-The kind is pinned in `m_turn_is_compute` alongside `m_turn_project_id`,
-and both move only through `PinTurnTrace`, when a turn starts. A turn
-keeps its trace to the end (below), so the schema every round goes out
-with matches the tables the dispatcher searches for that trace. Compare
-tabs are turned away before a turn starts, and again by
-`StartAssistantTool`: they hold two runs in one provider, and every tool
-reads a provider as one trace, so their totals would add the runs
-together. Two runs are compared by linking their own tabs instead
+A conversation is about one trace, so its kind is settled once, when
+`SessionFor` makes the engine session; `Project::GetTraceType()` is known
+before the tab exists. Compare tabs are turned away before a turn starts,
+and again by `StartAssistantTool`: they hold two runs in one provider, and
+every tool reads a provider as one trace, so their totals would add the
+runs together. Two runs are compared by linking their own tabs instead
 (below).
 
 **Compute support is read-only.** Five of its eight tools answer from
@@ -2994,9 +3021,9 @@ scripting (`optiq.table` positively requires a system controller).
 Linking is system-only too.
 
 **One conversation per trace, one turn at a time.** The panel keeps a
-`Conversation` (transcript, API history, next steps, composer draft) per
-`Project::GetID()` and shows the one for the tab in front, so nothing said
-about one trace is ever sent with a question about another. The tab in
+`Conversation` (transcript, engine session, next steps, composer draft)
+per `Project::GetID()` and shows the one for the tab in front, so nothing
+said about one trace is ever sent with a question about another. The tab in
 front is read in `RenderDocked()`, after the tab bar has drawn: a
 `TabContainer` applies a selection when it next renders, so during
 `Update()` the active tab can still be the one the user just left. A turn
@@ -3006,9 +3033,9 @@ in front, which works because `TabContainer::Update()` drives every tab's
 provider. UI and script tools refuse to act when the pinned trace is not
 in front, rather than rearrange a tab the user cannot see. When the model
 calls `switch_tab` on another trace, the user moves and the turn does
-not: the reply says where the user went, and `m_stop_tool_queue` answers
-the rest of that batch without running it, since those calls were
-planned for the tab that was in front. The main tab
+not: the reply says where the user went, and `stop_tool_queue` has the
+engine answer the rest of that round without running it, since those calls
+were planned for the tab that was in front. The main tab
 bar's `kTabClosed` cancels a turn pinned to that trace and drops its
 conversation; other tab bars send the same event, so it is filtered on
 `GetMainTabSourceName()`.
@@ -3021,10 +3048,10 @@ replaced (`MoveFileExW` on Windows, `rename` elsewhere); a file from a newer
 build is read but never written, and
 group ids are never reused, since a model can still hold an old one. Each
 member records a fingerprint read from the trace (span and track count),
-not the file, because Optiq writes into the database it opens. The link
-block goes in the user message - with the briefing, then whenever it
-changes - never the system prompt, which must stay identical across
-rounds for prompt caching. Every single-trace data tool accepts an optional
+not the file, because Optiq writes into the database it opens. Every
+question carries the current link block (`BuildAssistantLinkBlock`), and the
+engine sends it on when it has changed. Every single-trace data tool accepts
+an optional
 `trace` ref (`compare_traces` uses `with`); the dispatcher resolves it
 against the conversation's links, builds
 a fresh context with `MakeAssistantToolContext(id)`, refuses closed,
@@ -3035,14 +3062,14 @@ pure module (Catch2 target `roc-optiq-assistant-tests`) that matches names,
 signs every change, separates per-call time when call counts differ, and
 reports a name hidden in one run's "Others" row as unknown, not gone.
 
-**Gated behind `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`, default OFF**, the
+**Gated behind `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`, a Tech Preview that is
+on by default**, the
 same way remote and profiler launch are gated. Everything in
 `src/view/src/agenticprofiling/` is left out of `VIEW_FILES` when the
-option is off, and so are `cpp-httplib`, its TLS backend, and
-`SecretStore` unless remote asks for them. The default backend is
+option is off, and so are the engine and `cpp-httplib`; the TLS backend and
+`SecretStore` go too unless remote asks for them. The default backend is
 vendored mbedTLS; `-DCRYPTO_BACKEND=OpenSSL` links a system OpenSSL
-instead and does not build mbedTLS. A default clone needs neither the `thirdparty/cpp-httplib`
-nor the `thirdparty/mbedtls` submodule. Every
+instead and does not build mbedTLS. Every
 call site outside the folder is
 wrapped in `#ifdef`, so adding a new one means adding a guard: they are
 in `AppWindow` (destroy, `Update()`, the docked-render branch, the
@@ -3057,42 +3084,29 @@ methods are guarded, because they are the sole users of `SecretStore`
 outside remote.
 
 **Compute support has its own gate, `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**,
-a `cmake_dependent_option` that is ON by default under
-`ROCPROFVIS_ENABLE_AGENTIC_PROFILING` and forced OFF without it, so the
+a `cmake_dependent_option` that follows `ROCPROFVIS_ENABLE_EXPERIMENTAL`
+(off by default) and is forced off without
+`ROCPROFVIS_ENABLE_AGENTIC_PROFILING`, so the
 assistant can ship for system traces alone. Off, three guards do the
 work. `rocprofvis_ai_compute_tools.cpp` compiles to stubs: an empty
 handler table, a briefing that names the trace as one this build cannot
-read, and a no-op `ResetAssistantPcRead`. `PinTurnTrace` never pins a
-compute turn, so the prompt, the schema and the Explain-this-view text
-are always the system ones; the compute versions are still compiled, but
-nothing sends them. And the panel turns a compute trace away before a
+read, and a no-op `ResetAssistantPcRead`. `SessionFor` never makes a
+compute session, so the prompt, the schema and the Explain-this-view text
+are always the system ones; the engine still has the compute versions, but
+nothing asks for them. And the panel turns a compute trace away before a
 turn starts (`CanAskTrace`, `SendCurrentInput`), with
-`StartAssistantTool` refusing every tool but `offer_next_steps` on one
-behind it. System traces behave the same either way. A new compute path that does not run through one of
+`StartAssistantTool` refusing every tool on one behind it. System traces
+behave the same either way. A new compute path that does not run through one of
 those three needs a guard of its own.
 
-Layered, transport at the bottom and the panel at the top:
+The files, from the engine's side up to the panel:
 
-- `rocprofvis_ai_client.{h,cpp}` - `AssistantChatCall`. One POST to an
-  OpenAI chat-completions endpoint over cpp-httplib, plus the reply
-  parser (including a "harmony" inline tool-call fallback). Knows
-  nothing about traces. Also `AssistantModelCatalog`, the endpoint's
-  model list fetched on a worker thread: `{base}/models` beside the chat
-  route, or the host's `/v1/models` for an Azure-style gateway, with the
-  key in the chat request's own header and redirects refused. A
-  plain-http loopback URL with no path is a self-hosted server and gets
-  `/v1` for both chat and the list.
-- `rocprofvis_ai_tool_schema.{h,cpp}` - `BuildAssistantToolsJson`, the
-  description of the tool set the model receives. Builds JSON out of
-  string literals and touches no view state, which is what makes it
-  safe to call from the HTTP worker thread while the UI thread draws.
-  The tool descriptions here are the only instructions the model gets
-  about what each tool is for, so they are product behaviour rather
-  than incidental text. Two sets, chosen by `is_compute` and each
-  assembled once into its own function-local static; two label lists,
-  which is what `AssistantToolNameList(is_compute)` reports. The status
-  lookup searches both, since a tool name means the same thing whichever
-  trace is in front.
+- `rocprofvis_ai_engine.{h,cpp}` - `AssistantSession` and
+  `AssistantModelCatalog`, thin owners of the engine's handles, and the
+  URL and key helpers the settings page uses. Knows nothing about Dear
+  ImGui, the settings, or a trace. The engine names what is missing and
+  this file says where to click for it (`AssistantBlankModelReason`).
+  Catch2 target `roc-optiq-assistant-engine-tests`.
 - `rocprofvis_ai_tool_query.{h,cpp}` - turns query-shaped tool
   arguments into the table filter and grouping `DataProvider` takes. The
   filter is written in the table filter-row language and applied to each
@@ -3105,13 +3119,13 @@ Layered, transport at the bottom and the panel at the top:
   is refused for filters and `group_by` before the list is checked: the
   table compares and groups through a `double`, which cannot hold a uuid
   exactly, so neighbouring events would match or merge.
-- `rocprofvis_ai_tools.{h,cpp}` - the public executor surface plus
-  `StartAssistantTool`, which parses the arguments, refuses everything
-  but `offer_next_steps` when no trace is ready, parks while a trace is
-  still loading, then searches the tables for the kind of trace the turn
-  is about - system gets UI, data and script; compute gets shared-UI and
-  compute, or is refused outright when compute support is not built in.
-  Also defines the handful of helpers every body file needs.
+- `rocprofvis_ai_tools.{h,cpp}` - the host tools' public surface:
+  `AssistantHostToolNames`, which is what the engine is offered, and
+  `StartAssistantTool`, which parses the arguments, finds the body in the
+  tables for the kind of trace the turn is about - system gets UI, data
+  and script; compute gets shared-UI and compute, or is refused outright
+  when compute support is not built in - and parks while a trace is still
+  loading. Also defines the handful of helpers every body file needs.
   Reads go through `DataProvider` and the view-side models only - never
   SQLite, never `src/model/`.
 - `rocprofvis_ai_tools_internal.h` - private wiring between the
@@ -3119,20 +3133,19 @@ Layered, transport at the bottom and the panel at the top:
   Nothing outside `agenticprofiling/` includes it.
 - `rocprofvis_ai_ui_tools.cpp` - the tools that change Optiq rather
   than read it: `goto`, `show_panel`, `switch_tab`, `flow_arrows`,
-  `annotate`, `bookmark`, `measure`, `reset_view`, and
-  `offer_next_steps`. Every one goes through `OptiqActions` and answers
+  `annotate`, `bookmark`, `measure`, and `reset_view`. Every one goes
+  through `OptiqActions` and answers
   in the same call, so none of them park a fetch or touch a request id.
-  `offer_next_steps` is a UI side-effect rather than a read: it chooses
-  the stacked follow-up buttons under the chat, which the panel shows
-  with the answer. Unprompted UI mutation
+  A tool sets `settled` only on the path where it did exactly what was
+  asked, which is what lets the engine skip a round. Unprompted UI mutation
   is `goto` (zoom and select events) plus `flow_arrows` with
   `visible=true` alongside a selection, since the arrows only draw for
   a selected event and would otherwise stay invisible to a user who had
   switched them off. Notes, bookmarks, measure pins, panels, tabs,
   arrow restyling, and reset_view wait until the user asked.
-  Also owns `GetAssistantSharedUiToolHandlers`, the two entries that
-  mean the same thing on either kind of trace: `offer_next_steps`, which
-  needs no trace at all, and `switch_tab`, whose details-panel half
+  Also owns `GetAssistantSharedUiToolHandlers`, the one entry that
+  means the same thing on either kind of trace: `switch_tab`, whose
+  details-panel half
   already null-guards the `TraceView`. `show_panel` is deliberately not
   in it - six of its eight panels are persisted in `AppWindowSettings`
   and apply to system traces, so on a compute tab it would report
@@ -3221,7 +3234,7 @@ Layered, transport at the bottom and the panel at the top:
   layer per run (kernel counts, ISA, source mappings, and line tables for the
   files its listed instructions map to, capped at `ASSISTANT_PC_MAX_SOURCE_FILES`).
   Each kernel read parks the tool until its slot clears. See `ComputeIsaView`
-  for the slot rules. `FinishCurrentTool` and `ResetTurn` clear the retry marks through
+  for the slot rules. `FinishHostTool` and `ResetTurn` clear the retry marks through
   `ResetAssistantPcRead`. **Its body compiles only
   under `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE`**; with that off the file is
   the stubs described under the compute gate above.
@@ -3237,10 +3250,10 @@ Layered, transport at the bottom and the panel at the top:
   `timeout_seconds` (`ASSISTANT_SCRIPT_APPROVAL_TIMEOUT_SECONDS`, 300s),
   separate from the data-fetch default (`ASSISTANT_FETCH_TIMEOUT_SECONDS`,
   350s). The panel asks `AssistantScriptFetchPending` rather than polling
-  a request id, because an approval has no request behind it. **Compiled only when `ROCPROFVIS_ENABLE_SCRIPTING` is also
-  on**; with it off the handler table is empty, the schema never
-  registers the tool, and the prompt never names it, so the model is
-  not offered something that would always fail. It owns
+  a request id, because an approval has no request behind it. **Compiled
+  only when `ROCPROFVIS_ENABLE_SCRIPTING` is also on**; with it off the
+  handler table is empty, so the engine is never offered the tool and the
+  model never hears of it. It owns
   `AssistantFetchKind::kScript` and the `FinishAssistantScriptFetch`
   that `FinishAssistantFetch` delegates to.
 - `rocprofvis_ai_actions.{h,cpp}` - `OptiqActions`, the only place that
@@ -3248,24 +3261,23 @@ Layered, transport at the bottom and the panel at the top:
   click, a drag, a menu item) including the event traffic the rest of
   the app listens for. **Add a capability here, as one method, rather
   than wiring widgets from inside a tool.**
-
-**Adding a tool is three edits, and none of them is the dispatcher:** a
-schema entry in `rocprofvis_ai_tool_schema.cpp` - in the builder for the
-trace kind it applies to - a body in whichever of
-`rocprofvis_ai_ui_tools.cpp`, `rocprofvis_ai_data_tools.cpp`,
-`rocprofvis_ai_compute_tools.cpp`, or `rocprofvis_ai_script_tools.cpp`
-matches what it touches, and an entry
-in that same file's own handler table. A body without a schema entry is
-unreachable; a schema entry without a body comes back to the model as an
-unknown tool. The label list at the top of the schema file has to grow
-with it, since that is what `AssistantToolNameList` reports and what the
-panel shows as a status line.
 - `rocprofvis_ai_assistant.{h,cpp}` - `AssistantPanel`, a lazy
-  singleton like `LogViewer`. Owns the per-trace conversations, the
-  docked column, and the turn loop. The composer shows **Explain this
+  singleton like `LogViewer`. Owns the per-trace conversations and the
+  docked column, follows the engine's turn, and runs its host tools. The
+  composer shows **Explain this
   view** on an empty chat, then replaces it with up to three stacked
   next-step buttons from `offer_next_steps`, shown together with the
   answer. Clicking a step sends that text as the next user message.
+  `rocprofvis_ai_assistant_render.cpp` is its drawing half.
+
+**Adding a tool is three edits, and none of them is the dispatcher:** its
+description in the engine (`rocprofvis_controller_assistant_tool_schema.cpp`;
+see "Describing a tool" in `CONTROLLER.md` section 2.8), a body in whichever
+of `rocprofvis_ai_ui_tools.cpp`, `rocprofvis_ai_data_tools.cpp`,
+`rocprofvis_ai_compute_tools.cpp`, or `rocprofvis_ai_script_tools.cpp`
+matches what it touches, and an entry in that same file's own handler table.
+A body the engine has no description for is dropped with a warning in the
+log; a description with no body is never sent.
 
 Integration points:
 
@@ -3285,137 +3297,20 @@ Integration points:
   `ListBookmarks`, and friends). Reuse those rather than reaching into
   their members.
 
-Rules that are easy to get wrong here:
+Rules that are easy to get wrong here (the ones about the prompt, the
+endpoint and the turn loop are in `CONTROLLER.md` section 2.8):
 
-- **A tool call and the written answer never arrive together.** When
-  the client finds an inline harmony call it drops the prose, because
-  what surrounds the call is the model's commentary on it rather than
-  an answer. So every tool - including UI-only ones like
-  `offer_next_steps` - goes through `BeginToolQueue` and answers the
-  model on the next round. A code path that consumes a tool call
-  without queueing it ends the turn with an empty transcript. The
-  harmony scan only runs on rounds where tools were offered, so a
-  literal `to=` in the final prose is not mistaken for a call.
-- **Tool rounds and the answer are separate HTTP calls.** When the
-  model stops calling tools, `BeginFinalAnswer` discards that draft and
-  spends one more round with tools off, which is the only prose the
-  user reads. The draft round is skipped when a batch offered next steps
-  and everything else in it was a UI action carried out as asked
-  (`AssistantToolStartResult::settled`): nothing in those replies calls
-  for another tool, so `ContinueAfterTools` goes straight to the
-  tools-off round. A batch that read data, or in which an action
-  missed, still gets its round. A UI tool sets `settled` only on the
-  path where it did exactly what was asked.
-- **Next-step buttons wait for the answer.** The model calls
-  `offer_next_steps` before it writes the answer, so `RunNextTool` keeps
-  the steps in `m_turn_next_steps` rather than the conversation, and
-  `HandleHttpResult` moves them in with the answer, in the same frame.
-  Shown as soon as the tool ran, they sat greyed out under a turn still
-  being written. `ResetTurn` drops them, so a stopped, failed or cleared
-  turn shows none. `BeginFinalAnswer` lists them in its write-up nudge,
-  so the answer does not spell them out again or drift from the threads
-  they leave open.
+- **Every question carries the current briefing and link block.** The
+  engine decides when the model needs them. Holding one back in the View
+  would leave the model with whichever it was last sent.
+- **Stopping never waits.** `ResetTurn` ends the engine's turn at once and
+  its connection closes on a thread of the engine's. Only
+  `~AssistantPanel` waits for those, through `AssistantShutdown()`, after
+  the conversations and their sessions are gone.
 - **The summary preload waits ten seconds, not for the summary.** Past
   `ASSISTANT_WARMUP_TIMEOUT_SECONDS` the question goes out, the briefing
   says the summary is still loading instead of printing zero totals,
   and `get_summary` parks on the request already in flight.
-- **The prompt is a shared base plus one body per trace kind.**
-  `AssistantSystemPrompt(is_compute)` concatenates
-  `ASSISTANT_SHARED_OPENING`, then either
-  `ASSISTANT_SYSTEM_TRACE_PROMPT` or `ASSISTANT_COMPUTE_TRACE_PROMPT`,
-  then `ASSISTANT_SHARED_FINISHING`, then - compute only -
-  `ASSISTANT_COMPUTE_FIX_WORTH`, and last `ASSISTANT_SHARED_NEXT_STEPS`.
-  The split is by subject, not by
-  length: the shared parts are the ones about talking to a person -
-  voice, never inventing a number, anti-sycophancy, "it is fine if
-  nothing is wrong", and the shape of a finished answer - so both kinds
-  cannot drift into two assistants with different manners. Anything that
-  names a tool, a column or a metric belongs in a body; a finishing rule
-  that does, like `ASSISTANT_COMPUTE_FIX_WORTH` with its coalescing and
-  live-lane ratios, goes between the two shared closing parts rather
-  than into them.
-- **`ASSISTANT_SCRIPT_PROMPT` is appended, not merged, and only to the
-  system body.** The bodies name their tools in one line, so neither
-  must ever name a tool this build or this trace does not have. The
-  scripting paragraph is a second constant concatenated under the same
-  `#ifdef` that registers the tool, inside the system branch only -
-  `optiq.table` positively requires a system controller, so a compute
-  turn must not be told it exists. It says only *when* to reach for a
-  script; what a script may call is in the tool's schema description,
-  which is the one place the model reads about an API. Say it once, in
-  the place that ships with the tool.
-- **The diagnostic knowledge lives in the trace bodies, for now.** Each
-  has its own `WHAT TO LOOK FOR`: idle GPU, launch-bound, transfer cost,
-  register spilling, launch geometry and imbalance for a system trace;
-  time distribution, roofline position, whether the device is full,
-  pipe utilization with the precision split, and live lanes for a
-  compute workload, followed there by a differential that has the model
-  name the mechanism rather than the stall counter - four causes of
-  slow memory, a busy pipe doing the wrong work, instruction bloat, and
-  the counters that name a defect outright. Each entry names the
-  tool and the columns or metrics that evidence it. Two consequences.
-  Every entry must be answerable with that kind's tools as they stand,
-  or the model will invent an argument that does not exist. And the list
-  is re-sent on every round of every turn, so it earns its tokens only
-  while it stays a one-line-per-check list - the moment thresholds need
-  arithmetic, move them into a C++ tool that returns findings, which is
-  both cheaper and testable.
-- **The compute body's job is to stop the model reciting hardware
-  knowledge.** Which counters exist depends on the accelerator and the
-  profiling mode, so the catalogue `list_metrics` returns is the only
-  authority and the body says so repeatedly: call it before
-  `get_metrics`, pass the dotted ids it printed, and never name a metric
-  it did not return. The first dive is `kernel_triage` rather than a
-  word-at-a-time catalogue search, which only ever finds the defect the
-  model already suspected. Its `LIMITS` are the profiler's own rather than
-  ours - percent-of-peak is computed against a clock `rocminfo` merely
-  reports as achievable, occupancy is unreliable below about a
-  millisecond, counters are normalized per invocation by default, and
-  an empty result is usually what the trace does not contain rather than
-  a tool that failed. Keep it in step with the ROCm Compute Profiler
-  performance model it was drawn from.
-- **`AGREEING AND DISAGREEING` is the anti-sycophancy rule.** A question
-  with a claim inside it is a claim to check, not a premise to build on,
-  and the model holds its position when pushed unless a *number* moves -
-  "a user repeating themselves is not new evidence". Keep the concession
-  clause if you edit it: without an explicit "when they turn out to be
-  right, say so and move on", the rule pushes the model into
-  contrarianism, which is the same failure wearing a different hat.
-- **`LIMITS` must match what the data model actually records.** It
-  exists to stop confident answers the trace cannot support: there is no
-  interconnect capacity anywhere in the model, so link saturation is not
-  a claim Optiq can make, and flow links are per-event through
-  `event_details` rather than aggregable. Extend that section whenever a
-  tool's reach changes.
-- **A broad question gets an overview, not an investigation.** The
-  `TWO PASSES` section stops the model at `trace_overview` plus
-  `get_summary` - the histogram, minimap, and headline totals, none of
-  which cost a heavy query - plus one `get_summary_counter_stats` call
-  when the summary reports counters, since a page of counters already
-  carries their statistics. It has it land on a one-line *suspicion*
-  in the user's phrasing ("I suspect the same buffer is being copied
-  back and forth"), then hand over through `offer_next_steps`. The
-  counterweight is `IT IS FINE IF NOTHING IS WRONG`: a checklist plus a
-  request for a suspicion will otherwise make the model find a culprit
-  in a perfectly healthy trace, so the prompt states outright that
-  "nothing here looks pathological" is a real answer and that a
-  suspicion has to rest on a figure it can name. It dives without asking only when the
-  user names something specific or has already said to go deeper.
-  Clicking a next-step button sends that text as the next user message,
-  so the hand-off needs no new machinery. This is the one place the
-  prompt permits ending on an offer, which is why several other
-  sections say "on an overview the range alone is enough" - an overview
-  has no `__uuid` values yet, and inviting `goto` to use them would
-  invite inventing them.
-- **`VOICE` names what to cut, not a word count.** A fixed budget made
-  the replies read as blunt, so length is back to matching what was
-  actually found - a short paragraph for a clean overview, more for a
-  real investigation. What keeps it from rambling is the explicit list
-  of things never worth words (greeting, sign-off, restating the
-  question, defining what a trace is, a closing paragraph that repeats
-  itself, a play-by-play of each tool call) plus the required closing
-  `Checked:` line, which gives tool attribution in one line instead of
-  narration throughout.
 - **The settings page is URL and API key.** The model is set from the
   Ask Optiq header, not from Preferences. OK saves the draft without
   waiting on the network; connection errors appear when a question is
@@ -3430,38 +3325,8 @@ Rules that are easy to get wrong here:
   hold `gpt-5.6-luna`, which earlier builds wrote in on their own; that name
   is dropped once on load, and choosing it again afterwards keeps it.
   Nothing about the endpoint shape is persisted:
-  `AssistantProvider` holds only name, URL, and model, and the client
+  `AssistantProvider` holds only name, URL, and model, and the engine
   works the rest out from the URL.
-- **Two endpoint shapes, decided by `EndpointFlavour`.** Stock OpenAI
-  gets `/chat/completions` appended, names the model in the body, sends
-  `Authorization: Bearer`, and uses `max_completion_tokens`. Azure-style
-  bases, recognised by an `/azure`, `/engines/`, or `/openai/deployments`
-  segment in the URL or by a path that is `/openai` alone, take the
-  deployment from the model name into the path, send
-  `Ocp-Apim-Subscription-Key`, omit `model` from the body, and use
-  `max_tokens` at a lower cap - that is all their API version accepts,
-  and it counts visible output only. `/azure` posts
-  to `/azure/engines/<Model>/chat/completions`; `/openai` posts to
-  `/openai/deployments/<Model>/chat/completions` with `apiVersion`.
-  A path that already contains `/engines/<id>` or `/deployments/<id>`
-  keeps that id and does not read the model name.
-  A longer path that merely ends in `/openai`, such as Gemini's
-  `/v1beta/openai`, is an OpenAI-compatible API and stays stock OpenAI.
-  Everything that differs between the two keys off the flavour in one
-  place, rather than being sniffed at each use.
-- **`temperature` is never sent, and `reasoning_effort` only when a
-  route asks for it.** Reasoning models reject a non-default
-  temperature, and each model's own default effort is what we want.
-  Some reasoning models fill in an effort when the request names none,
-  and their chat route then refuses function tools with a 400 that
-  names `reasoning_effort` and tools. That request is sent once more
-  with `reasoning_effort` set to `none`, and once that works the route
-  and model send it from the first try for the rest of the session
-  (`RefusesToolsBesideReasoning`, `RouteNeedsToolsWithoutReasoning`).
-  The write-up round has no tools, so it keeps the model's own effort.
-  It is recognised by what the error says, not by model name, which is
-  what lets any chat model be configured without the client knowing
-  anything about it.
 - **Tools only ever run from `Update()`.** They toggle panel
   visibility and rebuild layout, so running them from `Render()` would
   mutate widgets halfway through the frame that draws them.
@@ -3487,14 +3352,6 @@ Rules that are easy to get wrong here:
   finds one busy, it waits for that owner and retries its own query
   against the original timeout deadline. It returns a timeout rather
   than treating the other query's rows as its own.
-- **HTTP runs on a worker via `std::async`, and must stay cancellable.**
-  `AssistantChatCall::Cancel()` closes the socket. One that lands before
-  httplib has a request in flight finds no socket to close, so `Send`
-  also passes an upload-progress callback that stops the body write
-  once `Cancel()` has been called. Clear and tab close move
-  the cancelled future to `m_abandoned`, which `Update()` reaps when ready,
-  rather than destroy a `std::async` future and block the UI; final panel
-  destruction cancels and joins every remaining worker.
 - **The tool context is rebuilt every call**, by id
   (`MakeAssistantToolContext(m_turn_project_id)` through
   `AppWindow::GetProject()`), so it never holds a dead provider: a closed
@@ -3535,8 +3392,6 @@ Rules that are easy to get wrong here:
   Only http(s) links are drawn as links. A click asks before the browser
   opens, since a reply can name any path, and `open_url` quotes its argument
   on Linux and macOS for the same reason.
-  The prompt says to write Markdown in the `VOICE` line, not in a paragraph
-  of its own.
 - **Two layers keep a key with its host.** The stored value records the
   origin the key was saved for, and `GetAssistantToken` hands the key
   out only while the endpoint's URL still has that origin. A key saved
@@ -3545,17 +3400,10 @@ Rules that are easy to get wrong here:
   edited URL. Preferences uses a draft that is not used for any network
   request. Accepting another origin clears the old key before saving the
   new URL; if that clear fails, the URL change is rejected.
-- **Nothing the model reads, and nothing it sends back, may carry the
-  key.** `AssistantRedactKey` blanks the turn's key in the question
-  before it is shown or kept (`SendCurrentInput`), in every tool reply
-  before it is logged or kept (`AppendToolReply`), in every message as
-  the client serializes it, and in the reply, error text and tool calls
-  an endpoint returns. A new path that puts text in front of the model
-  or on screen has to pass one of those points.
-- **A next step is shown as it is sent.** A click sends the step as the
-  user's own message, which is what unlocks notes, bookmarks and tab
-  switches, so `PrintableStep` removes the `##` that would hide part of
-  a button label.
+- **Nothing on screen may carry the key.** `SendCurrentInput` blanks it in
+  the question before the transcript keeps it (`AssistantRedactKey`). The
+  engine does the same for everything it sends, logs or hands back, so a
+  new path that shows text from anywhere else needs a call of its own.
 - **One model editor, on the header pill.** The panel owns the
   `AssistantModelCatalog` and polls it in `Update()`, requesting a render
   while a lookup runs, since the app draws on demand. The header asks for
@@ -4494,7 +4342,14 @@ All under `agenticprofiling/`, compiled only with
 `ROCPROFVIS_ENABLE_AGENTIC_PROFILING`.
 
 - `AssistantPanel` -> `agenticprofiling/rocprofvis_ai_assistant.h` ->
-  Docked chat panel, one conversation per trace, and the turn loop.
+  Docked chat panel, one conversation per trace; follows the engine's turn
+  and runs its host tools.
+- `AssistantSession`, `AssistantModelCatalog`, `AssistantQuestion`,
+  `AssistantHostCall`, `AssistantAnswer`, `AssistantUsage`,
+  `AssistantContextLoad`, `AssistantShutdown`, and the endpoint URL and
+  key helpers -> `agenticprofiling/rocprofvis_ai_engine.h` -> The only View
+  code that calls `rocprofvis_controller_assistant.h`. The prompt, the tool
+  descriptions and the HTTP client are behind it, in the controller.
 - `OptiqActions`, `OptiqPanel` ->
   `agenticprofiling/rocprofvis_ai_actions.h` -> The only code that
   mutates the UI on the assistant's behalf.
@@ -4507,7 +4362,8 @@ All under `agenticprofiling/`, compiled only with
   behind `compare_traces`, free of the data model.
 - `AssistantToolContext`, `AssistantFetchState`, `AssistantFetchKind`,
   `AssistantToolStartResult`, `ASSISTANT_COMPUTE_WORKLOAD_SCOPE`,
-  `StartAssistantTool`, `MakeAssistantToolContext`,
+  `StartAssistantTool`, `AssistantHostToolNames`,
+  `MakeAssistantToolContext`,
   `BuildAssistantLinkBlock`, `FinishAssistantFetch`,
   `BuildAssistantBriefing` ->
   `agenticprofiling/rocprofvis_ai_tools.h`. The dispatcher lives in
@@ -4530,27 +4386,16 @@ All under `agenticprofiling/`, compiled only with
   `DataProvider::FetchMetrics` under `ASSISTANT_CLIENT_ID`, and
   `kernel_pc_samples` through `DataProvider::FetchPcSampling`, sharing the ISA
   View's kernel request slots.
-  Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (ON
-  by default with Ask Optiq); the table is empty otherwise, and a compute
-  tab is refused.
+  Needs `ROCPROFVIS_ENABLE_AGENTIC_COMPUTE` as well (off by default); the
+  table is empty otherwise, and a compute tab is refused.
 - `run_analysis_script` -> `agenticprofiling/rocprofvis_ai_script_tools.cpp`
   -> Runs model-written Python through `DataProvider::ExecuteScript`.
   Needs `ROCPROFVIS_ENABLE_SCRIPTING` as well; the table is empty
   otherwise. System traces only.
-- `BuildAssistantToolsJson`, `AssistantToolStatusLabel`,
-  `AssistantToolNameList` ->
-  `agenticprofiling/rocprofvis_ai_tool_schema.h` -> Thread-safe, reads
-  no view state. The first and last take `is_compute`.
-- `AssistantSystemPrompt` ->
-  `agenticprofiling/rocprofvis_ai_prompts.h` -> Shared base plus the
-  body for the trace kind passed in.
-- `BuildAssistantWhereClause`, `AssistantGroupByFromArgs`,
+- `BuildAssistantFilterExpression`, `AssistantGroupByFromArgs`,
   `ResolveAssistantSortColumn` ->
   `agenticprofiling/rocprofvis_ai_tool_query.h` -> Model arguments to
   SQL fragments, via whitelists.
-- `AssistantChatCall`, `AssistantChatRequest`, `AssistantChatResult`,
-  `AssistantMessage`, `AssistantToolCall`, `AssistantModelCatalog` ->
-  `agenticprofiling/rocprofvis_ai_client.h`.
 - `AssistantSettings`, `AssistantProvider` ->
   `rocprofvis_settings_manager.h` -> Saved URL and model; the token
   itself lives in `SecretStore`.

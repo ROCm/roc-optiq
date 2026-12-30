@@ -101,6 +101,23 @@ namespace String
         return s;
     }
 
+    // ---- secrets ----
+
+    // Overwrites the whole buffer before emptying it, so a password or key does
+    // not sit in memory the string gives back.
+    inline void wipe(std::string& s)
+    {
+        // Out to the capacity, so what an earlier and longer value left behind goes
+        // too. Volatile keeps the compiler from dropping the writes as dead stores.
+        s.resize(s.capacity());
+        volatile char* bytes = s.data();
+        for(size_t i = 0; i < s.size(); ++i)
+        {
+            bytes[i] = '\0';
+        }
+        s.clear();
+    }
+
     // ---- UTF-8 boundaries ----
 
     // Whether a cut at pos would split a UTF-8 character: the byte there

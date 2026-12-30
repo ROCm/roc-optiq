@@ -34,9 +34,7 @@ namespace View
 namespace
 {
 
-constexpr size_t ASSISTANT_MAX_HIGHLIGHTS      = 12;
-constexpr size_t ASSISTANT_MAX_NEXT_STEPS      = 3;
-constexpr size_t ASSISTANT_MAX_NEXT_STEP_CHARS = 80;
+constexpr size_t ASSISTANT_MAX_HIGHLIGHTS = 12;
 // Notes are saved with the project, so what one turn can leave is bounded.
 constexpr size_t ASSISTANT_MAX_NOTE_TITLE_CHARS = 120;
 constexpr size_t ASSISTANT_MAX_NOTE_TEXT_CHARS  = 2000;
@@ -79,8 +77,7 @@ SettledResult(const std::string& content, const std::string& status)
     return result;
 }
 
-// Cuts a note or a next step to max_chars and marks the cut. A note is saved
-// into the project file, and a next step is sent as a message.
+// Cuts a note to max_chars and marks the cut. It is saved into the project file.
 std::string
 TrimNoteText(std::string text, size_t max_chars)
 {
@@ -99,80 +96,6 @@ ClampToTrace(const TimelineModel& timeline, double& start_ns, double& end_ns)
         end_ns   = std::min(end_ns, trace_end);
     }
     return end_ns > start_ns;
-}
-
-// A next step as its button shows it, which a click sends as the user's own
-// words. ImGui hides what follows "##", so that and control characters go.
-std::string
-PrintableStep(const std::string& text)
-{
-    std::string step;
-    step.reserve(text.size());
-    for(const char c : text)
-    {
-        if(c == '#' && !step.empty() && step.back() == '#')
-        {
-            continue;
-        }
-        const bool control = static_cast<unsigned char>(c) < 0x20 || c == 0x7F;
-        step += control ? ' ' : c;
-    }
-    return TrimNoteText(Core::String::trim_copy(step), ASSISTANT_MAX_NEXT_STEP_CHARS);
-}
-
-// Reads the stacked follow-up buttons out of offer_next_steps arguments.
-AssistantToolStartResult
-OfferNextStepsResult(const jt::Json& args)
-{
-    jt::Json& mutable_args = const_cast<jt::Json&>(args);
-    if(!mutable_args.contains("steps") || !mutable_args["steps"].isArray())
-    {
-        return DoneResult("offer_next_steps needs a steps array of 1 to 3 strings.",
-                          "Missing steps");
-    }
-
-    std::vector<jt::Json>& entries = mutable_args["steps"].getArray();
-    std::string            length_error;
-    if(!CheckArrayLength(entries, "steps", length_error))
-    {
-        return DoneResult(length_error, "Too many steps");
-    }
-
-    AssistantToolStartResult result =
-        DoneResult("Offered next steps under the chat.", "Offered next steps");
-    result.set_next_steps = true;
-    for(jt::Json& entry : entries)
-    {
-        if(!entry.isString())
-        {
-            continue;
-        }
-        const std::string step = PrintableStep(entry.getString());
-        if(step.empty())
-        {
-            continue;
-        }
-        result.next_steps.push_back(step);
-        if(result.next_steps.size() >= ASSISTANT_MAX_NEXT_STEPS)
-        {
-            break;
-        }
-    }
-    if(result.next_steps.empty())
-    {
-        return DoneResult("offer_next_steps needs at least one non-empty step.",
-                          "Missing steps");
-    }
-    return result;
-}
-
-// The only tool that runs without a trace, since it just puts buttons under
-// the chat.
-AssistantToolStartResult
-ToolOfferNextSteps(const AssistantToolContext&, const jt::Json& args,
-                   const std::string&)
-{
-    return OfferNextStepsResult(args);
 }
 
 AssistantToolStartResult
@@ -812,7 +735,6 @@ ToolGoto(const AssistantToolContext& context, const jt::Json& args,
 }
 
 const AssistantToolEntry k_ui_tool_handlers[] = {
-    { "offer_next_steps", ToolOfferNextSteps },
     { "show_panel", ToolShowPanel },
     { "reset_view", ToolResetView },
     { "measure", ToolMeasure },
@@ -824,12 +746,11 @@ const AssistantToolEntry k_ui_tool_handlers[] = {
 };
 
 /*
- * The two above that mean the same thing whatever kind of trace is in front.
+ * The one above that means the same thing whatever kind of trace is in front.
  *
- * offer_next_steps only writes buttons under the chat. switch_tab reads
- * AppWindow's tab container, and the details-panel half of it already
- * null-guards the TraceView, so on a compute trace it lists the open traces and
- * switches between them without mentioning tabs that are not there.
+ * switch_tab reads AppWindow's tab container, and the details-panel half of it
+ * already null-guards the TraceView, so on a compute trace it lists the open
+ * traces and switches between them without mentioning tabs that are not there.
  *
  * show_panel is deliberately absent. Six of its eight panels are persisted in
  * AppWindowSettings and apply to system traces, so on a compute tab it would
@@ -837,7 +758,6 @@ const AssistantToolEntry k_ui_tool_handlers[] = {
  * to the model than an unknown tool, because it answers as though it worked.
  */
 const AssistantToolEntry k_shared_ui_tool_handlers[] = {
-    { "offer_next_steps", ToolOfferNextSteps },
     { "switch_tab", ToolSwitchTab },
 };
 

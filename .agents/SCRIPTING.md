@@ -441,8 +441,11 @@ fetch), not a parallel-only event channel.
 
 Ask Optiq: the tool `run_analysis_script { "script": "..." }` lives in
 `view/src/agenticprofiling/rocprofvis_ai_script_tools.cpp` and calls
-the same `ExecuteScript`. There is no second interpreter path, and UI
-mutation still belongs to `OptiqActions`. Four things it relies on:
+the same `ExecuteScript`. It is a *host tool*: the assistant engine in
+the controller asks the View to run it, and tells the model about it only
+because the View offered it (`CONTROLLER.md` section 2.8). There is no
+second interpreter path, and UI
+mutation still belongs to `OptiqActions`. What it relies on:
 
 - **Nothing the model writes runs unattended.** The tool *offers* a
   script; it never executes one. `OptiqActions::ProposeScript` fills the

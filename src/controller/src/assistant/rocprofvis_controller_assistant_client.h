@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "json.h"
+
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -18,7 +21,7 @@ class Client;
 
 namespace RocProfVis
 {
-namespace View
+namespace Controller
 {
 
 struct assistant_model_catalog_request_t;
@@ -51,9 +54,9 @@ struct AssistantChatRequest
     // False on the round that writes the answer, which goes out without the
     // tool schema.
     bool enable_tools = true;
-    // Which of the two disjoint tool sets to send. Carried here so the client
-    // chooses a schema without knowing anything about traces.
-    bool compute_tools = false;
+    // The schema that goes with enable_tools. Carried here so the client sends
+    // tools without knowing anything about traces or who runs them.
+    jt::Json tools;
 };
 
 // What came back, or why nothing did. A call that was cancelled says neither,
@@ -66,7 +69,7 @@ struct AssistantChatResult
     std::string                    finish_reason;
     std::vector<AssistantToolCall> tool_calls;
     // Set when the body carried a usage object. Endpoints that omit it leave
-    // this false, and the panel shows only its own estimate of the context.
+    // this false, and a front end can show only the estimate of the context.
     bool has_usage         = false;
     int  prompt_tokens     = 0;
     int  completion_tokens = 0;
@@ -82,26 +85,24 @@ std::string AssistantUrlOrigin(const std::string& url);
 // conversation would cross the network unencrypted.
 bool AssistantUrlIsCleartext(const std::string& url);
 
-// True when a chat request needs a model name. A stock OpenAI URL puts the
-// name in the body. An Azure base whose path does not already contain
-// /deployments/<id> or /engines/<id> copies the name into the path. A path
-// that already names a deployment does not read the name.
-bool AssistantUrlNeedsModel(const std::string& url);
+// What an endpoint does with the model name, which the shape of its URL settles.
+enum class AssistantModelUse : uint8_t
+{
+    // Goes in the request body, as a stock OpenAI endpoint takes it. Required.
+    kModelName,
+    // Becomes the deployment in an Azure path that does not contain
+    // /deployments/<id> or /engines/<id> yet. Required.
+    kDeploymentId,
+    // Not read, because the path already names a deployment.
+    kNotRead
+};
+
+AssistantModelUse
+AssistantUrlModelUse(const std::string& url);
 
 // The deployment id an Azure path already names, the segment after the first
 // /deployments/ or /engines/, or empty when the path does not name one.
 std::string AssistantNamedDeployment(const std::string& url);
-
-// The header pill's label: the model name, trimmed, or the deployment id the
-// URL already names when the name is blank. Empty when neither is set.
-std::string AssistantModelCaption(const std::string& url, const std::string& model);
-
-// Why a blank model name cannot start a turn, or empty when it can.
-// models_listed is true when that endpoint's names are in the header's model
-// editor, so the OpenAI sentence says to pick one from the list. An Azure base
-// that still needs a deployment id keeps the deployment sentence instead.
-std::string AssistantBlankModelReason(const std::string& url, const std::string& model,
-                                      bool models_listed);
 
 // Overwrites the whole buffer of a copy of the key before it is emptied or
 // freed, so the bytes do not sit in released memory.
@@ -124,9 +125,9 @@ void AssistantRedactKey(const std::string& api_token, std::string& text);
  * cpp-httplib so the GUI never shells out to curl.
  *
  * Send() blocks on a worker thread until the endpoint answers, which is minutes
- * if the server is wedged. Cancel() closes the socket out from under it, so the
- * panel can walk away from a request - on quit, or when the user clears the
- * conversation - instead of waiting out the read timeout.
+ * if the server is wedged. Cancel() closes the socket out from under it, so a
+ * turn can walk away from a request - on quit, or when the user stops it -
+ * instead of waiting out the read timeout.
  *
  * A throttle (429), a gateway failure (502, 503, 504) or a request whose write
  * failed straight away is tried once more after a short wait, which Cancel()
@@ -144,9 +145,10 @@ public:
     // Posts the conversation and blocks until the endpoint answers.
     AssistantChatResult Send(const AssistantChatRequest& request);
 
-    // Aborts the request in flight, if any. Safe to call from another thread.
-    // Can block until a connect in progress gives up - DNS, the TCP connect and
-    // the TLS handshake - so do not call it from a thread that must not stall.
+    // Aborts the request in flight, if any, and returns once it has let go of its
+    // connection. Safe to call from another thread. Can block until a connect in
+    // progress gives up - DNS, the TCP connect and the TLS handshake - so do not
+    // call it from a thread that must not stall.
     void Cancel();
 
 private:
@@ -159,9 +161,10 @@ private:
     // True once Cancel() has been called.
     bool Cancelled() const;
 
-    mutable std::mutex m_mutex;
-    httplib::Client*   m_client    = nullptr;
-    bool               m_cancelled = false;
+    mutable std::mutex      m_mutex;
+    std::condition_variable m_released;
+    httplib::Client*        m_client    = nullptr;
+    bool                    m_cancelled = false;
 };
 
 /**
@@ -217,10 +220,5 @@ private:
     uint64_t                 m_revision = 0;
 };
 
-// True when two endpoint URLs send credentials to the same scheme, host, and
-// port. Paths and query strings do not change credential ownership.
-bool
-AssistantEndpointsShareOrigin(const std::string& first, const std::string& second);
-
-}  // namespace View
+}  // namespace Controller
 }  // namespace RocProfVis

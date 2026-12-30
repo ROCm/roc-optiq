@@ -6,8 +6,8 @@
 // comes back is a conclusion rather than a table to format: use it for what has
 // to be computed over many rows, and leave small lookups to the data tools.
 //
-// With scripting off the handler table is empty and the schema never registers
-// the tool, so the model is not offered something that would always fail.
+// With scripting off the handler table is empty and the engine is never offered
+// the tool, so the model is not told about something that would always fail.
 #include "rocprofvis_ai_tools_internal.h"
 
 #include <cstddef>

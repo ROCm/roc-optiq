@@ -54,6 +54,14 @@ list(APPEND rocprofvis_controller_source_files
 )
 endif()
 
+# TEMPORARY (agentic profiling): the C ABI of Ask Optiq. Its engine is a target
+# of its own, below. Remove this guard when the assistant graduates.
+if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+list(APPEND rocprofvis_controller_source_files
+    src/rocprofvis_controller_assistant.cpp
+)
+endif()
+
 # TEMPORARY (profiler launch): local profiler orchestration sources. Remove
 # this guard when the profiler feature graduates.
 if(ROCPROFVIS_ENABLE_PROFILER)
@@ -135,6 +143,37 @@ if(ROCPROFVIS_ENABLE_SCRIPTING)
     target_include_directories(${TARGET_NAME} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../python/inc)
 endif()
 
+# TEMPORARY (agentic profiling): the Ask Optiq engine. An object library so that
+# it ships inside the controller but is compiled apart from it: src/ is not on
+# its include path, so it cannot come to depend on the controller's internals.
+# rocprofvis_controller_assistant.cpp is the one file that joins the two. Remove
+# this guard when the assistant graduates.
+if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+    set(ASSISTANT_NAME ${PROJECT_NAME}-assistant)
+    add_library(${ASSISTANT_NAME} OBJECT
+        src/assistant/rocprofvis_controller_assistant_client.cpp
+        src/assistant/rocprofvis_controller_assistant_client.h
+        src/assistant/rocprofvis_controller_assistant_prompts.cpp
+        src/assistant/rocprofvis_controller_assistant_prompts.h
+        src/assistant/rocprofvis_controller_assistant_session.cpp
+        src/assistant/rocprofvis_controller_assistant_session.h
+        src/assistant/rocprofvis_controller_assistant_tool_schema.cpp
+        src/assistant/rocprofvis_controller_assistant_tool_schema.h
+    )
+    target_include_directories(${ASSISTANT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/inc)
+    target_link_libraries(${ASSISTANT_NAME} PRIVATE cpp-httplib json spdlog)
+    # httplib.h is one 21k-line header, which overruns the default section limit.
+    if(MSVC)
+        set_source_files_properties(
+            src/assistant/rocprofvis_controller_assistant_client.cpp PROPERTIES
+            COMPILE_OPTIONS "/bigobj"
+        )
+    endif()
+    target_sources(${TARGET_NAME} PRIVATE $<TARGET_OBJECTS:${ASSISTANT_NAME}>)
+    # For the TLS and socket libraries the engine's objects call into.
+    target_link_libraries(${TARGET_NAME} PRIVATE cpp-httplib)
+endif()
+
 if(BUILD_TESTING)
 	set(SYSTEM_TEST_NAME ${PROJECT_NAME}-system-tests)
 	set(COMPUTE_TEST_NAME ${PROJECT_NAME}-compute-tests)
@@ -194,6 +233,24 @@ if(BUILD_TESTING)
         target_link_libraries(${REMOTE_TEST_NAME} PRIVATE Catch2::Catch2WithMain)
         add_test(NAME ${REMOTE_TEST_NAME} COMMAND ${REMOTE_TEST_NAME})
     endif(ROCPROFVIS_ENABLE_REMOTE)
+
+    # TEMPORARY (agentic profiling): the Ask Optiq engine against an HTTP server
+    # on loopback, with no View in the build: the endpoint client, then whole
+    # turns through the C ABI. Remove this guard when the assistant graduates.
+    if(ROCPROFVIS_ENABLE_AGENTIC_PROFILING)
+        set(ASSISTANT_TEST_NAME ${PROJECT_NAME}-assistant-tests)
+        add_executable(${ASSISTANT_TEST_NAME}
+            tests/rocprofvis_controller_assistant_client_tests.cpp
+            tests/rocprofvis_controller_assistant_tests.cpp)
+        target_include_directories(${ASSISTANT_TEST_NAME} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/assistant)
+        target_link_libraries(${ASSISTANT_TEST_NAME} PRIVATE
+            ${PROJECT_NAME} cpp-httplib json Catch2::Catch2WithMain)
+        if(MSVC)
+            target_compile_options(${ASSISTANT_TEST_NAME} PRIVATE /bigobj)
+        endif()
+        add_test(NAME ${ASSISTANT_TEST_NAME} COMMAND ${ASSISTANT_TEST_NAME})
+    endif()
 
     if(ROCPROFVIS_ENABLE_SCRIPTING)
         set(SCRIPT_TEST_NAME ${PROJECT_NAME}-script-tests)

@@ -1,9 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocprofvis_ai_client.h"
-
-#include "rocprofvis_ai_tool_schema.h"
+#include "rocprofvis_controller_assistant_client.h"
 
 // Vendored single-header library; it does not compile clean at /W4.
 #ifdef _MSC_VER
@@ -43,7 +41,7 @@
 
 namespace RocProfVis
 {
-namespace View
+namespace Controller
 {
 
 // One lookup's cancellation flag and live socket. Each replaced lookup keeps
@@ -102,6 +100,8 @@ constexpr size_t ASSISTANT_MAX_TOOL_CALLS_PER_ROUND = 16;
 constexpr int ASSISTANT_RETRY_WAIT_SECONDS      = 2;
 constexpr int ASSISTANT_RETRY_WAIT_MAX_SECONDS  = 10;
 constexpr int ASSISTANT_RETRY_POLL_MILLISECONDS = 100;
+// How often a cancel tries again until the request has let go of its socket.
+constexpr int ASSISTANT_STOP_RETRY_MILLISECONDS = 5;
 // A write that failed later than this most likely timed out, and trying again
 // would only double the wait.
 constexpr int ASSISTANT_RETRY_FAST_FAILURE_SECONDS = 10;
@@ -154,14 +154,13 @@ constexpr char ASSISTANT_KEY_BLANKS[] = " \t\n\v\f\r";
 
 constexpr char ASSISTANT_BAD_URL_ERROR[] =
     "The assistant URL is not a valid http(s) address.";
+constexpr char ASSISTANT_MISSING_URL_ERROR[] = "No assistant URL was given.";
+// Where to set these depends on the front end, so it adds its own directions.
 constexpr char ASSISTANT_MISSING_DEPLOYMENT_ERROR[] =
-    "This Azure URL takes the deployment id in its path. Click No model in the Ask "
-    "Optiq header and enter the deployment id.";
+    "This Azure URL takes the deployment id in its path, and no deployment id was "
+    "given as the model.";
 constexpr char ASSISTANT_MISSING_MODEL_ERROR[] =
-    "Set the model: click No model in the Ask Optiq header and enter its name.";
-constexpr char ASSISTANT_MISSING_MODEL_LISTED_ERROR[] =
-    "Set the model: click No model in the Ask Optiq header and pick one from the "
-    "list.";
+    "This endpoint needs a model name, and none was given.";
 // The two path segments AppendAzureDeployment treats as "this URL already
 // names its deployment", so the model name is not read.
 constexpr char ASSISTANT_DEPLOYMENTS_SEGMENT[] = "/deployments/";
@@ -171,8 +170,8 @@ constexpr char ASSISTANT_INSECURE_URL_ERROR[] =
     "in clear text. Use an https URL for this endpoint.";
 // Deliberately does not repeat the URL, which is where the secret is.
 constexpr char ASSISTANT_URL_CREDENTIALS_ERROR[] =
-    "The assistant URL must not contain credentials. Put the key in the API "
-    "key field.";
+    "The assistant URL must not contain credentials. The API key is set "
+    "separately.";
 constexpr char ASSISTANT_REDIRECT_ERROR[] =
     "The endpoint answered with a redirect, which is not followed because the "
     "API key must not be handed to another host. Point the URL at the address "
@@ -805,7 +804,7 @@ ParseToolCalls(jt::Json& message, std::vector<AssistantToolCall>& calls)
     calls.reserve(std::min(nodes.size(), ASSISTANT_MAX_TOOL_CALLS_PER_ROUND));
     for(size_t i = 0; i < nodes.size(); ++i)
     {
-        // A round is one batch of tools the panel runs before answering, so an
+        // A round is one batch of tools run before the next request, so an
         // endpoint returning hundreds would turn one reply into a long run of
         // queries against the trace. Take what a real round needs and drop the
         // rest; the model can ask again next round.
@@ -1026,7 +1025,7 @@ BuildRequestBody(const AssistantChatRequest& request, EndpointFlavour flavour,
     }
     if(request.enable_tools)
     {
-        body["tools"]       = BuildAssistantToolsJson(request.compute_tools);
+        body["tools"]       = request.tools;
         body["tool_choice"] = "auto";
     }
     if(without_reasoning)
@@ -1184,6 +1183,24 @@ private:
 };
 #endif
 
+// Ends a wait for the endpoint's first byte. stop() only shuts the socket down,
+// which wakes a waiting thread everywhere but on Windows: there it goes on waiting
+// until the endpoint answers or the connection times out, two minutes later.
+// Cancelling the wait leaves the socket itself to the thread that owns it.
+void
+EndBlockedWait(const httplib::Client& client)
+{
+#ifdef _WIN32
+    const socket_t sock = client.socket();
+    if(sock != INVALID_SOCKET)
+    {
+        CancelIoEx(reinterpret_cast<HANDLE>(sock), nullptr);
+    }
+#else
+    (void) client;
+#endif
+}
+
 // The URL with any query string elided. A user who pastes a key into the URL
 // would otherwise see it copied into the log and into error text.
 std::string
@@ -1290,7 +1307,11 @@ ResolveEndpoint(const AssistantChatRequest& request, ResolvedEndpoint& endpoint_
     // After the URL is known to be usable, so a bad address is reported before
     // a blank model. Azure bases that still need a deployment id have already
     // returned above: ChatCompletionsUrl comes back empty for those.
-    return AssistantBlankModelReason(base_url, request.model, false);
+    if(model.empty() && AssistantUrlModelUse(base_url) == AssistantModelUse::kModelName)
+    {
+        return ASSISTANT_MISSING_MODEL_ERROR;
+    }
+    return std::string();
 }
 
 // The auth header this endpoint shape expects, or none when no key is set.
@@ -1687,18 +1708,19 @@ AssistantUrlIsCleartext(const std::string& url)
     return origin.compare(0, 7, "http://") == 0 && !OriginIsLoopback(origin);
 }
 
-bool
-AssistantUrlNeedsModel(const std::string& url)
+AssistantModelUse
+AssistantUrlModelUse(const std::string& url)
 {
     const prepared_assistant_url_t prepared = PrepareAssistantUrl(url);
     if(prepared.flavour != EndpointFlavour::kAzure)
     {
-        return true;
+        return AssistantModelUse::kModelName;
     }
     // AppendAzureDeployment reports false only when this base still has to
     // take a deployment id from the model name.
     std::string base = prepared.base;
-    return !AppendAzureDeployment(base, std::string());
+    return AppendAzureDeployment(base, std::string()) ? AssistantModelUse::kNotRead
+                                                      : AssistantModelUse::kDeploymentId;
 }
 
 std::string
@@ -1717,45 +1739,10 @@ AssistantNamedDeployment(const std::string& url)
     return DeploymentIdInPath(prepared.base);
 }
 
-std::string
-AssistantModelCaption(const std::string& url, const std::string& model)
-{
-    const std::string trimmed = Core::String::trim_copy(model);
-    if(!trimmed.empty())
-    {
-        return trimmed;
-    }
-    return AssistantNamedDeployment(url);
-}
-
-std::string
-AssistantBlankModelReason(const std::string& url, const std::string& model,
-                          bool models_listed)
-{
-    if(!Core::String::trim_copy(model).empty() || !AssistantUrlNeedsModel(url))
-    {
-        return std::string();
-    }
-    if(PrepareAssistantUrl(url).flavour == EndpointFlavour::kAzure)
-    {
-        return ASSISTANT_MISSING_DEPLOYMENT_ERROR;
-    }
-    return models_listed ? ASSISTANT_MISSING_MODEL_LISTED_ERROR
-                         : ASSISTANT_MISSING_MODEL_ERROR;
-}
-
 void
 AssistantWipeSecret(std::string& text)
 {
-    // Out to the capacity, so what an earlier and longer value left behind goes
-    // too. Volatile keeps the compiler from dropping the writes as dead stores.
-    text.resize(text.capacity());
-    volatile char* bytes = text.data();
-    for(size_t i = 0; i < text.size(); i++)
-    {
-        bytes[i] = '\0';
-    }
-    text.clear();
+    Core::String::wipe(text);
 }
 
 void
@@ -1787,13 +1774,6 @@ AssistantRedactKey(const std::string& api_token, std::string& text)
     }
 }
 
-bool
-AssistantEndpointsShareOrigin(const std::string& first, const std::string& second)
-{
-    const std::string first_origin = AssistantUrlOrigin(first);
-    return !first_origin.empty() && first_origin == AssistantUrlOrigin(second);
-}
-
 AssistantChatResult
 AssistantChatCall::Send(const AssistantChatRequest& request)
 {
@@ -1801,7 +1781,7 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
 
     if(request.endpoint_url.empty())
     {
-        result.error = "Set the assistant URL in Edit > Preferences > Assistant.";
+        result.error = ASSISTANT_MISSING_URL_ERROR;
         return result;
     }
     if(request.messages.empty())
@@ -1832,7 +1812,7 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     client.set_read_timeout(ASSISTANT_HTTP_TIMEOUT_SECONDS);
     client.set_write_timeout(ASSISTANT_HTTP_TIMEOUT_SECONDS);
     // Past this, httplib stops reading and reports Error::Read, the same failure
-    // as a dropped connection, so the panel cannot say which one happened.
+    // as a dropped connection, so nothing can say which one happened.
     client.set_payload_max_length(ASSISTANT_MAX_RESPONSE_BYTES);
     // Redirects are deliberately not followed. cpp-httplib drops only a fixed
     // set of headers when a redirect crosses to another host, and the Azure
@@ -1876,8 +1856,8 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
     {
         spdlog::warn("Assistant request to {} failed transiently, retrying in {} s",
                      loggable, wait_seconds);
-        // Wait in short slices: Cancel() must be noticed promptly, because the
-        // panel's destructor waits on this thread at quit.
+        // Wait in short slices: Cancel() must be noticed promptly, because
+        // quitting waits on this thread.
         const std::chrono::steady_clock::time_point wake =
             std::chrono::steady_clock::now() + std::chrono::seconds(wait_seconds);
         while(!Cancelled() && std::chrono::steady_clock::now() < wake)
@@ -1969,11 +1949,15 @@ AssistantChatCall::Send(const AssistantChatRequest& request)
 void
 AssistantChatCall::Cancel()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
     m_cancelled = true;
-    if(m_client != nullptr)
+    // Again until it lets go: a stop that lands between two waits ends neither.
+    while(m_client != nullptr)
     {
         m_client->stop();
+        EndBlockedWait(*m_client);
+        m_released.wait_for(lock,
+                            std::chrono::milliseconds(ASSISTANT_STOP_RETRY_MILLISECONDS));
     }
 }
 
@@ -1994,8 +1978,11 @@ AssistantChatCall::Adopt(httplib::Client* client)
 void
 AssistantChatCall::Release()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_client = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_client = nullptr;
+    }
+    m_released.notify_all();
 }
 
 // True once Cancel() has been called.
@@ -2125,5 +2112,5 @@ AssistantModelCatalog::Revision() const
     return m_revision;
 }
 
-}  // namespace View
+}  // namespace Controller
 }  // namespace RocProfVis

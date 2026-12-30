@@ -28,7 +28,6 @@
 #include "model/rocprofvis_timeline_model.h"
 #include "model/rocprofvis_topology_model.h"
 #include "rocprofvis_ai_tool_query.h"
-#include "rocprofvis_ai_tool_schema.h"
 #include "rocprofvis_ai_trace_compare.h"
 #include "rocprofvis_c_interface_types.h"
 #include "rocprofvis_controller_enums.h"
@@ -1666,6 +1665,10 @@ TableFetch(AssistantFetchKind kind, TableType table_type, size_t row_limit)
     return fetch;
 }
 
+// For a wait with nothing to add to the line the engine gives every tool, which
+// the panel then goes on showing.
+constexpr const char* ASSISTANT_DEFAULT_STATUS = "";
+
 // Builds the result of a tool that is waiting on a set of requests to land.
 AssistantToolStartResult
 PendingResult(const std::vector<uint64_t>& request_ids, const AssistantFetchState& fetch,
@@ -1727,7 +1730,7 @@ FetchStartedResult(const AssistantToolContext& context, uint64_t request_id,
         return DoneResult("Could not queue the " + tool_name + " fetch.", "Fetch failed");
     }
     AssistantToolStartResult result =
-        PendingResult(request_id, fetch, AssistantToolStatusLabel(tool_name), queued);
+        PendingResult(request_id, fetch, ASSISTANT_DEFAULT_STATUS, queued);
     result.content = scope;
     if(queued)
     {
@@ -2582,7 +2585,7 @@ ToolTrackRows(const AssistantToolContext& context, const jt::Json& args,
 
 AssistantToolStartResult
 ToolEventDetails(const AssistantToolContext& context, const jt::Json& args,
-                 const std::string& tool_name)
+                 const std::string&)
 {
     // __uuid is how the rows spell the column, so a call copied from one is
     // read rather than sent back for a rename.
@@ -2626,13 +2629,12 @@ ToolEventDetails(const AssistantToolContext& context, const jt::Json& args,
     fetch.kind     = AssistantFetchKind::kEventDetails;
     fetch.event_id = event_uuid;
     fetch.track_id = track_id;
-    return PendingResult(request_ids, fetch, AssistantToolStatusLabel(tool_name),
-                         true);
+    return PendingResult(request_ids, fetch, ASSISTANT_DEFAULT_STATUS, true);
 }
 
 AssistantToolStartResult
 ToolTrackStatistics(const AssistantToolContext& context, const jt::Json& args,
-                    const std::string& tool_name)
+                    const std::string&)
 {
     const uint64_t track_id = JsonU64(args, "track_id", INVALID_UINT64_INDEX);
     const TrackInfo* track =
@@ -2679,8 +2681,7 @@ ToolTrackStatistics(const AssistantToolContext& context, const jt::Json& args,
         RequestType::kFetchAnalysisTrackStatistics);
     if(context.data_provider->IsRequestPending(request_id))
     {
-        return PendingResult(request_id, fetch, AssistantToolStatusLabel(tool_name),
-                             false);
+        return PendingResult(request_id, fetch, ASSISTANT_DEFAULT_STATUS, false);
     }
 
     const bool queued = context.data_provider->FetchAnalysisTrackStatistics(
@@ -2693,7 +2694,7 @@ ToolTrackStatistics(const AssistantToolContext& context, const jt::Json& args,
                           "Fetch failed");
     }
     AssistantToolStartResult result =
-        PendingResult(request_id, fetch, AssistantToolStatusLabel(tool_name), true);
+        PendingResult(request_id, fetch, ASSISTANT_DEFAULT_STATUS, true);
     result.content = scope;
     return result;
 }
@@ -2838,7 +2839,7 @@ TraceSpanNs(const AssistantToolContext& context)
 
 AssistantToolStartResult
 ToolCompareTraces(const AssistantToolContext& context, const jt::Json& args,
-                  const std::string& tool_name)
+                  const std::string&)
 {
     TraceLink   link;
     std::string error;
@@ -2903,15 +2904,14 @@ ToolCompareTraces(const AssistantToolContext& context, const jt::Json& args,
         if(provider->IsRequestPending(DataProvider::SUMMARY_REQUEST_ID))
         {
             return PendingResult(DataProvider::SUMMARY_REQUEST_ID, fetch,
-                                 AssistantToolStatusLabel(tool_name), false);
+                                 ASSISTANT_DEFAULT_STATUS, false);
         }
         if(provider->FetchSummary())
         {
             // Owned, so a stopped turn cancels it, but not started_fetch: the
             // tool runs again once it lands instead of formatting it.
-            AssistantToolStartResult waiting =
-                PendingResult(DataProvider::SUMMARY_REQUEST_ID, fetch,
-                              AssistantToolStatusLabel(tool_name), false);
+            AssistantToolStartResult waiting = PendingResult(
+                DataProvider::SUMMARY_REQUEST_ID, fetch, ASSISTANT_DEFAULT_STATUS, false);
             waiting.owns_requests = true;
             return waiting;
         }

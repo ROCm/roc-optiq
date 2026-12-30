@@ -1,17 +1,18 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocprofvis_ai_tool_schema.h"
+#include "rocprofvis_controller_assistant_tool_schema.h"
 
+#include "spdlog/spdlog.h"
+
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <vector>
 
-#include "rocprofvis_ai_actions.h"
-
 namespace RocProfVis
 {
-namespace View
+namespace Controller
 {
 
 namespace
@@ -23,9 +24,9 @@ struct AssistantToolLabel
     const char* status;
 };
 
-// Every system-trace tool the model can call, with the line the panel shows
-// while it runs. One list keeps the status text and the "unknown tool" reply in
-// step with what BuildAssistantToolsJson registers.
+// Every system-trace tool the model can call, with the line shown while it runs.
+// One list keeps the status text and the "unknown tool" reply in step with what
+// BuildAssistantToolsJson registers.
 const AssistantToolLabel ASSISTANT_TOOL_LABELS[] = {
     { "trace_overview", "Reading the timeline overview..." },
     { "get_summary", "Loading summary..." },
@@ -49,9 +50,7 @@ const AssistantToolLabel ASSISTANT_TOOL_LABELS[] = {
     { "reset_view", "Resetting the view..." },
     { "offer_next_steps", "Offering next steps..." },
     { "compare_traces", "Comparing the linked runs..." },
-#ifdef ROCPROFVIS_ENABLE_SCRIPTING
     { "run_analysis_script", "Running an analysis script..." },
-#endif
 };
 
 // The compute-trace set. Only the two UI tools that mean the same thing on
@@ -85,7 +84,7 @@ MakeStringEnum(const std::vector<const char*>& values)
 
 // Registers one tool in the schema array the model receives.
 void
-AddTool(jt::Json& tools, size_t index, const char* name, const char* description,
+AddTool(jt::Json& tools, size_t index, const char* name, const std::string& description,
         jt::Json parameters)
 {
     tools[index]["type"]                    = "function";
@@ -165,6 +164,15 @@ AddQueryParams(jt::Json& params, bool with_group_by = false)
     }
 }
 
+// The panels show_panel can open, by the names a user would reach for. They are
+// the desktop app's; a front end that gets another name back lists its own.
+constexpr const char* ASSISTANT_PANEL_DESCRIPTION =
+    "Which panel: minimap (map), histogram (timeline overview, activity), topology "
+    "(sidebar, navbar, tree, tracks, left panel), details (analysis, tables, event "
+    "table, bottom), summary (stats), log (console, output), toolbar (top bar), "
+    "annotations (notes, sticky notes). Whatever the user called it is fine: matching "
+    "ignores case, spacing, and trailing words like \"view\" or \"panel\"";
+
 // The linked trace a read tool can look at instead of this one.
 void
 AddTraceParam(jt::Json& params)
@@ -174,35 +182,80 @@ AddTraceParam(jt::Json& params)
              "instead of this one. Omit to read this trace.");
 }
 
-}  // namespace
-
-// Every registered tool name, for telling the model when it invents one.
-std::string
-AssistantToolNameList(bool is_compute)
+// The names described for one kind of trace, in the order they are listed.
+std::vector<std::string>
+DescribedTools(bool is_compute)
 {
-    std::ostringstream out;
-    bool               first = true;
+    std::vector<std::string> names;
     if(is_compute)
     {
         for(const AssistantToolLabel& label : ASSISTANT_COMPUTE_TOOL_LABELS)
         {
-            if(!first)
-            {
-                out << ", ";
-            }
-            first = false;
-            out << label.name;
+            names.push_back(label.name);
         }
-        return out.str();
+        return names;
     }
     for(const AssistantToolLabel& label : ASSISTANT_TOOL_LABELS)
     {
+        names.push_back(label.name);
+    }
+    return names;
+}
+
+// Whether something runs this tool in the session: the engine or its front end.
+bool
+HasTool(const AssistantToolSet& tools, const std::string& name)
+{
+    return name == ASSISTANT_NEXT_STEPS_TOOL || tools.OffersHostTool(name);
+}
+
+}  // namespace
+
+bool
+AssistantToolSet::OffersHostTool(const std::string& name) const
+{
+    return std::find(host_tools.begin(), host_tools.end(), name) != host_tools.end();
+}
+
+std::vector<std::string>
+KnownAssistantHostTools(bool is_compute, const std::vector<std::string>& offered)
+{
+    const std::vector<std::string> described = DescribedTools(is_compute);
+    std::vector<std::string>       known;
+    for(const std::string& name : offered)
+    {
+        if(name != ASSISTANT_NEXT_STEPS_TOOL &&
+           std::find(described.begin(), described.end(), name) != described.end())
+        {
+            known.push_back(name);
+        }
+        else
+        {
+            spdlog::warn("Assistant host tool {} is not one a {} session can offer", name,
+                         is_compute ? "compute" : "system");
+        }
+    }
+    return known;
+}
+
+// Every tool name this session has, for telling the model when it invents one.
+std::string
+AssistantToolNameList(const AssistantToolSet& tools)
+{
+    std::ostringstream out;
+    bool               first = true;
+    for(const std::string& name : DescribedTools(tools.is_compute))
+    {
+        if(!HasTool(tools, name))
+        {
+            continue;
+        }
         if(!first)
         {
             out << ", ";
         }
         first = false;
-        out << label.name;
+        out << name;
     }
     return out.str();
 }
@@ -210,11 +263,12 @@ AssistantToolNameList(bool is_compute)
 namespace
 {
 
-// Assembles the tool schema. The descriptions here are the only instructions
-// the model gets about what each tool is for. Reads nothing but these
-// literals, which is what lets the result be built once and shared.
+// Assembles the schema of every system-trace tool. The descriptions here are the
+// only instructions the model gets about what each tool is for. A read tool's
+// description points at goto as the use for the rows it returns, so with_goto
+// drops those clauses for a front end that has no goto.
 jt::Json
-MakeAssistantToolsJson()
+MakeAssistantToolsJson(bool with_goto)
 {
     jt::Json tools;
 
@@ -255,14 +309,16 @@ MakeAssistantToolsJson()
     AddTraceParam(top_params);
     top_params["required"][0] = "category";
     AddTool(tools, 1, "top_events",
-            "Rank the hottest event names of one category, optionally narrowed to "
-            "named tracks, an explicit time window, and column filters. Uses the "
-            "same analysis tables as View > Top Events. Does not run raw SQL.\n"
-            "This is an aggregate: rows are name, Invocations, DurationTotal, "
-            "DurationAvg, DurationMin, DurationMax. It does NOT return __uuid or "
-            "__trackId, so its rows cannot be passed to goto or event_details. "
-            "Use it to find which name is worth chasing, then call "
-            "event_instances or search_events on that name to get a real event.",
+            std::string(
+                "Rank the hottest event names of one category, optionally narrowed to "
+                "named tracks, an explicit time window, and column filters. Uses the "
+                "same analysis tables as View > Top Events. Does not run raw SQL.\n"
+                "This is an aggregate: rows are name, Invocations, DurationTotal, "
+                "DurationAvg, DurationMin, DurationMax. It does NOT return __uuid or "
+                "__trackId, so its rows cannot be passed to ") +
+                (with_goto ? "goto or event_details. " : "event_details. ") +
+                "Use it to find which name is worth chasing, then call "
+                "event_instances or search_events on that name to get a real event.",
             top_params);
 
     jt::Json inst_params = ObjectParams();
@@ -285,16 +341,19 @@ MakeAssistantToolsJson()
     AddQueryParams(inst_params);
     AddTraceParam(inst_params);
     inst_params["required"][0] = "name";
-    AddTool(tools, 2, "event_instances",
-            "List individual events for one name - kernel dispatches, memory "
-            "copies/allocations, or thread (CPU) operations - with the __uuid, "
-            "__trackId and timestamps that goto needs to select one. This is how "
+    AddTool(
+        tools, 2, "event_instances",
+        std::string("List individual events for one name - kernel dispatches, memory "
+                    "copies/allocations, or thread (CPU) operations - with the __uuid, "
+                    "__trackId and timestamps ") +
+            (with_goto ? "that goto needs to select one. " : "of each. ") +
+            "This is how "
             "you get from a name in the summary to a real event. Pass the same "
             "level and id you read it at in get_summary to keep the instances "
             "in that node, device, process or thread. Searches the whole trace "
             "unless you pass start_ns/end_ns, so it finds instances wherever "
             "they ran; sort by duration to put the slowest first.",
-            inst_params);
+        inst_params);
 
     jt::Json metrics_params = ObjectParams();
     AddParam(metrics_params, "name", "string",
@@ -323,8 +382,9 @@ MakeAssistantToolsJson()
     jt::Json tracks_params = ObjectParams();
     AddTraceParam(tracks_params);
     AddTool(tools, 4, "list_tracks",
-            "List timeline tracks with ids, names, and event families. Use before goto "
-            "if you need a track_id.",
+            std::string("List timeline tracks with ids, names, and event families. ") +
+                (with_goto ? "Use before goto if you need a track_id."
+                           : "Use it when another tool needs a track_id."),
             tracks_params);
 
     jt::Json goto_params = ObjectParams();
@@ -444,10 +504,12 @@ MakeAssistantToolsJson()
     AddTraceParam(search_params);
     search_params["required"][0] = "terms";
     AddTool(tools, 10, "search_events",
-            "Search the whole trace by event name, the same as the search box in "
-            "the toolbar. Use this when you know part of a name but not which track "
-            "or when it ran. Returns matching events with track ids, timestamps, and "
-            "__uuid values you can pass to goto or event_details.",
+            std::string(
+                "Search the whole trace by event name, the same as the search box in "
+                "the toolbar. Use this when you know part of a name but not which track "
+                "or when it ran. Returns matching events with track ids, timestamps, and "
+                "__uuid values you can pass to ") +
+                (with_goto ? "goto or event_details." : "event_details."),
             search_params);
 
     jt::Json overview_params = ObjectParams();
@@ -466,8 +528,7 @@ MakeAssistantToolsJson()
             overview_params);
 
     jt::Json panel_params = ObjectParams();
-    AddParam(panel_params, "panel", "string",
-             ("Which panel: " + OptiqActions::PanelNameList()).c_str());
+    AddParam(panel_params, "panel", "string", ASSISTANT_PANEL_DESCRIPTION);
     AddParam(panel_params, "visible", "boolean",
              "true to open, false to close. Defaults to true.");
     panel_params["required"][0] = "panel";
@@ -622,7 +683,6 @@ MakeAssistantToolsJson()
             "quote these figures rather than working out your own.",
             compare_params);
 
-#ifdef ROCPROFVIS_ENABLE_SCRIPTING
     // This description is the only account the model gets of what a script may
     // use. Anything left out of it gets invented, so it names the whole surface
     // rather than summarizing it.
@@ -717,7 +777,6 @@ MakeAssistantToolsJson()
             "the traceback comes back to you naming the line: fix that line and "
             "offer it again.",
             script_params);
-#endif
 
     return tools;
 }
@@ -747,8 +806,7 @@ AddComputeScopeParams(jt::Json& params, bool with_kernel)
 // Assembles the compute-trace schema. A compute trace is a set of workloads,
 // each holding kernels with aggregate dispatch statistics and a catalogue of
 // hardware metrics - there is no timeline, so none of these tools takes a time
-// range and none returns an event. Compiled either way, but only ever built for
-// a compute turn, which a build without compute support never pins.
+// range and none returns an event.
 jt::Json
 MakeAssistantComputeToolsJson()
 {
@@ -946,26 +1004,29 @@ MakeAssistantComputeToolsJson()
 
 }  // namespace
 
-// The schema goes out with every tools-on round and never varies, so each kind
-// is assembled once instead of being rebuilt from several hundred literals on
-// the worker thread each time. Function-local static initialisation is
-// thread-safe, and the caller still gets its own copy to put in the request
-// body.
+// Described in full and then cut to what this session has, so a session with
+// every tool gets them in the order they are written above.
 jt::Json
-BuildAssistantToolsJson(bool is_compute)
+BuildAssistantToolsJson(const AssistantToolSet& tools)
 {
-    if(is_compute)
+    jt::Json described = tools.is_compute
+                             ? MakeAssistantComputeToolsJson()
+                             : MakeAssistantToolsJson(tools.OffersHostTool("goto"));
+    jt::Json kept;
+    kept.setArray();
+    size_t count = 0;
+    for(jt::Json& tool : described.getArray())
     {
-        static const jt::Json compute_tools = MakeAssistantComputeToolsJson();
-        return compute_tools;
+        if(HasTool(tools, tool["function"]["name"].getString()))
+        {
+            kept[count++] = tool;
+        }
     }
-    static const jt::Json tools = MakeAssistantToolsJson();
-    return tools;
+    return kept;
 }
 
-// The line the panel shows under the transcript while a tool runs. Searches
-// both sets: the panel labels whatever the model called, and a name means the
-// same thing whichever trace is in front.
+// Searches both sets: a front end labels whatever the model called, and a name
+// means the same thing whichever kind of trace it is about.
 std::string
 AssistantToolStatusLabel(const std::string& tool_name)
 {
@@ -986,5 +1047,5 @@ AssistantToolStatusLabel(const std::string& tool_name)
     return "Using " + tool_name + "...";
 }
 
-}  // namespace View
+}  // namespace Controller
 }  // namespace RocProfVis

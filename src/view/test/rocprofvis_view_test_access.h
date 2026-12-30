@@ -1009,7 +1009,7 @@ struct AssistantPanelTestPeer
     {
         const std::string previous = v.m_turn_project_id;
         v.m_turn_project_id = project_id;
-        v.m_phase = AssistantPanel::Phase::kHttpWait;
+        v.m_phase = AssistantPanel::Phase::kEngineWait;
         return previous;
     }
     void EndScrollTestTurn(const std::string& previous_project_id)
@@ -1038,6 +1038,32 @@ struct AssistantPanelTestPeer
         v.m_conversations.erase(project_id);
     }
     const std::string& ViewProjectId() const { return v.m_view_project_id; }
+
+    bool Busy() const { return v.Busy(); }
+    // What a trace's transcript shows last, or empty when it shows nothing.
+    std::string LastLine(const std::string& project_id) const
+    {
+        const auto it = v.m_conversations.find(project_id);
+        return it == v.m_conversations.end() || it->second->lines.empty()
+                   ? std::string()
+                   : it->second->lines.back().text;
+    }
+    // Whether the transcript drew an activity strip.
+    bool HasChart(const std::string& project_id) const
+    {
+        const auto it = v.m_conversations.find(project_id);
+        return it != v.m_conversations.end() &&
+               std::any_of(it->second->lines.begin(), it->second->lines.end(),
+                           [](const AssistantPanel::ChatLine& line) {
+                               return line.speaker == AssistantPanel::Speaker::kChart;
+                           });
+    }
+    std::vector<std::string> NextSteps(const std::string& project_id) const
+    {
+        const auto it = v.m_conversations.find(project_id);
+        return it == v.m_conversations.end() ? std::vector<std::string>()
+                                             : it->second->next_steps;
+    }
 };
 
 struct TraceLinkStoreTestPeer

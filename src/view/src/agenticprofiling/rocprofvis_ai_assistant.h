@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "rocprofvis_ai_client.h"
+#include "rocprofvis_ai_engine.h"
 #include "rocprofvis_ai_tools.h"
 #include "rocprofvis_event_manager.h"
 #include "rocprofvis_widget.h"
@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -26,6 +25,11 @@ class MarkdownView;
 
 enum class Colors;
 
+/*
+ * The Ask Optiq dock. The conversation with the model and the turn that answers
+ * a question run in the controller, behind AssistantSession. The panel asks,
+ * draws what came of it, and runs the tools the engine asks for in between.
+ */
 class AssistantPanel : public RocWidget
 {
 public:
@@ -39,8 +43,8 @@ public:
     // AppWindow can lay out the main view against it.
     float DockedWidth() const;
 
-    // Drives the turn forward. The only place tools run, so a tool can never
-    // reorder panels in the middle of the frame that draws them.
+    // Follows the turn. The only place tools run, so a tool can never reorder
+    // panels in the middle of the frame that draws them.
     void Update() override;
 
     // Renders as a docked column, called by AppWindow inside the main window.
@@ -69,7 +73,10 @@ private:
     enum class Phase
     {
         kIdle,
-        kHttpWait,
+        // The engine is working on the turn.
+        kEngineWait,
+        // A read is in flight: for the tool the engine asked for, or for the
+        // summary a question waits on before it is asked.
         kToolWait
     };
 
@@ -100,16 +107,12 @@ private:
         // Parallel to lines. Text rows create one; charts do not. Cleared with
         // the transcript so a new conversation does not keep an old highlight.
         std::vector<std::unique_ptr<MarkdownView>> message_views;
-        std::vector<AssistantMessage>              messages;
-        // Clickable follow-ups from offer_next_steps, set with the answer they
+        // The same conversation as the model has it. Null until it is needed.
+        std::unique_ptr<AssistantSession> session;
+        // Clickable follow-ups the model offered, set with the answer they
         // follow. Cleared on a new turn.
         std::vector<std::string> next_steps;
         std::string              input;
-        // Whether messages already carry this trace's briefing.
-        bool briefed = false;
-        // The linked-trace block the model was last given, so a change is
-        // announced on the next turn instead of leaving it an outdated list.
-        std::string links_announced;
         // Where the transcript is headed when it is next drawn: the bottom, for
         // activity that is not an answer, or the first line of an answer. Kept
         // here because a turn can write to a trace that is not on screen.
@@ -120,17 +123,17 @@ private:
         // then, so the pin has to outlast the frame that asked for it.
         uint32_t scroll_settle_frames = 0;
         size_t   scroll_target_line   = 0;
+    };
 
-        // Token counts the endpoint reported for this trace's conversation.
-        // Kept across the end of a turn and cleared with the conversation.
-        bool usage_reported            = false;
-        int  last_prompt_tokens        = 0;
-        int  last_completion_tokens    = 0;
-        bool last_cached_known         = false;
-        int  last_cached_tokens        = 0;
-        int  session_prompt_tokens     = 0;
-        int  session_completion_tokens = 0;
-        int  session_rounds            = 0;
+    // The tool call the engine is waiting on, and what its reply will say.
+    struct HostTool
+    {
+        AssistantHostCall call;
+        // The engine's line for the tool, shown when it has none of its own.
+        std::string status;
+        // Cleared by any run of the tool that left something to react to.
+        bool settled   = true;
+        bool skip_rest = false;
     };
 
     // One tool parked until the fetches behind it land.
@@ -146,12 +149,11 @@ private:
         // This turn started the request ids, so it may cancel them when it
         // ends, or when a read that holds a slot outlives its deadline.
         bool owns_requests = false;
-        // The summary preload, which has no tool call to answer and resumes the
-        // queued turn instead.
+        // The summary preload, which has no tool call to answer and asks the
+        // queued question instead.
         bool                  warmup = false;
         std::vector<uint64_t> request_ids;
         AssistantFetchState   fetch;
-        std::string           tool_name;
         std::string           prefix;
         // What the slow-wait counter is appended to: the tool's own status
         // line when it gave one.
@@ -167,16 +169,6 @@ private:
         // The user pressed Run on the script this waits on, which restarted
         // the clock: reading it and running it are two waits.
         bool script_running = false;
-    };
-
-    // A cancelled HTTP call reaped from Update() instead of joined in the tab
-    // close / Clear event that cancelled it. std::future from std::async waits
-    // in its destructor, which would otherwise freeze the UI on a slow socket.
-    struct AbandonedRequest
-    {
-        std::shared_ptr<AssistantChatCall> call;
-        std::future<void>                  cancel;
-        std::future<AssistantChatResult>   result;
     };
 
     // ModelNameWidth()'s last measurement, with the list revision, face, and
@@ -197,8 +189,8 @@ private:
     // The conversation the turn writes to, and the one on screen.
     Conversation& TurnConversation();
     Conversation& ViewConversation();
-    // Forgets what the model was told, keeping the transcript on screen.
-    void ResetHistory(Conversation& conversation);
+    // The engine's side of an open trace's conversation, made on first use.
+    AssistantSession& SessionFor(const std::string& project_id);
     void HandleTabClosed(const std::string& project_id);
     // A summary finished on some trace. Recorded only when this turn is parked
     // on that trace's summary, whoever started the request.
@@ -262,64 +254,45 @@ private:
     void WithdrawScriptOffer();
     // Cancels the requests the parked tool started itself.
     void CancelOwnedFetch();
-    // Non-blocking cancellation for a UI action. The future is reaped later.
-    void AbandonPendingRequest();
-    void ReapAbandonedRequests();
-    // Blocking cancellation for final panel destruction only.
-    void CancelPendingRequest();
-    void StartHttpRequest();
+    // Hands the question to the engine, with what the trace holds right now.
+    void AskEngine(const std::string& question);
+    // Runs the tool the engine is waiting on, or shows how the turn ended.
+    void PollEngine();
+    void ShowAnswer(const AssistantAnswer& answer);
+    void ShowFailure(const std::string& error);
     void PollToolFetch();
-    void HandleHttpResult(const AssistantChatResult& result);
-    void BeginToolQueue(const std::vector<AssistantToolCall>& calls,
-                        const std::string&                    assistant_text);
-    void RunNextTool();
-    // Spends one extra round on the answer, with tools off so the model writes
-    // prose instead of reaching for another call.
-    void BeginFinalAnswer();
-    void BeginFetchWait(const AssistantToolStartResult& started,
-                        const std::string& tool_name, bool warmup);
-    void FinishCurrentTool(const std::string& content);
-    void AppendToolReply(const AssistantToolCall& call, const std::string& content);
-    void ContinueAfterTools();
-    void BeginQueuedTurn();
+    void RunHostTool();
+    void BeginFetchWait(const AssistantToolStartResult& started, bool warmup);
+    void FinishHostTool(const std::string& content);
     bool TryStartSummaryWarmup(const std::string& question);
     bool AnyFetchPending(const AssistantToolContext& context) const;
-    // Makes the trace on screen the one this turn is about, together with its
-    // kind, which picks the prompt body and the tool schema.
-    void PinTurnTrace();
     // What the tools may touch on the trace the turn is pinned to.
     AssistantToolContext MakeToolContext() const;
     // The context a tool call runs under: the trace's, with the turn's limits.
     AssistantToolContext MakeToolCallContext(const std::string& project_id);
     std::string          CurrentProjectId() const;
-    std::string BuildUserPrompt(const std::string& question, bool include_briefing);
-    bool                 NeedsBriefing();
-    void                 TrimConversation();
     bool                 Busy() const;
-    // Records a usage object from a completed response. Ignored when the
-    // endpoint sent none.
-    void NoteTokenUsage(const AssistantChatResult& result);
-    void ClearTokenUsage(Conversation& conversation);
 
-    // The conversation as the history trimmer budgets it, plus the standing
-    // prompt and tool schema that ride along with every request. The pill
-    // draws the first against its budget and reports the overhead apart, so
+    // The conversation on screen against the size it is held to, plus the
+    // standing prompt and tool schema that ride along with every request. The
+    // pill draws the first against its budget and reports the overhead apart, so
     // an empty chat reads as empty. Tokens are characters over four.
     struct ContextLoad
     {
-        size_t history_chars         = 0;
-        size_t history_budget_chars  = 0;
-        size_t history_tokens        = 0;
-        size_t history_budget_tokens = 0;
-        size_t overhead_tokens       = 0;
+        size_t         history_chars         = 0;
+        size_t         history_budget_chars  = 0;
+        size_t         history_tokens        = 0;
+        size_t         history_budget_tokens = 0;
+        size_t         overhead_tokens       = 0;
+        bool           empty                 = true;
+        AssistantUsage usage;
     };
-    ContextLoad MeasureContext() const;
+    ContextLoad MeasureContext();
 #ifdef ROCPROFVIS_DEVELOPER_MODE
     // Hover card for the context pill. Release builds do not show it.
-    void        RenderContextTooltip(const Conversation& conversation,
-                                     const ContextLoad& load, float fill,
-                                     const std::string& model,
-                                     const std::string& endpoint) const;
+    void RenderContextTooltip(const ContextLoad& load, float fill,
+                              const std::string& model,
+                              const std::string& endpoint) const;
 #endif
 
     static AssistantPanel* s_instance;
@@ -341,53 +314,30 @@ private:
     // the one the user just left.
     std::string m_view_project_id;
 
-    std::string                    m_queued_question;
-    std::vector<AssistantToolCall> m_pending_calls;
-    size_t                         m_next_call_index;
-    uint32_t                       m_tool_round;
-    // Set for the write-up round, which goes out without tools so the model
-    // writes up what it gathered. A spent tool budget forces the same round.
-    bool     m_force_final;
-    // A trace switch ends this batch. Every remaining call still gets a tool
-    // reply, but none of its body runs against a tab that has not switched yet.
-    bool m_stop_tool_queue;
-    // Whether the batch offered next steps, and whether everything else in it
-    // was an action carried out as asked. Both true: the write-up comes next.
-    bool m_batch_offered_steps;
-    bool m_batch_settled;
+    std::string m_queued_question;
+    HostTool    m_host_tool;
     // Keeps contention retries on the first wait's timeout deadline.
     uint32_t m_fetch_retries;
     // The trace the turn belongs to. Its tools read this trace and its replies
     // go to this trace's conversation, whichever tab is in front while it runs.
-    // Moves only through PinTurnTrace.
+    // Moves only when a question is asked.
     std::string m_turn_project_id;
     // Manual scrolling on the turn's own transcript pauses activity follow
     // until the turn ends, even if the user switches traces in the meantime.
     bool m_turn_activity_scroll_paused = false;
-    // Which kind of trace that is, which picks the prompt body and the tool
-    // schema. Pinned with the project rather than read per round, so the schema
-    // a round goes out with always matches the tools the dispatcher will run
-    // for it.
-    bool m_turn_is_compute;
-    // The endpoint, model, and key are pinned with the turn too. Preferences
-    // may change while tools run, but every round in one answer must go to the
-    // same host and model. Empty between turns.
+    // The endpoint, model, and key the question goes out with. Preferences may
+    // change while it waits on the summary, so they are taken when it is asked.
+    // The engine keeps its own from then on, and the key is wiped here.
     std::string m_turn_endpoint_url;
     std::string m_turn_model;
     std::string m_turn_api_token;
+    bool        m_turn_explains_view;
     // What this turn's tools have used up, handed to them with each call.
     AssistantTurnLimits m_turn_limits;
     FetchWait           m_fetch_wait;
-    // The follow-ups this turn's offer_next_steps chose, held back until the
-    // answer is written so the buttons never sit under a turn still running.
-    std::vector<std::string> m_turn_next_steps;
 
     EventManager::SubscriptionToken m_tab_closed_token;
     EventManager::SubscriptionToken m_summary_event_token;
-
-    std::shared_ptr<AssistantChatCall> m_call;
-    std::future<AssistantChatResult>   m_pending;
-    std::vector<AbandonedRequest>      m_abandoned;
 
     AssistantModelCatalog m_model_catalog;
     // The name being typed in the header's model editor. Saved when the edit

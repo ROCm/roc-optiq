@@ -7,8 +7,8 @@
 // for the ones that read a system trace and a compute workload, and
 // rocprofvis_ai_script_tools.cpp for analysis scripts. Each of those owns its
 // own handler table, so this file never has to be edited to add a tool - only
-// the table in the file the body went into, and the matching schema entry in
-// rocprofvis_ai_tool_schema.cpp.
+// the table in the file the body went into, and the engine's description of the
+// tool in rocprofvis_controller_assistant_tool_schema.cpp.
 #include "rocprofvis_ai_tools_internal.h"
 
 #include <cctype>
@@ -26,7 +26,6 @@
 
 #include "model/rocprofvis_timeline_model.h"
 #include "model/rocprofvis_trace_data_model.h"
-#include "rocprofvis_ai_tool_schema.h"
 #include "rocprofvis_appwindow.h"
 #include "rocprofvis_core_string_utils.h"
 #include "rocprofvis_data_provider.h"
@@ -49,10 +48,6 @@ namespace
 // are ignored anyway, so refusing outright is both cheaper and more honest than
 // silently reading the first few of a million.
 constexpr size_t ASSISTANT_MAX_ARRAY_ENTRIES = 256;
-
-// The one tool that runs without a trace, since it only puts buttons under the
-// chat.
-constexpr const char* ASSISTANT_NEXT_STEPS_TOOL = "offer_next_steps";
 
 // The read tool that names its second trace with its own "with" argument, so a
 // trace argument on it would be ambiguous.
@@ -87,40 +82,46 @@ ParseArgsObject(const std::string& arguments_json, bool& ok_out)
     return parsed.second;
 }
 
-// Looks a tool up in the handler tables of one trace kind. Null when none has
-// it. The UI tools are searched first: they are the cheap ones, and none of them
-// shares a name with a query.
+struct FamilyTable
+{
+    ToolFamily         family;
+    AssistantToolTable table;
+};
+
+// The handler tables of one trace kind. The UI tools come first: they are the
+// cheap ones to find, and none of them shares a name with a query.
 //
-// The two kinds have disjoint tool sets, and the schema the model was sent
-// matches the kind of the trace the turn is about. Searching only that set is
-// what makes a name from the other kind come back as unknown rather than
-// running against a model that holds nothing: a compute trace still has a
-// TraceDataModel, it is simply empty, so a system data tool would answer
-// confidently that there are no tracks and no events.
+// The two kinds have disjoint tool sets, and the model is told about the ones
+// that match the trace the turn is about. Searching only that set is what makes
+// a name from the other kind come back as unknown rather than running against a
+// model that holds nothing: a compute trace still has a TraceDataModel, it is
+// simply empty, so a system data tool would answer confidently that there are
+// no tracks and no events.
+std::vector<FamilyTable>
+ToolTables(bool is_compute)
+{
+    if(is_compute)
+    {
+        return { { ToolFamily::kUi, GetAssistantSharedUiToolHandlers() },
+                 { ToolFamily::kData, GetAssistantComputeToolHandlers() } };
+    }
+    return { { ToolFamily::kUi, GetAssistantUiToolHandlers() },
+             { ToolFamily::kData, GetAssistantDataToolHandlers() },
+             { ToolFamily::kScript, GetAssistantScriptToolHandlers() } };
+}
+
+// Null when no table of this trace kind has the tool.
 const AssistantToolEntry*
 FindTool(const std::string& tool_name, bool is_compute, ToolFamily& family_out)
 {
-    const AssistantToolTable system_tables[]    = { GetAssistantUiToolHandlers(),
-                                                    GetAssistantDataToolHandlers(),
-                                                    GetAssistantScriptToolHandlers() };
-    const ToolFamily         system_families[]  = { ToolFamily::kUi, ToolFamily::kData,
-                                                    ToolFamily::kScript };
-    const AssistantToolTable compute_tables[]   = { GetAssistantSharedUiToolHandlers(),
-                                                    GetAssistantComputeToolHandlers() };
-    const ToolFamily         compute_families[] = { ToolFamily::kUi, ToolFamily::kData };
-
-    const AssistantToolTable* tables   = is_compute ? compute_tables : system_tables;
-    const ToolFamily*         families = is_compute ? compute_families : system_families;
-    const size_t count = is_compute ? sizeof(compute_tables) / sizeof(compute_tables[0])
-                                    : sizeof(system_tables) / sizeof(system_tables[0]);
-    for(size_t t = 0; t < count; ++t)
+    for(const FamilyTable& tools : ToolTables(is_compute))
     {
-        for(size_t i = 0; i < tables[t].count; ++i)
+        for(size_t i = 0; i < tools.table.count; ++i)
         {
-            if(tool_name == tables[t].entries[i].name)
+            if(tool_name == tools.table.entries[i].name)
             {
-                family_out = families[t];
-                return &tables[t].entries[i];
+                family_out = tools.family;
+                return &tools.table.entries[i];
             }
         }
     }
@@ -573,6 +574,20 @@ LinkedTraceProblem(const AssistantToolContext& linked, const TraceLink& link)
     return std::string();
 }
 
+std::vector<std::string>
+AssistantHostToolNames(bool is_compute)
+{
+    std::vector<std::string> names;
+    for(const FamilyTable& tools : ToolTables(is_compute))
+    {
+        for(size_t i = 0; i < tools.table.count; ++i)
+        {
+            names.push_back(tools.table.entries[i].name);
+        }
+    }
+    return names;
+}
+
 // Dispatches one named tool call, returning either a finished result or a
 // pending fetch the panel polls until the rows land.
 AssistantToolStartResult
@@ -589,10 +604,9 @@ StartAssistantTool(const AssistantToolContext& context, const std::string& tool_
     }
 
 #ifndef ROCPROFVIS_ENABLE_AGENTIC_COMPUTE
-    // Reject a compute turn before looking up its tools. Their schema names are
-    // still compiled in, but their handlers are stubs in this build, so lookup
-    // first would misleadingly call them unknown while listing them as available.
-    if(context.is_compute && tool_name != ASSISTANT_NEXT_STEPS_TOOL)
+    // Reject a compute trace before looking up its tools. This build has no
+    // bodies for them, so a lookup would only call each one unknown.
+    if(context.is_compute)
     {
         return DoneResult(
             "This is a compute trace, and this build of Ask Optiq reads system "
@@ -605,16 +619,9 @@ StartAssistantTool(const AssistantToolContext& context, const std::string& tool_
     const AssistantToolEntry* entry  = FindTool(tool_name, context.is_compute, family);
     if(entry == nullptr)
     {
-        return DoneResult("Unknown tool \"" + tool_name + "\". Available tools: " +
-                              AssistantToolNameList(context.is_compute) + ".",
-                          "Unknown tool");
-    }
-
-    // Next-step buttons are a UI side-effect, so they are the one tool that
-    // does not need an open trace.
-    if(tool_name == ASSISTANT_NEXT_STEPS_TOOL)
-    {
-        return entry->handler(context, args, tool_name);
+        // Not expected: the engine passes on only the tools it was offered, and
+        // those came from these tables.
+        return DoneResult("Unknown tool \"" + tool_name + "\".", "Unknown tool");
     }
 
     const std::string trace_ref = JsonUtils::GetString(args, "trace", "");

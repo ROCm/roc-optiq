@@ -96,7 +96,7 @@ The **System Topology View** displays a hierarchical representation of the hardw
 
 .. note::
 
-   Use **Edit** > **Preferences** > **Display Settings** to show or hide the |eye| and |scroll| icons. See :ref:`change-settings`.
+   Use **Edit** > **Preferences** > **Display** > **Compact topology sidebar** to show or hide the |eye| and |scroll| icons. See :ref:`change-settings`.
 
 ROCm Optiq displays ROCm events in both Stream view and Queue view simultaneously: 
 

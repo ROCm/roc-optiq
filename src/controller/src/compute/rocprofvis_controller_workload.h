@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,6 +30,11 @@ public:
 
     uint64_t GetId() const;
     WorkloadSourceSampling& GetSourceSampling();
+    // Adds the uuids of the metrics in a category, or only those in one of its
+    // tables, or only that table's entry.
+    void CollectMetricUuids(uint32_t category_id, const std::optional<uint32_t>& table_id,
+                            const std::optional<uint32_t>& entry_id,
+                            std::set<uint64_t>&            uuids) const;
 
     rocprofvis_controller_object_type_t GetType(void) final;
 
@@ -52,6 +59,9 @@ private:
         std::vector<std::string> values;
     };
     struct MetricDefinition {
+        uint64_t uuid = 0;
+        size_t id_idx = 0;
+        size_t library_id_idx = 0;
         uint32_t category_id = 0;
         uint32_t table_id = 0;
         uint32_t entry_id = 0;

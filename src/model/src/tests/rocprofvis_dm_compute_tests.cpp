@@ -217,7 +217,6 @@ TEST_CASE("Compute query builders validate kernel IDs", "[compute-query]")
     using KernelQueryBuilder = decltype(&ComputeQueryFactory::GetComputeKernelSourceFiles);
     constexpr KernelQueryBuilder kernel_query_builders[] = {
         &ComputeQueryFactory::GetComputeKernelRooflineIntensities,
-        &ComputeQueryFactory::GetComputeKernelMetricCategoriesList,
         &ComputeQueryFactory::GetComputeKernelSourceFiles,
         &ComputeQueryFactory::GetComputeKernelSymbols,
         &ComputeQueryFactory::GetComputeKernelCodeObjects,
@@ -238,7 +237,7 @@ TEST_CASE("Compute query builders validate kernel IDs", "[compute-query]")
         CAPTURE(invalid_id);
         rocprofvis_db_compute_param_t params[] = {
             { kRPVComputeParamKernelId, invalid_id },
-            { kRPVComputeParamMetricId, "Arithmetic" },
+            { kRPVComputeParamMetricId, "compute.salu_util" },
         };
         std::string query;
         for(KernelQueryBuilder build_query : kernel_query_builders)
@@ -246,8 +245,6 @@ TEST_CASE("Compute query builders validate kernel IDs", "[compute-query]")
             CHECK((factory.*build_query)(1, params, query) ==
                   kRocProfVisDmResultInvalidParameter);
         }
-        CHECK(factory.GetComputeMetricCategoryTablesList(2, params, query) ==
-              kRocProfVisDmResultInvalidParameter);
         CHECK(factory.GetComputeMetricValues(2, params, query) ==
               kRocProfVisDmResultInvalidParameter);
         CHECK(query.empty());
@@ -273,9 +270,11 @@ struct RocProfVisDMFixture
         std::string                                     id;
         std::string                                     name;
         std::vector<std::string>                        kernel_uuids;
-        std::set<std::string>                           metric_prefixes;
-        std::vector<std::string>                        full_metric_ids;
-        std::map<std::string, std::vector<std::string>> prefix_value_names;
+        // Metric uuids by "table name / sub table name", and the tables' value names.
+        std::map<std::string, std::vector<std::string>> table_metric_uuids;
+        std::map<std::string, std::vector<std::string>> table_value_names;
+        // One metric's id.
+        std::string metric_id;
     };
 
     mutable rocprofvis_dm_trace_t     m_trace = nullptr;
@@ -623,13 +622,11 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                      row[result.columns.at(kRPVComputeColumnMetadataSchemaVersion)]);
     }
 
-    // Fetches the metric catalog for each workload. Builds unique metric prefixes
-    // (tableId.subTableId) and full metric IDs from the parsed category, table, and
-    // entry components. Asserts that entry_id is the trailing metric_id component
-    // rather than the row index — SQLite serves this query from UNIQUE(workload_id,
-    // metric_id), which orders "3.1.10" before "3.1.2".
+    // Fetches the metric catalog for each workload. Metrics are
+    // grouped by their table names and addressed by uuid; metric ids are opaque.
+    // Rows must come in uuid order, which is the order the tables list them in.
     // Fixture Reads:  m_db, m_trace, m_workloads[].id
-    // Fixture Writes: m_workloads[].metric_prefixes, m_workloads[].full_metric_ids
+    // Fixture Writes: m_workloads[].table_metric_uuids, m_workloads[].metric_id
     SECTION("Fetch Workload Metrics Definition")
     {
         PrintHeader("Fetch workload metrics definition");
@@ -648,52 +645,46 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
             ComputeQueryResult metrics = ParseComputeQueryResult(m_trace, table_id);
 
             REQUIRE(metrics.columns.count(kRPVComputeColumnMetricName) > 0);
-            REQUIRE(metrics.columns.count(kRPVComputeColumnTableId) > 0);
-            REQUIRE(metrics.columns.count(kRPVComputeColumnSubTableId) > 0);
-            REQUIRE(metrics.columns.count(kRPVComputeColumnEntryId) > 0);
+            for(rocprofvis_db_compute_column_enum_t column :
+                { kRPVComputeColumnMetricUuid, kRPVComputeColumnMetricId,
+                  kRPVComputeColumnMetricLibraryId, kRPVComputeColumnMetricTableName,
+                  kRPVComputeColumnMetricSubTableName })
+            {
+                CAPTURE(column);
+                REQUIRE(metrics.columns.count(column) > 0);
+            }
+            REQUIRE(!metrics.rows.empty());
 
-            int table_id_col     = metrics.columns.at(kRPVComputeColumnTableId);
-            int sub_table_id_col = metrics.columns.at(kRPVComputeColumnSubTableId);
-            int entry_id_col     = metrics.columns.at(kRPVComputeColumnEntryId);
-
-            std::map<std::string, std::set<std::string>> prefix_entry_ids;
-            bool saw_salu = false;
+            uint64_t last_uuid = 0;
             for(size_t i = 0; i < metrics.rows.size(); i++)
             {
-                const std::string& name =
-                    metrics.rows[i][metrics.columns.at(kRPVComputeColumnMetricName)];
-                const std::string& tid      = metrics.rows[i][table_id_col];
-                const std::string& stid     = metrics.rows[i][sub_table_id_col];
-                const std::string& entry_id = metrics.rows[i][entry_id_col];
+                const std::vector<std::string>& row = metrics.rows[i];
+                const std::string& name = row[metrics.columns.at(kRPVComputeColumnMetricName)];
+                const std::string& uuid = row[metrics.columns.at(kRPVComputeColumnMetricUuid)];
+                const std::string& metric_id =
+                    row[metrics.columns.at(kRPVComputeColumnMetricId)];
+                const std::string table =
+                    row[metrics.columns.at(kRPVComputeColumnMetricTableName)] + " / " +
+                    row[metrics.columns.at(kRPVComputeColumnMetricSubTableName)];
                 REQUIRE(!name.empty());
-                spdlog::info("  Metric {}: name={}, tableId={}, subTableId={}, entryId={}",
-                             i, name, tid, stid, entry_id);
+                REQUIRE(!metric_id.empty());
+                REQUIRE(!uuid.empty());
+                REQUIRE(uuid.find_first_not_of("0123456789") == std::string::npos);
+                const uint64_t uuid_value = std::stoull(uuid);
+                REQUIRE((i == 0 || uuid_value > last_uuid));
+                last_uuid = uuid_value;
+                spdlog::info("  Metric {}: name={}, uuid={}, id={}, table={}", i, name, uuid,
+                             metric_id, table);
 
-                if(!tid.empty() && !stid.empty())
-                {
-                    REQUIRE(!entry_id.empty());
-                    REQUIRE(entry_id.find_first_not_of("0123456789") ==
-                            std::string::npos);
-
-                    std::string prefix = tid + "." + stid;
-                    REQUIRE(prefix_entry_ids[prefix].insert(entry_id).second);
-                    workload.metric_prefixes.insert(prefix);
-                    workload.full_metric_ids.push_back(prefix + "." + entry_id);
-
-                    if(name == "SALU" && prefix == "3.1")
-                    {
-                        saw_salu = true;
-                        REQUIRE(entry_id == "2");
-                    }
-                }
+                workload.table_metric_uuids[table].push_back(uuid);
+                workload.metric_id = metric_id;
             }
-            REQUIRE(saw_salu);
         }
     }
 
-    // Queries distinct metric value names for each workload's metric prefixes.
-    // Fixture Reads:  m_db, m_trace, m_workloads[].id, m_workloads[].metric_prefixes
-    // Fixture Writes: m_workloads[].prefix_value_names
+    // Queries distinct metric value names for each workload's metric tables.
+    // Fixture Reads:  m_db, m_trace, m_workloads[].id, m_workloads[].table_metric_uuids
+    // Fixture Writes: m_workloads[].table_value_names
     SECTION("Fetch Workload Metric Value Names")
     {
         PrintHeader("Fetch workload metric value names");
@@ -704,16 +695,21 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         {
             WorkloadInfo& workload = m_workloads[w];
 
-            for(const std::string& metric_prefix : workload.metric_prefixes)
+            for(const std::pair<const std::string, std::vector<std::string>>& table :
+                workload.table_metric_uuids)
             {
-                spdlog::info("Value names for workload={} metric={}", workload.id,
-                             metric_prefix);
+                spdlog::info("Value names for workload={} table={}", workload.id,
+                             table.first);
+                std::vector<std::pair<rocprofvis_db_compute_param_enum_t, std::string>>
+                    args = { { kRPVComputeParamWorkloadId, workload.id } };
+                for(const std::string& uuid : table.second)
+                {
+                    args.push_back({ kRPVComputeParamMetricUuid, uuid });
+                }
 
                 dm_result =
                     ExecuteComputeQuery(m_db, kRPVComputeFetchWorkloadMetricValueNames,
-                                        { { kRPVComputeParamWorkloadId, workload.id },
-                                          { kRPVComputeParamMetricId, metric_prefix } },
-                                        table_id);
+                                        args, table_id);
                 REQUIRE(kRocProfVisDmResultSuccess == dm_result);
                 ComputeQueryResult value_names =
                     ParseComputeQueryResult(m_trace, table_id);
@@ -724,7 +720,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                     const std::string& name = value_names.rows[i][value_names.columns.at(
                         kRPVComputeColumnMetricValueName)];
                     spdlog::info("  Value name {}: {}", i, name);
-                    workload.prefix_value_names[metric_prefix].push_back(name);
+                    workload.table_value_names[table.first].push_back(name);
                 }
             }
         }
@@ -733,7 +729,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         dm_result = ExecuteComputeQuery(
             m_db, kRPVComputeFetchWorkloadMetricValueNames,
             { { kRPVComputeParamWorkloadId, missing_id },
-              { kRPVComputeParamMetricId, missing_id } },
+              { kRPVComputeParamMetricUuid, missing_id } },
             table_id);
         REQUIRE(kRocProfVisDmResultSuccess == dm_result);
         ComputeQueryResult missing_value_names =
@@ -743,12 +739,32 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         dm_result = ExecuteComputeQuery(
             m_db, kRPVComputeFetchMetricValuesByWorkload,
             { { kRPVComputeParamWorkloadId, missing_id },
-              { kRPVComputeParamMetricId, missing_id } },
+              { kRPVComputeParamMetricUuid, missing_id } },
             table_id);
         if(kRocProfVisDmResultNotSupported != dm_result)
         {
             REQUIRE(kRocProfVisDmResultInvalidParameter == dm_result);
         }
+
+        // A metric is also found by its id, taken whole whatever its form.
+        const WorkloadInfo& workload = m_workloads.front();
+        auto fetch_by_id = [&](const std::string& metric_id) {
+            REQUIRE(kRocProfVisDmResultSuccess ==
+                    ExecuteComputeQuery(m_db, kRPVComputeFetchWorkloadMetricValueNames,
+                                        { { kRPVComputeParamWorkloadId, workload.id },
+                                          { kRPVComputeParamMetricId, metric_id } },
+                                        table_id));
+            return ParseComputeQueryResult(m_trace, table_id).rows.size();
+        };
+        CHECK(fetch_by_id(workload.metric_id) > 0);
+        const size_t last_dot = workload.metric_id.rfind('.');
+        if(last_dot != std::string::npos)
+        {
+            // Not a prefix: the table's part of a positional id is no metric.
+            CHECK(fetch_by_id(workload.metric_id.substr(0, last_dot)) == 0);
+        }
+        CHECK(fetch_by_id("compute.no_such_metric") == 0);
+        CHECK(fetch_by_id("x' OR '1'='1") == 0);
     }
 
     // Fetches the top kernels for each workload, storing their UUIDs in the fixture.
@@ -863,9 +879,9 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         }
     }
 
-    // Fetches per-kernel aggregated metric values for all kernels and metric prefixes.
+    // Fetches per-kernel aggregated metric values for all kernels and metrics.
     // Fixture Reads: m_db, m_trace, m_workloads[].id, m_workloads[].kernel_uuids,
-    //        m_workloads[].metric_prefixes
+    //        m_workloads[].table_metric_uuids
     SECTION("Fetch Kernel Metric Values")
     {
         PrintHeader("Fetch kernel metric values");
@@ -876,7 +892,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         {
             const WorkloadInfo& workload = m_workloads[w];
 
-            if(!workload.kernel_uuids.empty() && !workload.metric_prefixes.empty())
+            if(!workload.kernel_uuids.empty() && !workload.table_metric_uuids.empty())
             {
                 std::vector<std::pair<rocprofvis_db_compute_param_enum_t, std::string>>
                     args;
@@ -884,9 +900,13 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
                 {
                     args.push_back({ kRPVComputeParamKernelId, uuid });
                 }
-                for(const std::string& prefix : workload.metric_prefixes)
+                for(const std::pair<const std::string, std::vector<std::string>>& table :
+                    workload.table_metric_uuids)
                 {
-                    args.push_back({ kRPVComputeParamMetricId, prefix });
+                    for(const std::string& uuid : table.second)
+                    {
+                        args.push_back({ kRPVComputeParamMetricUuid, uuid });
+                    }
                 }
 
                 spdlog::info("Metric values for workload {}", workload.id);
@@ -915,9 +935,9 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         }
     }
 
-    // Fetches per-workload aggregated metric values for all metric prefixes.
+    // Fetches per-workload aggregated metric values for all metrics.
     // Falls back gracefully if the DB version does not support this query.
-    // Fixture Reads: m_db, m_trace, m_workloads[].id, m_workloads[].metric_prefixes
+    // Fixture Reads: m_db, m_trace, m_workloads[].id, m_workloads[].table_metric_uuids
     SECTION("Fetch Workload Metric Values")
     {
         PrintHeader("Fetch workload metric values");
@@ -928,14 +948,18 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         {
             const WorkloadInfo& workload = m_workloads[w];
 
-            if(!workload.metric_prefixes.empty())
+            if(!workload.table_metric_uuids.empty())
             {
                 std::vector<std::pair<rocprofvis_db_compute_param_enum_t, std::string>>
                     args;
                 args.push_back({ kRPVComputeParamWorkloadId, workload.id });
-                for(const std::string& prefix : workload.metric_prefixes)
+                for(const std::pair<const std::string, std::vector<std::string>>& table :
+                    workload.table_metric_uuids)
                 {
-                    args.push_back({ kRPVComputeParamMetricId, prefix });
+                    for(const std::string& uuid : table.second)
+                    {
+                        args.push_back({ kRPVComputeParamMetricUuid, uuid });
+                    }
                 }
 
                 spdlog::info("Metric values by workload {}", workload.id);
@@ -1009,14 +1033,14 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
             table_id);
         REQUIRE(kRocProfVisDmResultInvalidParameter == dm_result);
 
-        if(!workload_it->metric_prefixes.empty())
+        if(!workload_it->table_metric_uuids.empty())
         {
-            const std::string& existing_metric_id =
-                *workload_it->metric_prefixes.begin();
+            const std::string& existing_metric_uuid =
+                workload_it->table_metric_uuids.begin()->second.front();
             dm_result = ExecuteComputeQuery(
                 m_db, kRPVComputeFetchMetricValues,
                 { { kRPVComputeParamKernelId, workload_it->kernel_uuids.front() },
-                  { kRPVComputeParamMetricId, existing_metric_id } },
+                  { kRPVComputeParamMetricUuid, existing_metric_uuid } },
                 table_id);
             REQUIRE(kRocProfVisDmResultSuccess == dm_result);
             ComputeQueryResult existing_values =
@@ -1025,7 +1049,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
             dm_result = ExecuteComputeQuery(
                 m_db, kRPVComputeFetchMetricValues,
                 { { kRPVComputeParamKernelId, workload_it->kernel_uuids.front() },
-                  { kRPVComputeParamMetricId, existing_metric_id },
+                  { kRPVComputeParamMetricUuid, existing_metric_uuid },
                   { kRPVComputeParamMetricId, missing_metric_id } },
                 table_id);
             REQUIRE(kRocProfVisDmResultSuccess == dm_result);
@@ -1067,7 +1091,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
     // dynamic column per selector, and that each row has a valid kernel name and
     // duration.
     // Fixture Reads: m_db, m_trace, m_workloads[].id, m_workloads[].kernel_uuids,
-    //        m_workloads[].full_metric_ids, m_workloads[].prefix_value_names
+    //        m_workloads[].table_metric_uuids, m_workloads[].table_value_names
     SECTION("Fetch Kernel Metrics Matrix")
     {
         PrintHeader("Fetch kernel metrics matrix (pivot table)");
@@ -1077,7 +1101,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
         for(size_t w = 0; w < m_workloads.size(); w++)
         {
             const WorkloadInfo& workload = m_workloads[w];
-            if(workload.full_metric_ids.empty() || workload.prefix_value_names.empty() ||
+            if(workload.table_value_names.empty() ||
                workload.kernel_uuids.empty())
                 continue;
 
@@ -1088,23 +1112,19 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisDMFixture, "Compute Trace Data-Model Test
             args.push_back({ kRPVComputeParamWorkloadId, workload.id });
 
             size_t num_selectors = 0;
-            for(const std::string& mid : workload.full_metric_ids)
+            for(const std::pair<const std::string, std::vector<std::string>>& table :
+                workload.table_value_names)
             {
-                size_t      last_dot = mid.rfind('.');
-                std::string prefix   = mid.substr(0, last_dot);
-
-                auto vnames_it = workload.prefix_value_names.find(prefix);
-                if(vnames_it != workload.prefix_value_names.end())
+                for(const std::string& uuid : workload.table_metric_uuids.at(table.first))
                 {
-                    for(const std::string& vname : vnames_it->second)
+                    for(const std::string& vname : table.second)
                     {
                         args.push_back(
-                            { kRPVComputeParamMetricSelector, mid + ":" + vname });
+                            { kRPVComputeParamMetricSelector, uuid + ":" + vname });
                         num_selectors++;
                     }
                 }
             }
-
             args.push_back({ kRPVComputeParamSortColumnIndex, "0" });
             args.push_back({ kRPVComputeParamSortColumnOrder, "ASC" });
 

@@ -117,8 +117,10 @@ ComputeSummaryView::ComputeSummaryView(
         
     m_top_kernels = std::make_unique<ComputeTopKernels>(m_data_provider);
     m_roofline    = std::make_unique<Roofline>(m_data_provider, Roofline::AllKernels);
-    m_sol_table   = std::make_unique<WorkloadMetricTableWidget>(
-        data_provider, compute_selection, METRIC_CAT_SOL, METRIC_TABLE_SOL);
+    const uint64_t sol_table = m_data_provider.ComputeModel().GetSpeedOfLightTableKey();
+    m_sol_table              = std::make_unique<WorkloadMetricTableWidget>(
+        data_provider, compute_selection, MetricId::ExtractCategoryId(sol_table),
+        MetricId::ExtractTableId(sol_table));
 
     m_widget_name = GenUniqueName("ComputeSummaryView");
 }

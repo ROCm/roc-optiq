@@ -674,9 +674,7 @@ struct KernelMetricTableTestPeer
         const std::vector<KernelMetricTable::MetricInfo> saved_info   = v.m_metrics_info;
         const std::vector<std::string>                   saved_params = v.m_metrics_params;
         SetPicks(picks);
-        const std::string query =
-            MetricId{ entry.category_id, entry.table_id, entry.id }.ToString() + ":" +
-            value_name;
+        const std::string query = std::to_string(entry.metric_uuid) + ":" + value_name;
         const bool found   = v.HasMetric(query, entry, value_name);
         v.m_metrics_info   = saved_info;
         v.m_metrics_params = saved_params;
@@ -691,10 +689,8 @@ private:
         for(const std::pair<AvailableMetrics::Entry, std::string>& pick : picks)
         {
             v.m_metrics_info.push_back({ pick.first, pick.second });
-            v.m_metrics_params.push_back(
-                MetricId{ pick.first.category_id, pick.first.table_id, pick.first.id }
-                    .ToString() +
-                ":" + pick.second);
+            v.m_metrics_params.push_back(std::to_string(pick.first.metric_uuid) + ":" +
+                                         pick.second);
         }
     }
 };

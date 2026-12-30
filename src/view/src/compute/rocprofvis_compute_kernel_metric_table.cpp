@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_compute_kernel_metric_table.h"
+#include "rocprofvis_compute_saved_metric.h"
 #include "rocprofvis_compute_selection.h"
 #include "rocprofvis_core_assert.h"
 #include "rocprofvis_data_provider.h"
@@ -56,8 +57,6 @@ constexpr float kTooltipMaxWidth = 600.0f;
 constexpr size_t TOOLTIP_MAX_CHARS = 400;
 
 constexpr const char* JSON_KEY_SELECTION            = "selection";
-constexpr const char* JSON_KEY_SELECTION_ID         = "id";
-constexpr const char* JSON_KEY_SELECTION_NAME       = "name";
 constexpr const char* JSON_KEY_SELECTION_VALUE_NAME = "value";
 
 constexpr const char* CELL_CONTEXT_MENU_ID = "##kernel_table_cell_menu";
@@ -91,12 +90,12 @@ WrappedTooltip(const std::string& text)
     EndTooltipStyled();
 }
 
-// The pivot query's name for `entry`'s value `value_name`, "category.table.entry"
-// then ":value" when there is one.
+// The pivot query's name for `entry`'s value `value_name`: the metric's database
+// key, then ":value" when there is one.
 static std::string
 MetricQuery(const AvailableMetrics::Entry& entry, const std::string& value_name)
 {
-    return MetricId{ entry.category_id, entry.table_id, entry.id }.ToString() +
+    return std::to_string(entry.metric_uuid) +
            (value_name.empty() ? "" : ":" + value_name);
 }
 
@@ -1625,11 +1624,23 @@ KernelMetricTable::Preset::ToJson(jt::Json& json)
         jt::Json& selection = json[JSON_KEY_SELECTION];
         for(size_t i = 0; i < m_widget.m_metrics_info.size(); i++)
         {
-            const MetricInfo& info                      = m_widget.m_metrics_info[i];
-            selection[i][JSON_KEY_SELECTION_ID][0]      = info.entry.category_id;
-            selection[i][JSON_KEY_SELECTION_ID][1]      = info.entry.table_id;
-            selection[i][JSON_KEY_SELECTION_ID][2]      = info.entry.id;
-            selection[i][JSON_KEY_SELECTION_NAME]       = info.entry.name;
+            const MetricInfo&   info = m_widget.m_metrics_info[i];
+            const WorkloadInfo* workload =
+                m_widget.m_data_provider.ComputeModel().FindWorkloadWithMetric(
+                    m_widget.m_workload_id,
+                    MetricId{ info.entry.category_id, info.entry.table_id, info.entry.id });
+            SavedMetric saved;
+            if(workload)
+            {
+                saved = MakeSavedMetric(*workload, info.entry);
+            }
+            else
+            {
+                // One this trace lacks, kept from a loaded preset.
+                saved.id   = info.entry.metric_id;
+                saved.name = info.entry.name;
+            }
+            WriteSavedMetric(saved, selection[i]);
             selection[i][JSON_KEY_SELECTION_VALUE_NAME] = info.value_name;
         }
     }
@@ -1645,65 +1656,50 @@ KernelMetricTable::Preset::FromJson(jt::Json& json)
         jt::Json& selection = json[JSON_KEY_SELECTION];
         if(selection.isArray())
         {
+            std::vector<std::pair<SavedMetric, std::string>> saved_metrics;
             for(jt::Json& obj : selection.getArray())
             {
-                result &= obj.isObject() && obj.contains(JSON_KEY_SELECTION_ID) &&
-                          obj.contains(JSON_KEY_SELECTION_NAME) &&
+                SavedMetric saved;
+                result &= ReadSavedMetric(obj, saved) &&
                           obj.contains(JSON_KEY_SELECTION_VALUE_NAME) &&
-                          obj[JSON_KEY_SELECTION_ID].isArray() &&
-                          obj[JSON_KEY_SELECTION_ID].getArray().size() == 3 &&
-                          obj[JSON_KEY_SELECTION_ID].getArray()[0].isLong() &&
-                          obj[JSON_KEY_SELECTION_ID].getArray()[1].isLong() &&
-                          obj[JSON_KEY_SELECTION_ID].getArray()[2].isLong() &&
-                          obj[JSON_KEY_SELECTION_NAME].isString() &&
                           obj[JSON_KEY_SELECTION_VALUE_NAME].isString();
+                if(!result)
+                {
+                    break;
+                }
+                saved_metrics.emplace_back(std::move(saved),
+                                           obj[JSON_KEY_SELECTION_VALUE_NAME].getString());
+            }
+            const ComputeDataModel& model = m_widget.m_data_provider.ComputeModel();
+            if(result)
+            {
+                result = model.GetWorkload(m_widget.m_workload_id) != nullptr;
             }
             if(result)
             {
-                const WorkloadInfo* workload =
-                    m_widget.m_data_provider.ComputeModel().GetWorkload(
-                        m_widget.m_workload_id);
-                result = workload;
-                if(result)
+                Reset();
+                for(const std::pair<SavedMetric, std::string>& saved : saved_metrics)
                 {
-                    Reset();
-                    for(jt::Json& obj : selection.getArray())
+                    const AvailableMetrics::Entry* found =
+                        FindSavedMetric(model, m_widget.m_workload_id, saved.first);
+                    AvailableMetrics::Entry entry;
+                    if(found)
                     {
-                        uint32_t category_id = static_cast<uint32_t>(
-                            obj[JSON_KEY_SELECTION_ID].getArray()[0].getLong());
-                        uint32_t table_id = static_cast<uint32_t>(
-                            obj[JSON_KEY_SELECTION_ID].getArray()[1].getLong());
-                        uint32_t id = static_cast<uint32_t>(
-                            obj[JSON_KEY_SELECTION_ID].getArray()[2].getLong());
-                        std::string& name = obj[JSON_KEY_SELECTION_NAME].getString();
-                        std::string& value_name =
-                            obj[JSON_KEY_SELECTION_VALUE_NAME].getString();
-                        AvailableMetrics::Entry entry;
-                        if(workload->available_metrics.tree.count(category_id) > 0 &&
-                           workload->available_metrics.tree.at(category_id)
-                                   .tables.count(table_id) > 0 &&
-                           workload->available_metrics.tree.at(category_id)
-                                   .tables.at(table_id)
-                                   .entries.count(id) > 0 &&
-                           workload->available_metrics.tree.at(category_id)
-                                   .tables.at(table_id)
-                                   .entries.at(id)
-                                   .name == name)
-                        {
-                            entry = workload->available_metrics.tree.at(category_id)
-                                        .tables.at(table_id)
-                                        .entries.at(id);
-                        }
-                        else
-                        {
-                            entry.category_id = category_id;
-                            entry.table_id    = table_id;
-                            entry.id          = id;
-                            entry.name        = name;
-                        }
-                        m_widget.AppendMetricQuery(MetricQuery(entry, value_name), entry,
-                                                   value_name);
+                        entry = *found;
                     }
+                    else if(!saved.first.name.empty())
+                    {
+                        // Kept as a column without values.
+                        entry.name      = saved.first.name;
+                        entry.metric_id = saved.first.id;
+                    }
+                    else
+                    {
+                        spdlog::warn("Preset: no metric {} in this trace", saved.first.id);
+                        continue;
+                    }
+                    m_widget.AppendMetricQuery(MetricQuery(entry, saved.second), entry,
+                                               saved.second);
                 }
             }
         }

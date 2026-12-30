@@ -57,6 +57,21 @@ WorkloadSourceSampling& Workload::GetSourceSampling()
     return m_source_sampling;
 }
 
+void Workload::CollectMetricUuids(uint32_t category_id, const std::optional<uint32_t>& table_id,
+                                  const std::optional<uint32_t>& entry_id,
+                                  std::set<uint64_t>&            uuids) const
+{
+    for(const MetricDefinition& metric : m_available_metrics)
+    {
+        if(metric.category_id == category_id &&
+           (!table_id || metric.table_id == table_id.value()) &&
+           (!entry_id || metric.entry_id == entry_id.value()))
+        {
+            uuids.insert(metric.uuid);
+        }
+    }
+}
+
 rocprofvis_controller_object_type_t Workload::GetType(void) 
 {
     return kRPVControllerObjectTypeWorkload;
@@ -142,6 +157,19 @@ rocprofvis_result_t Workload::GetUInt64(rocprofvis_property_t property, uint64_t
                 if(index < m_available_metrics.size())
                 {
                     *value = m_available_metrics[index].entry_id;
+                    result = kRocProfVisResultSuccess;
+                }
+                else
+                {
+                    result = kRocProfVisResultOutOfRange;
+                }
+                break;
+            }
+            case kRPVControllerWorkloadAvailableMetricUuidIndexed:
+            {
+                if(index < m_available_metrics.size())
+                {
+                    *value = m_available_metrics[index].uuid;
                     result = kRocProfVisResultSuccess;
                 }
                 else
@@ -285,6 +313,30 @@ rocprofvis_result_t Workload::GetString(rocprofvis_property_t property, uint64_t
                     result = GetStdStringImpl(value, length, StringTable::Get().GetString(m_available_metrics[index].name_idx));
                 else
                     result = kRocProfVisResultOutOfRange;
+                break;
+            }
+            case kRPVControllerWorkloadAvailableMetricIdIndexed:
+            {
+                if(index < m_available_metrics.size())
+                {
+                    result = GetStdStringImpl(value, length, StringTable::Get().GetString(m_available_metrics[index].id_idx));
+                }
+                else
+                {
+                    result = kRocProfVisResultOutOfRange;
+                }
+                break;
+            }
+            case kRPVControllerWorkloadAvailableMetricLibraryIdIndexed:
+            {
+                if(index < m_available_metrics.size())
+                {
+                    result = GetStdStringImpl(value, length, StringTable::Get().GetString(m_available_metrics[index].library_id_idx));
+                }
+                else
+                {
+                    result = kRocProfVisResultOutOfRange;
+                }
                 break;
             }
             case kRPVControllerWorkloadAvailableMetricDescriptionIndexed:
@@ -439,6 +491,19 @@ rocprofvis_result_t Workload::SetUInt64(rocprofvis_property_t property, uint64_t
             if(index < m_available_metrics.size())
             {
                 m_available_metrics[index].entry_id = (uint32_t)value;
+                result = kRocProfVisResultSuccess;
+            }
+            else
+            {
+                result = kRocProfVisResultOutOfRange;
+            }
+            break;
+        }
+        case kRPVControllerWorkloadAvailableMetricUuidIndexed:
+        {
+            if(index < m_available_metrics.size())
+            {
+                m_available_metrics[index].uuid = value;
                 result = kRocProfVisResultSuccess;
             }
             else
@@ -679,6 +744,32 @@ rocprofvis_result_t Workload::SetString(rocprofvis_property_t property, uint64_t
             }
             break;
         }
+        case kRPVControllerWorkloadAvailableMetricIdIndexed:
+        {
+            if(index < m_available_metrics.size())
+            {
+                m_available_metrics[index].id_idx = StringTable::Get().AddString(value);
+                result = kRocProfVisResultSuccess;
+            }
+            else
+            {
+                result = kRocProfVisResultOutOfRange;
+            }
+            break;
+        }
+        case kRPVControllerWorkloadAvailableMetricLibraryIdIndexed:
+        {
+            if(index < m_available_metrics.size())
+            {
+                m_available_metrics[index].library_id_idx = StringTable::Get().AddString(value);
+                result = kRocProfVisResultSuccess;
+            }
+            else
+            {
+                result = kRocProfVisResultOutOfRange;
+            }
+            break;
+        }
         case kRPVControllerWorkloadAvailableMetricDescriptionIndexed:
         {
             if(index < m_available_metrics.size())
@@ -744,21 +835,21 @@ bool Workload::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t in, rocpr
             type = kRPVControllerPrimitiveTypeString;
             break;
         }
-        case kRPVComputeColumnTableId:
+        case kRPVComputeColumnMetricId:
         {
-            property = kRPVControllerWorkloadAvailableMetricCategoryIdIndexed;
-            type = kRPVControllerPrimitiveTypeUInt64;
+            property = kRPVControllerWorkloadAvailableMetricIdIndexed;
+            type = kRPVControllerPrimitiveTypeString;
             break;
         }
-        case kRPVComputeColumnSubTableId:
+        case kRPVComputeColumnMetricLibraryId:
         {
-            property = kRPVControllerWorkloadAvailableMetricTableIdIndexed;
-            type = kRPVControllerPrimitiveTypeUInt64;
+            property = kRPVControllerWorkloadAvailableMetricLibraryIdIndexed;
+            type = kRPVControllerPrimitiveTypeString;
             break;
         }
-        case kRPVComputeColumnEntryId:
+        case kRPVComputeColumnMetricUuid:
         {
-            property = kRPVControllerWorkloadAvailableMetricEntryIdIndexed;
+            property = kRPVControllerWorkloadAvailableMetricUuidIndexed;
             type = kRPVControllerPrimitiveTypeUInt64;
             break;
         }

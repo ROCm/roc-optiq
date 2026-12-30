@@ -38,8 +38,8 @@ namespace View
 {
 
 // Embedded architecture templates were authored against one profiler version.
-// Remap their metric_name entries onto this file's category-3 ids. Database
-// layouts already carry dotted ids for the file that stored them, so they are
+// Remap their metric_name entries onto this file's memory chart metrics. Database
+// layouts already carry ids for the file that stored them, so they are
 // not remapped. Later this may key off schema version rather than layout source.
 static constexpr bool kRemapFallbackMemoryChartMetricIds = true;
 
@@ -79,7 +79,7 @@ LogRemapFailure(const MemChartRemapFailure& failure)
         break;
     case MemChartRemapStatus::kNoMatch:
         spdlog::warn("Memory chart: metric id remap failed for template id '{}', metric_name "
-                     "'{}': no category-3 match",
+                     "'{}': no memory chart metric has it",
                      failure.template_id, failure.metric_name);
         break;
     case MemChartRemapStatus::kAmbiguous:
@@ -94,7 +94,7 @@ LogRemapFailure(const MemChartRemapFailure& failure)
             ids += failure.match_ids[i];
         }
         spdlog::warn("Memory chart: metric id remap failed for template id '{}', metric_name "
-                     "'{}': {} category-3 matches ({})",
+                     "'{}': {} memory chart metrics have it ({})",
                      failure.template_id, failure.metric_name, failure.match_ids.size(), ids);
         break;
     }
@@ -756,7 +756,7 @@ ComputeMemoryChartView::LoadWorkloadLayout(uint32_t workload_id)
         return;
     }
 
-    // Database blob: its dotted ids already belong to this file. Otherwise the
+    // Database blob: its metric ids already belong to this file. Otherwise the
     // embedded template for the detected architecture, with metric-id remap.
     // No architecture template means the chart is N/A.
     const WorkloadInfo* workload = m_data_provider.ComputeModel().GetWorkload(workload_id);
@@ -817,7 +817,12 @@ ComputeMemoryChartView::RemapMetricIds(uint32_t workload_id)
     MemChartMetricNameIndex index;
     for(const AvailableMetrics::Entry& entry : workload->available_metrics.list)
     {
-        index.Add(entry.name, entry.category_id, entry.table_id, entry.id);
+        const AvailableMetrics::Category* category =
+            ComputeDataModel::CategoryOf(*workload, entry);
+        if(category)
+        {
+            index.Add(entry.name, category->name, entry.metric_id, entry.metric_uuid);
+        }
     }
 
     std::vector<MemChartRemapFailure> failures;
@@ -828,12 +833,52 @@ ComputeMemoryChartView::RemapMetricIds(uint32_t workload_id)
     }
 }
 
+// Looks up the metric `ref` names, unless it is known already. Several can share
+// a metric library id; the chart means the memory chart's own.
+static void
+ResolveMetricRef(const WorkloadInfo& workload, MemChartMetricRef& ref)
+{
+    if(!ref.valid || ref.metric_uuid)
+    {
+        return;
+    }
+    for(const AvailableMetrics::Entry* entry :
+        ComputeDataModel::FindMetrics(workload, ref.metric_id))
+    {
+        const AvailableMetrics::Category* category =
+            ComputeDataModel::CategoryOf(workload, *entry);
+        if(category && category->name == METRIC_CATEGORY_MEMORY_CHART)
+        {
+            ref.metric_uuid = entry->metric_uuid;
+            return;
+        }
+        if(!ref.metric_uuid)
+        {
+            ref.metric_uuid = entry->metric_uuid;
+        }
+    }
+}
+
 void
 ComputeMemoryChartView::OnLayoutLoaded(uint32_t workload_id, bool remap_metric_ids)
 {
     if(remap_metric_ids)
     {
         RemapMetricIds(workload_id);
+    }
+    const WorkloadInfo* workload = m_data_provider.ComputeModel().GetWorkload(workload_id);
+    if(workload)
+    {
+        ForEachBlock(m_layout.blocks, [workload](MemChartBlock& block) {
+            for(MemChartContentItem& item : block.content)
+            {
+                ResolveMetricRef(*workload, item.metric);
+            }
+        });
+        for(MemChartArrow& arrow : m_layout.arrows)
+        {
+            ResolveMetricRef(*workload, arrow.metric);
+        }
     }
 
     // Sort by column/order before resolving: ComputeLayout and PositionBlock must
@@ -1127,28 +1172,26 @@ ComputeMemoryChartView::ColorFromKind(MemChartColorKind kind) const
     }
 }
 
-// Category and table ids of a dotted metric id "category.table.entry".
-static bool
-FindCategoryAndTable(const MemChartMetricRef& ref, uint32_t& category, uint32_t& table)
+void
+ComputeMemoryChartView::CollectTable(const MemChartMetricRef&                 ref,
+                                     std::set<std::pair<uint32_t, uint32_t>>& out) const
 {
-    MetricId id;
-    if(!ref.valid || !ComputeDataModel::MetricIdFromString(ref.metric_id, id)) return false;
-    category = id.category_id;
-    table    = id.table_id;
-    return true;
+    const AvailableMetrics::Entry* entry = FindMetricDefinition(ref);
+    if(entry)
+    {
+        out.insert({ entry->category_id, entry->table_id });
+    }
 }
 
-static void
-CollectTables(const std::vector<MemChartBlock>&        blocks,
-              std::set<std::pair<uint32_t, uint32_t>>& out)
+void
+ComputeMemoryChartView::CollectTables(const std::vector<MemChartBlock>&        blocks,
+                                      std::set<std::pair<uint32_t, uint32_t>>& out) const
 {
     for(const MemChartBlock& block : blocks)
     {
-        uint32_t category = 0, table = 0;
         for(const MemChartContentItem& item : block.content)
         {
-            if(FindCategoryAndTable(item.metric, category, table))
-                out.insert({category, table});
+            CollectTable(item.metric, out);
         }
         CollectTables(block.children, out);
     }
@@ -1158,7 +1201,7 @@ void
 ComputeMemoryChartView::FetchMemChartMetrics()
 {
     m_fetch_pending = false;
-    m_ptr_by_metric_id.clear();
+    m_ptr_by_metric_uuid.clear();
     RefreshMetricStrings();  // values -> N/A until the fetch completes
 
     m_data_provider.ComputeModel().ClearKernelMetricValues(m_client_id);
@@ -1177,9 +1220,7 @@ ComputeMemoryChartView::FetchMemChartMetrics()
     CollectTables(m_layout.blocks, tables);
     for(const MemChartArrow& arrow : m_layout.arrows)
     {
-        uint32_t category = 0, table = 0;
-        if(FindCategoryAndTable(arrow.metric, category, table))
-            tables.insert({category, table});
+        CollectTable(arrow.metric, tables);
     }
     if(tables.empty()) return;
 
@@ -1203,7 +1244,7 @@ ComputeMemoryChartView::UpdateMetrics()
         FetchMemChartMetrics();
         return;
     }
-    m_ptr_by_metric_id.clear();
+    m_ptr_by_metric_uuid.clear();
 
     const uint32_t kernel_id = SourceKernel();
     if(kernel_id != ComputeSelection::INVALID_SELECTION_ID)
@@ -1215,11 +1256,7 @@ ComputeMemoryChartView::UpdateMetrics()
             for(const std::shared_ptr<MetricValue>& metric : *metrics)
             {
                 if(!metric || !metric->entry) continue;
-                // Index each fetched metric by its full dotted id.
-                std::string full_id = std::to_string(metric->entry->category_id) + "." +
-                                      std::to_string(metric->entry->table_id) + "." +
-                                      std::to_string(metric->entry->id);
-                m_ptr_by_metric_id[full_id] = metric.get();
+                m_ptr_by_metric_uuid[metric->entry->metric_uuid] = metric.get();
             }
         }
     }
@@ -1232,54 +1269,42 @@ ComputeMemoryChartView::UpdateMetrics()
 const MetricValue*
 ComputeMemoryChartView::ResolveMetric(const MemChartMetricRef& ref) const
 {
-    if(!ref.valid) return nullptr;
-    // Layouts address metrics by their full dotted id ("category.table.entry").
-    std::unordered_map<std::string, const MetricValue*>::const_iterator it =
-        m_ptr_by_metric_id.find(ref.metric_id);
-    return it != m_ptr_by_metric_id.end() ? it->second : nullptr;
+    if(!ref.valid || !ref.metric_uuid) return nullptr;
+    return FindFetchedMetric(*ref.metric_uuid);
 }
 
 const MetricValue*
-ComputeMemoryChartView::ResolveCounterpart(const MemChartMetricRef& ref,
-                                           const MetricValue&       metric) const
+ComputeMemoryChartView::FindFetchedMetric(uint64_t metric_uuid) const
+{
+    std::unordered_map<uint64_t, const MetricValue*>::const_iterator it =
+        m_ptr_by_metric_uuid.find(metric_uuid);
+    return it != m_ptr_by_metric_uuid.end() ? it->second : nullptr;
+}
+
+const MetricValue*
+ComputeMemoryChartView::ResolveCounterpart(const MetricValue& metric) const
 {
     if(!metric.entry)
     {
         return nullptr;
-    }
-    // Usually the same id names the same metric; drawn every frame, so that is
-    // tried before the name.
-    const MetricValue* same_id = ResolveMetric(ref);
-    if(same_id && same_id->entry && same_id->entry->name == metric.entry->name)
-    {
-        return same_id;
     }
     const WorkloadInfo* workload =
         m_data_provider.ComputeModel().GetWorkload(SourceWorkload());
     const AvailableMetrics::Entry* entry = MatchMetricEntry(
         FindMetricTable(workload, metric.entry->category_id, metric.entry->table_id),
         *metric.entry);
-    if(!entry)
-    {
-        return nullptr;
-    }
-    std::unordered_map<std::string, const MetricValue*>::const_iterator it =
-        m_ptr_by_metric_id.find(MetricId{ entry->category_id, entry->table_id, entry->id }
-                                    .ToString());
-    return it != m_ptr_by_metric_id.end() ? it->second : nullptr;
+    return entry ? FindFetchedMetric(entry->metric_uuid) : nullptr;
 }
 
 const AvailableMetrics::Entry*
 ComputeMemoryChartView::FindMetricDefinition(const MemChartMetricRef& ref) const
 {
-    if(!ref.valid) return nullptr;
+    if(!ref.valid || !ref.metric_uuid) return nullptr;
 
-    uint32_t workload_id = SourceWorkload();
-    if(workload_id == ComputeSelection::INVALID_SELECTION_ID) return nullptr;
-
-    MetricId id;
-    if(!ComputeDataModel::MetricIdFromString(ref.metric_id, id)) return nullptr;
-    return m_data_provider.ComputeModel().GetMetricInfo(workload_id, id);
+    const WorkloadInfo* workload =
+        m_data_provider.ComputeModel().GetWorkload(SourceWorkload());
+    return workload ? ComputeDataModel::FindMetricByUuid(*workload, *ref.metric_uuid)
+                    : nullptr;
 }
 
 std::string
@@ -1302,7 +1327,7 @@ ComputeMemoryChartView::DeltaValues(const MemChartMetricRef& ref, double& a, dou
     }
     const MetricValue* metric_a = ResolveMetric(ref);
     const MetricValue* metric_b =
-        metric_a ? m_delta_target->ResolveCounterpart(ref, *metric_a) : nullptr;
+        metric_a ? m_delta_target->ResolveCounterpart(*metric_a) : nullptr;
     if(!metric_a || metric_a->values.empty() || !metric_b || metric_b->values.empty())
     {
         return false;

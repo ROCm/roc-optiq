@@ -135,6 +135,9 @@ private:
     // Tables the user turned on, by MetricId::GetTableKey. Kept across workload
     // changes; keys a workload lacks are simply not listed.
     std::set<uint64_t> m_enabled_tables;
+    // Shown until the user picks otherwise: System Speed-of-Light, the headline
+    // per-kernel table.
+    uint64_t           m_default_table;
     std::string        m_picker_filter;
     HeaderRequest      m_header_request    = HeaderRequest::kNone;
     bool               m_chromeless        = false;

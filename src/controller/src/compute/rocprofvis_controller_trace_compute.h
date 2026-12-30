@@ -24,7 +24,6 @@ class Array;
 class Future;
 class Workload;
 class MetricsContainer;
-class MetricID;
 class PcSampling;
 class WorkloadSourceSampling;
 class Table;
@@ -72,23 +71,6 @@ public:
         Arguments& args, Future& future, WorkloadSourceSampling& output);
 
 private:
-    class MetricID
-    {
-    public:
-        MetricID(uint32_t cateory_id);
-        ~MetricID() = default;
-
-        void SetTableID(uint32_t table_id);
-        void SetEntryID(uint32_t entry_id);
-
-        std::string ToString() const;
-
-    private:
-        uint32_t m_category_id;
-        std::optional<uint32_t> m_table_id;
-        std::optional<uint32_t> m_entry_id;
-    };
-
     typedef std::vector<std::pair<rocprofvis_db_compute_param_enum_t, std::string>> QueryArgumentStore;
     typedef struct {
         std::unordered_map<rocprofvis_db_compute_column_enum_t, std::optional<int>> columns;

@@ -72,7 +72,7 @@ ReadMajorVersion(jt::Json& node, int32_t fallback)
     return fallback;
 }
 
-// A metric reference is the metric's full dotted id ("category.table.entry").
+// A metric reference is the metric's id, whatever its form.
 MemChartMetricRef
 ParseMetricRef(jt::Json& value)
 {
@@ -103,7 +103,7 @@ ParseDirection(const std::string& text)
     return MemChartArrowDir::kForward;
 }
 
-// Content is an array whose elements are either a bare metric ref (a dotted-id
+// Content is an array whose elements are either a bare metric ref (an id
 // string) or an object { "metric_id": <ref>, "title": <string> }.
 MemChartContentItem
 ParseContentItem(jt::Json& element)
@@ -463,33 +463,31 @@ MemChartLayout::FindBlock(const std::string& id) const
 }
 
 void
-MemChartMetricNameIndex::Add(const std::string& name, uint32_t category_id, uint32_t table_id,
-                             uint32_t entry_id)
+MemChartMetricNameIndex::Add(const std::string& name, const std::string& category_name,
+                             const std::string& metric_id, uint64_t metric_uuid)
 {
-    if(category_id != kMemChartMetricCategoryId || name.empty())
+    if(category_name != METRIC_CATEGORY_MEMORY_CHART || name.empty())
     {
         return;
     }
-    std::string dotted_id = std::to_string(category_id) + "." + std::to_string(table_id) + "." +
-                            std::to_string(entry_id);
-    std::vector<std::string>& ids = m_by_name[name];
-    for(const std::string& existing : ids)
+    std::vector<Metric>& metrics = m_by_name[name];
+    for(const Metric& existing : metrics)
     {
-        if(existing == dotted_id)
+        if(existing.metric_uuid == metric_uuid)
         {
             return;
         }
     }
-    ids.push_back(std::move(dotted_id));
+    metrics.push_back({ metric_id, metric_uuid });
 }
 
 MemChartRemapStatus
-MemChartMetricNameIndex::Lookup(const std::string& metric_name, std::string& dotted_id,
+MemChartMetricNameIndex::Lookup(const std::string& metric_name, Metric& metric,
                                 std::vector<std::string>& match_ids) const
 {
-    dotted_id.clear();
+    metric = Metric();
     match_ids.clear();
-    std::unordered_map<std::string, std::vector<std::string>>::const_iterator it =
+    std::unordered_map<std::string, std::vector<Metric>>::const_iterator it =
         m_by_name.find(metric_name);
     if(it == m_by_name.end() || it->second.empty())
     {
@@ -497,13 +495,15 @@ MemChartMetricNameIndex::Lookup(const std::string& metric_name, std::string& dot
     }
     if(it->second.size() == 1)
     {
-        dotted_id = it->second.front();
+        metric = it->second.front();
         return MemChartRemapStatus::kReplaced;
     }
-    match_ids = it->second;
+    for(const Metric& match : it->second)
+    {
+        match_ids.push_back(match.metric_id);
+    }
     return MemChartRemapStatus::kAmbiguous;
 }
-
 namespace
 {
 
@@ -523,12 +523,13 @@ RemapRef(MemChartMetricRef& ref, const MemChartMetricNameIndex& index,
         return;
     }
 
-    std::string              dotted_id;
-    std::vector<std::string> match_ids;
-    MemChartRemapStatus      status = index.Lookup(ref.metric_name, dotted_id, match_ids);
+    MemChartMetricNameIndex::Metric metric;
+    std::vector<std::string>        match_ids;
+    MemChartRemapStatus status = index.Lookup(ref.metric_name, metric, match_ids);
     if(status == MemChartRemapStatus::kReplaced)
     {
-        ref.metric_id = std::move(dotted_id);
+        ref.metric_id   = std::move(metric.metric_id);
+        ref.metric_uuid = metric.metric_uuid;
         return;
     }
 

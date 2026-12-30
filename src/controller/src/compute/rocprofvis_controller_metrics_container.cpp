@@ -41,6 +41,19 @@ rocprofvis_result_t MetricsContainer::GetUInt64(rocprofvis_property_t property, 
                 result = kRocProfVisResultSuccess;
                 break;
             }
+            case kRPVControllerMetricsContainerMetricUuidIndexed:
+            {
+                if(index < m_container.size())
+                {
+                    *value = m_container[index].uuid;
+                    result = kRocProfVisResultSuccess;
+                }
+                else
+                {
+                    result = kRocProfVisResultOutOfRange;
+                }
+                break;
+            }
             case kRPVControllerMetricsContainerMetricSourceTypeIndexed:
             {
                 if(index < m_container.size())
@@ -178,6 +191,19 @@ rocprofvis_result_t MetricsContainer::SetUInt64(rocprofvis_property_t property, 
             result = kRocProfVisResultSuccess;
             break;
         }
+        case kRPVControllerMetricsContainerMetricUuidIndexed:
+        {
+            if(index < m_container.size())
+            {
+                m_container[index].uuid = value;
+                result = kRocProfVisResultSuccess;
+            }
+            else
+            {
+                result = kRocProfVisResultOutOfRange;
+            }
+            break;
+        }
         case kRPVControllerMetricsContainerWorkloadIdIndexed:
         {
             if(index < m_container.size())
@@ -303,6 +329,12 @@ bool MetricsContainer::QueryToPropertyEnum(rocprofvis_db_compute_column_enum_t i
         {
             property = kRPVControllerMetricsContainerMetricIdIndexed;
             type = kRPVControllerPrimitiveTypeString;
+            break;
+        }
+        case kRPVComputeColumnMetricUuid:
+        {
+            property = kRPVControllerMetricsContainerMetricUuidIndexed;
+            type = kRPVControllerPrimitiveTypeUInt64;
             break;
         }
         case kRPVComputeColumnMetricName:

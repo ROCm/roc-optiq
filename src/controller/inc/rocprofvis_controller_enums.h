@@ -959,6 +959,9 @@ typedef enum rocprofvis_controller_workload_properties_t : uint32_t
     kRPVControllerWorkloadConfigurationEntryNameIndexed,
     kRPVControllerWorkloadConfigurationEntryValueIndexed,
     kRPVControllerWorkloadNumAvailableMetrics,
+    // Category, table and entry handles (uint64). They are numbered when the trace
+    // is loaded and are unrelated to the metric id. The same metric has the same
+    // handles in all of a trace's workloads, but not in another trace.
     kRPVControllerWorkloadAvailableMetricCategoryIdIndexed,
     kRPVControllerWorkloadAvailableMetricTableIdIndexed,
     kRPVControllerWorkloadAvailableMetricEntryIdIndexed,
@@ -978,6 +981,14 @@ typedef enum rocprofvis_controller_workload_properties_t : uint32_t
     kRPVControllerWorkloadMemoryChartLayout,
     // Borrowed workload source-sampling handle, using PC-sampling data properties.
     kRPVControllerWorkloadSourceSampling,
+    // Metric id exactly as the trace stores it (string). Its format depends on the
+    // trace's schema, so do not parse it. Several metrics may share one id.
+    kRPVControllerWorkloadAvailableMetricIdIndexed,
+    // Metric library id, such as "l2.hit_rate" (string). Empty when the trace's
+    // schema has none. Several metrics may share one.
+    kRPVControllerWorkloadAvailableMetricLibraryIdIndexed,
+    // Unique key of the metric in the trace (uint64).
+    kRPVControllerWorkloadAvailableMetricUuidIndexed,
     __kRPVControllerWorkloadPropertiesLast
 } rocprofvis_controller_workload_properties_t;
 
@@ -1101,6 +1112,8 @@ typedef enum rocprofvis_controller_metric_arguments_t : uint32_t
     kRPVControllerMetricArgsNumKernels,
     kRPVControllerMetricArgsKernelIdIndexed,
     kRPVControllerMetricArgsNumMetrics,
+    // Handles from the workload's available metrics. Leave out the entry for a
+    // whole table, or the table and entry for a whole category.
     kRPVControllerMetricArgsMetricCategoryIdIndexed,
     kRPVControllerMetricArgsMetricTableIdIndexed,
     kRPVControllerMetricArgsMetricEntryIdIndexed,
@@ -1128,7 +1141,7 @@ typedef enum rocprofvis_controller_compute_pivot_table_arguments_t : uint32_t
     kRPVControllerCPTArgsWorkloadId = 0x13000000,
     // Number of metric selectors (uint64)
     kRPVControllerCPTArgsNumMetricSelectors,
-    // Indexed metric selector strings in format "metric_id:value_name" (e.g., "2.1.4:peak")
+    // Indexed metric selector strings in format "metric_uuid:value_name" (e.g., "37:peak")
     kRPVControllerCPTArgsMetricSelectorIndexed,
     // Optional sort column index (uint64) - 0=kernel_name, 1=duration_ns_sum (default), 2+=metrics
     kRPVControllerCPTArgsSortColumnIndex,
@@ -1185,6 +1198,9 @@ typedef enum rocprofvis_controller_metrics_container_properties_t : uint32_t
     kRPVControllerMetricsContainerKernelIdIndexed,
     kRPVControllerMetricsContainerMetricValueNameIndexed,
     kRPVControllerMetricsContainerMetricValueValueIndexed,
+    // Unique key of the metric, matching
+    // kRPVControllerWorkloadAvailableMetricUuidIndexed (uint64).
+    kRPVControllerMetricsContainerMetricUuidIndexed,
     __kRPVControllerMetricsContainerPropertiesLast
 } rocprofvis_controller_metrics_container_properties_t;
 

@@ -42,6 +42,7 @@ list(APPEND rocprofvis_controller_source_files
     src/compute/rocprofvis_controller_workload.cpp
     src/compute/rocprofvis_controller_kernel.cpp
     src/compute/rocprofvis_controller_pc_sampling.cpp
+    src/compute/rocprofvis_controller_metric_handles.cpp
     src/compute/rocprofvis_controller_metrics_container.cpp
     src/compute/rocprofvis_controller_roofline.cpp
     src/compute/rocprofvis_controller_table_compute_pivot.cpp
@@ -153,6 +154,7 @@ if(BUILD_TESTING)
     set_tests_properties(${SYSTEM_TEST_NAME}-DB PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 	add_executable(${COMPUTE_TEST_NAME}
         tests/rocprofvis_controller_compute_tests.cpp
+        tests/rocprofvis_controller_metric_id_tests.cpp
         tests/rocprofvis_controller_pc_sampling_tests.cpp)
 	target_compile_definitions(${COMPUTE_TEST_NAME} PRIVATE ROCPROFVIS_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_include_directories(${COMPUTE_TEST_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -9,7 +9,9 @@
 #include <cfloat>
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 std::string g_input_file =
@@ -52,6 +54,8 @@ struct RocProfVisControllerFixture
             uint64_t    table_id    = 0;
             uint64_t    id          = 0;
             std::string name;
+            uint64_t    uuid = 0;
+            std::string metric_id;
         };
         struct Table
         {
@@ -404,30 +408,51 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture,
                 REQUIRE(result == kRocProfVisResultSuccess);
                 table.entry_count++;
 
-                workload.available_metrics.list.push_back(AvailableMetrics::Entry{
-                    category_id, table_id, entry_id, metric_name });
+                uint64_t metric_uuid = 0;
+                result               = rocprofvis_controller_get_uint64(
+                    workload.handle, kRPVControllerWorkloadAvailableMetricUuidIndexed, j,
+                    &metric_uuid);
+                REQUIRE(result == kRocProfVisResultSuccess);
+
+                len    = 0;
+                result = rocprofvis_controller_get_string(
+                    workload.handle, kRPVControllerWorkloadAvailableMetricIdIndexed, j,
+                    nullptr, &len);
+                REQUIRE(result == kRocProfVisResultSuccess);
+
+                std::string metric_id;
+                metric_id.resize(len);
+                result = rocprofvis_controller_get_string(
+                    workload.handle, kRPVControllerWorkloadAvailableMetricIdIndexed, j,
+                    const_cast<char*>(metric_id.c_str()), &len);
+                REQUIRE(result == kRocProfVisResultSuccess);
+                REQUIRE(!metric_id.empty());
+
+                workload.available_metrics.list.push_back(
+                    AvailableMetrics::Entry{ category_id, table_id, entry_id, metric_name,
+                                             metric_uuid, metric_id });
 
                 spdlog::info("  Metric {0}: cat={1}({2}) tbl={3}({4}) name={5}", entry_id,
                              category_id, category_name, table_id, table_name,
                              metric_name);
-
-                if(metric_name == "SALU" && category_id == 3 && table_id == 1)
-                {
-                    REQUIRE(entry_id == 2);
-                }
             }
 
             REQUIRE(!workload.available_metrics.list.empty());
-            bool saw_salu = false;
-            for(const auto& e : workload.available_metrics.list)
+            // Handles address one metric each.
+            size_t entry_count = 0;
+            for(const auto& category : workload.available_metrics.tree)
             {
-                if(e.name == "SALU" && e.category_id == 3 && e.table_id == 1)
+                for(const auto& table : category.second.tables)
                 {
-                    saw_salu = true;
-                    REQUIRE(e.id == 2);
+                    entry_count += table.second.entry_count;
                 }
             }
-            REQUIRE(saw_salu);
+            REQUIRE(entry_count == workload.available_metrics.list.size());
+            std::set<std::tuple<uint64_t, uint64_t, uint64_t>> handles;
+            for(const auto& e : workload.available_metrics.list)
+            {
+                REQUIRE(handles.insert({ e.category_id, e.table_id, e.id }).second);
+            }
         }
     }
 
@@ -1053,37 +1078,26 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture,
                 REQUIRE(result == kRocProfVisResultSuccess);
                 REQUIRE(!metric_name.empty());
 
-                auto     cat_end = metric_id.find('.');
-                auto     tbl_end = metric_id.find('.', cat_end + 1);
-                uint64_t parsed_cat_id =
-                    static_cast<uint64_t>(std::stoll(metric_id.substr(0, cat_end)));
-                uint64_t parsed_tbl_id = static_cast<uint64_t>(std::stoll(
-                    metric_id.substr(cat_end + 1, tbl_end - cat_end - 1)));
-                uint64_t parsed_entry_id =
-                    static_cast<uint64_t>(std::stoll(metric_id.substr(tbl_end + 1)));
+                uint64_t metric_uuid = 0;
+                result = rocprofvis_controller_get_uint64(
+                    output, kRPVControllerMetricsContainerMetricUuidIndexed, i, &metric_uuid);
+                REQUIRE(result == kRocProfVisResultSuccess);
 
-                auto cat_it = workload.available_metrics.tree.find(parsed_cat_id);
+                auto entry_it = std::find_if(
+                    workload.available_metrics.list.begin(),
+                    workload.available_metrics.list.end(),
+                    [metric_uuid](const AvailableMetrics::Entry& e) {
+                        return e.uuid == metric_uuid;
+                    });
+                REQUIRE(entry_it != workload.available_metrics.list.end());
+                REQUIRE(entry_it->name == metric_name);
+                REQUIRE(entry_it->metric_id == metric_id);
+
+                auto cat_it = workload.available_metrics.tree.find(entry_it->category_id);
                 REQUIRE(cat_it != workload.available_metrics.tree.end());
 
-                auto tbl_it = cat_it->second.tables.find(parsed_tbl_id);
+                auto tbl_it = cat_it->second.tables.find(entry_it->table_id);
                 REQUIRE(tbl_it != cat_it->second.tables.end());
-
-                bool entry_found = false;
-                for(size_t entry_idx = 0;
-                    entry_idx < workload.available_metrics.list.size(); entry_idx++)
-                {
-                    const auto& e = workload.available_metrics.list[entry_idx];
-                    spdlog::trace("Checking metric entry {0}/{1}", entry_idx + 1,
-                                  workload.available_metrics.list.size());
-                    if(e.category_id == parsed_cat_id && e.table_id == parsed_tbl_id &&
-                       e.id == parsed_entry_id)
-                    {
-                        REQUIRE(e.name == metric_name);
-                        entry_found = true;
-                        break;
-                    }
-                }
-                REQUIRE(entry_found);
 
                 len    = 0;
                 result = rocprofvis_controller_get_string(
@@ -1233,37 +1247,26 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture,
                     REQUIRE(result == kRocProfVisResultSuccess);
                     REQUIRE(!metric_name.empty());
 
-                    auto     cat_end = metric_id.find('.');
-                    auto     tbl_end = metric_id.find('.', cat_end + 1);
-                    uint64_t parsed_cat_id =
-                        static_cast<uint64_t>(std::stoll(metric_id.substr(0, cat_end)));
-                    uint64_t parsed_tbl_id = static_cast<uint64_t>(std::stoll(
-                        metric_id.substr(cat_end + 1, tbl_end - cat_end - 1)));
-                    uint64_t parsed_entry_id =
-                        static_cast<uint64_t>(std::stoll(metric_id.substr(tbl_end + 1)));
+                    uint64_t metric_uuid = 0;
+                    result = rocprofvis_controller_get_uint64(
+                        output, kRPVControllerMetricsContainerMetricUuidIndexed, i, &metric_uuid);
+                    REQUIRE(result == kRocProfVisResultSuccess);
 
-                    auto cat_it = workload.available_metrics.tree.find(parsed_cat_id);
+                    auto entry_it = std::find_if(
+                        workload.available_metrics.list.begin(),
+                        workload.available_metrics.list.end(),
+                        [metric_uuid](const AvailableMetrics::Entry& e) {
+                            return e.uuid == metric_uuid;
+                        });
+                    REQUIRE(entry_it != workload.available_metrics.list.end());
+                    REQUIRE(entry_it->name == metric_name);
+                    REQUIRE(entry_it->metric_id == metric_id);
+
+                    auto cat_it = workload.available_metrics.tree.find(entry_it->category_id);
                     REQUIRE(cat_it != workload.available_metrics.tree.end());
 
-                    auto tbl_it = cat_it->second.tables.find(parsed_tbl_id);
+                    auto tbl_it = cat_it->second.tables.find(entry_it->table_id);
                     REQUIRE(tbl_it != cat_it->second.tables.end());
-
-                    bool entry_found = false;
-                    for(size_t entry_idx = 0;
-                        entry_idx < workload.available_metrics.list.size(); entry_idx++)
-                    {
-                        const auto& e = workload.available_metrics.list[entry_idx];
-                        spdlog::trace("Checking metric entry {0}/{1}", entry_idx + 1,
-                                      workload.available_metrics.list.size());
-                        if(e.category_id == parsed_cat_id &&
-                           e.table_id == parsed_tbl_id && e.id == parsed_entry_id)
-                        {
-                            REQUIRE(e.name == metric_name);
-                            entry_found = true;
-                            break;
-                        }
-                    }
-                    REQUIRE(entry_found);
 
                     len    = 0;
                     result = rocprofvis_controller_get_string(
@@ -1305,7 +1308,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture,
         }
     }
 
-    // Builds metric selectors (metric_id:value_name) from the available_metrics catalog,
+    // Builds metric selectors (metric_uuid:value_name) from the available_metrics catalog,
     // fetches a kernel metrics matrix (pivot table) via the table fetch API, and
     // validates column headers, column types, and cell values for every row.
     // Fixture Reads: m_controller, m_workloads[].id,
@@ -1348,9 +1351,7 @@ TEST_CASE_PERSISTENT_FIXTURE(RocProfVisControllerFixture,
                             vname_idx < tbl_it->second.value_names.size(); vname_idx++)
                         {
                             const auto& vname = tbl_it->second.value_names[vname_idx];
-                            selectors.push_back(std::to_string(entry.category_id) + "." +
-                                                std::to_string(entry.table_id) + "." +
-                                                std::to_string(entry.id) + ":" + vname);
+                            selectors.push_back(std::to_string(entry.uuid) + ":" + vname);
                         }
                     }
                 }

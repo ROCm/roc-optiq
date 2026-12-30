@@ -563,7 +563,11 @@ typedef enum rocprofvis_db_compute_column_enum_t
     kRPVComputeColumnRooflineDeviceMemoryData,
     kRPVComputeColumnRooflineLDSCacheData,
 
+    // The metric id exactly as the database stores it. It is an opaque string: do
+    // not split it or read numbers from it.
     kRPVComputeColumnMetricId,
+    // Retired: no query returns the parts of a metric id. Kept to preserve the
+    // numeric values of this public enum.
     kRPVComputeColumnTableId,
     kRPVComputeColumnSubTableId,
     kRPVComputeColumnEntryId,
@@ -643,6 +647,12 @@ typedef enum rocprofvis_db_compute_column_enum_t
     // Source line that owns a PC sample state, or 0 when an instruction owns it.
     // Appended to preserve the numeric values of this public enum.
     kRPVComputeColumnPcSampleStateSourceLineUuid,
+
+    // Primary key of a metric definition. Unlike a metric id or a metric library
+    // id, it always names exactly one metric.
+    kRPVComputeColumnMetricUuid,
+    // Metric library id ("l2.hit_rate"). Empty when the schema does not have one.
+    kRPVComputeColumnMetricLibraryId,
 } rocprofvis_db_compute_column_enum_t;
 
 // Compute database query use case enumerations
@@ -654,6 +664,8 @@ typedef enum rocprofvis_db_compute_use_case_enum_t
     kRPVComputeFetchWorkloadKernelsList,
     kRPVComputeFetchWorkloadMetricsDefinition,
     kRPVComputeFetchKernelRooflineIntensities,
+    // Retired and not supported. Kept to preserve the numeric values of this
+    // public enum.
     kRPVComputeFetchKernelMetricCategoriesList,
     kRPVComputeFetchMetricCategoryTablesList,
     kRPVComputeFetchMetricValues,
@@ -685,12 +697,13 @@ typedef enum rocprofvis_db_compute_param_enum_t
     kRPVComputeParamWorkloadId,
     kRPVComputeParamKernelId,
     kRPVComputeParamSourceFileUuid,
-    kRPVComputeParamMetricId,
-    kRPVComputeParamMetricSelector,
+    kRPVComputeParamMetricId,            // Whole metric id, matched exactly
+    kRPVComputeParamMetricSelector,      // "metric_uuid:value_name"
     kRPVComputeParamSortColumnIndex,
     kRPVComputeParamSortColumnOrder,
     kRPVComputeParamFilterColumnIndex,   // Column index to filter (0-based)
     kRPVComputeParamFilterExpression,    // Filter expression for that column
+    kRPVComputeParamMetricUuid,          // Primary key of a metric definition
 } rocprofvis_db_compute_param_enum_t;
 
 // Compute database query input parameter structure

@@ -806,14 +806,14 @@ MakeAssistantComputeToolsJson()
              "description. For example \"cache\", \"occupancy\", \"MFMA\", "
              "\"bandwidth\". Returns ids, names and units.");
     AddParam(metrics_list_params, "describe", "array",
-             "Dotted ids to explain rather than values to read. Returns each "
+             "Metric ids or table names to explain rather than values to read. Returns each "
              "one's full description. Use it only when a name is not enough.");
     metrics_list_params["properties"]["describe"]["items"]["type"] = "string";
     AddTool(tools, 3, "list_metrics",
             "What this workload actually recorded, and where to find it. Costs no "
             "database query. Three ways to call it, cheapest first:\n"
-            "1. No arguments: the tables. Each line is a table id, its category "
-            "and table name, how many metrics it holds, and the value names (Avg, "
+            "1. No arguments: the tables. Each line is a table's name, as "
+            "category / table, how many metrics it holds, and the value names (Avg, "
             "Min, Max, Peak and so on) it reports each one under. Start here - it "
             "is a few dozen lines and it is usually enough to pick the table "
             "you want.\n"
@@ -864,9 +864,10 @@ MakeAssistantComputeToolsJson()
     jt::Json get_metrics_params = ObjectParams();
     AddComputeScopeParams(get_metrics_params, true);
     AddParam(get_metrics_params, "metrics", "array",
-             "Dotted metric ids from list_metrics. \"2\" is a whole category, "
-             "\"2.1\" a whole table, \"2.1.4\" one entry. Prefer a table id over "
-             "listing its entries. Names are not accepted - pass the ids.");
+             "What to read, as list_metrics prints it: a metric's id for that "
+             "metric, or a table's name (\"category / table\") for all of it. "
+             "Prefer a table over listing its metrics. Metric names are not "
+             "accepted - pass their ids.");
     get_metrics_params["properties"]["metrics"]["items"]["type"] = "string";
     AddParam(get_metrics_params, "scope", "string",
              "kernel (default) reads the kernel named by kernel_id or kernel_name. "

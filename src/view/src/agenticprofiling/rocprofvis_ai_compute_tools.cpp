@@ -66,9 +66,6 @@ constexpr size_t ASSISTANT_COMPUTE_MAX_METRIC_ROWS = 60;
 // its own can expand to hundreds of entries, so the cap is on selectors rather
 // than on what they resolve to.
 constexpr size_t ASSISTANT_COMPUTE_MAX_SELECTORS = 16;
-// A metric id is category.table.entry; a shorter one selects everything under
-// it.
-constexpr size_t ASSISTANT_METRIC_ID_PARTS = 3;
 // Past this a metric value prints in exponent form: its digits stop meaning
 // anything to the reader long before they stop fitting the buffer.
 constexpr double ASSISTANT_METRIC_MAX_FIXED = 1e15;
@@ -114,8 +111,9 @@ constexpr const char* ASSISTANT_PC_SAMPLES_UNSUPPORTED =
  * memory was slow. That is the standard triage set for this profiler, not a
  * guess at what one workload will need.
  *
- * Matched against the catalogue's own table names because the dotted ids move
- * with the accelerator and the profiling mode, while these names do not. A
+ * Matched against the catalogue's own table names because the metric ids move
+ * with the accelerator and the profiling mode, while these names do not (see
+ * TriageTableKey for the one that did). A
  * table this trace did not record contributes no selector, and kernel_triage
  * names it in its reply.
  */
@@ -132,6 +130,15 @@ constexpr const char* ASSISTANT_TRIAGE_TABLE_NAMES[] = {
     "LDS Statistics",
     "Vector L1 data-return path or Texture Data (TD)",
 };
+
+// `table_name` as the triage names are compared. Newer schemas title the
+// speed-of-light summary after the GPU.
+std::string
+TriageTableKey(const std::string& table_name)
+{
+    const std::string key = Core::String::to_lower_copy(table_name);
+    return key == "gpu speed-of-light" ? "system speed-of-light" : key;
+}
 
 // Display names for the roofline enums, kept in step with the ones the Roofline
 // widget draws so the model and the user name the same line.
@@ -507,107 +514,74 @@ FormatPercentOf(uint64_t part, uint64_t whole)
     return std::string(buffer);
 }
 
-// One part of a dotted id: digits only, and small enough for a uint32_t.
-bool
-ParseMetricIdPart(const std::string& text, size_t begin, size_t end, uint32_t& out)
+// How list_metrics prints a table, and get_metrics takes one.
+std::string
+TableTitle(const AvailableMetrics::Category& category, const AvailableMetrics::Table& table)
 {
-    if(begin == end)
-    {
-        return false;
-    }
-    uint64_t value = 0;
-    for(size_t i = begin; i < end; ++i)
-    {
-        if(text[i] < '0' || text[i] > '9')
-        {
-            return false;
-        }
-        value = value * 10 + static_cast<uint64_t>(text[i] - '0');
-        if(value > UINT32_MAX)
-        {
-            return false;
-        }
-    }
-    out = static_cast<uint32_t>(value);
-    return true;
+    return category.name + " / " + table.name;
 }
 
-// Reads "2", "2.1" or "2.1.4". An empty part - "2..1", or a trailing dot - is
-// refused, and so is a fourth part.
+// Adds what `text` names in the catalogue: every metric with that id (several can
+// share a metric library id), else the tables of that title or name, else the
+// category of that name. Names match whole, ignoring case. False when there is
+// nothing.
 bool
-ParseDottedMetricId(const std::string& text, MetricsRequestParams::MetricID& out)
+AddNamedSelectors(const WorkloadInfo& workload, const std::string& text,
+                  std::vector<MetricsRequestParams::MetricID>& out)
 {
-    uint32_t parts[ASSISTANT_METRIC_ID_PARTS] = {};
-    size_t   count                            = 0;
-    size_t   begin                            = 0;
-    bool     more                             = true;
-    while(more)
+    const size_t before = out.size();
+    for(const AvailableMetrics::Entry* entry : ComputeDataModel::FindMetrics(workload, text))
     {
-        const size_t dot = text.find('.', begin);
-        const size_t end = dot == std::string::npos ? text.size() : dot;
-        if(count == ASSISTANT_METRIC_ID_PARTS ||
-           !ParseMetricIdPart(text, begin, end, parts[count]))
-        {
-            return false;
-        }
-        ++count;
-        more  = dot != std::string::npos;
-        begin = end + 1;
+        out.push_back({ entry->category_id, entry->table_id, entry->id });
     }
-
-    out             = MetricsRequestParams::MetricID{};
-    out.category_id = parts[0];
-    if(count > 1)
-    {
-        out.table_id = parts[1];
-    }
-    if(count > 2)
-    {
-        out.entry_id = parts[2];
-    }
-    return true;
-}
-
-// Whether a selector names something this workload's catalogue has. Checked
-// before fetching, so a wrong id is reported as wrong instead of coming back as
-// an empty result that reads like a metric the trace does not record.
-bool
-SelectorInCatalogue(const AvailableMetrics&               catalogue,
-                    const MetricsRequestParams::MetricID& selector)
-{
-    auto category = catalogue.tree.find(selector.category_id);
-    if(category == catalogue.tree.end())
-    {
-        return false;
-    }
-    if(!selector.table_id.has_value())
+    if(out.size() != before)
     {
         return true;
     }
-    auto table = category->second.tables.find(selector.table_id.value());
-    if(table == category->second.tables.end())
+
+    const std::string wanted = Core::String::to_lower_copy(text);
+    for(const AvailableMetrics::Category* category :
+        workload.available_metrics.ordered_categories)
     {
-        return false;
+        for(const AvailableMetrics::Table* table : category->ordered_tables)
+        {
+            if(Core::String::to_lower_copy(table->name) == wanted ||
+               Core::String::to_lower_copy(TableTitle(*category, *table)) == wanted)
+            {
+                out.push_back({ category->id, table->id, std::nullopt });
+            }
+        }
     }
-    return !selector.entry_id.has_value() ||
-           table->second.entries.count(selector.entry_id.value()) > 0;
+    if(out.size() != before)
+    {
+        return true;
+    }
+
+    for(const AvailableMetrics::Category* category :
+        workload.available_metrics.ordered_categories)
+    {
+        if(Core::String::to_lower_copy(category->name) == wanted)
+        {
+            out.push_back({ category->id, std::nullopt, std::nullopt });
+        }
+    }
+    return out.size() != before;
 }
 
 /*
- * Reads a dotted-id argument into the selectors FetchMetrics takes.
+ * Reads an array of metric ids and table names into the selectors FetchMetrics
+ * takes.
  *
- * Each is an id from list_metrics: "2" is a whole category, "2.1" a table,
- * "2.1.4" one entry. A name is refused rather than guessed at - the catalogue
- * is per-workload and its names are free-form, so matching one loosely here
- * would fetch a metric the model did not ask for - and so is an id this
- * workload's catalogue does not have.
+ * Each is one list_metrics printed: a metric's id, or a table's or category's
+ * name for all of it. What this workload's catalogue does not have is refused
+ * rather than guessed at, so a wrong id is reported as wrong instead of coming
+ * back as an empty result that reads like a metric the trace does not record.
  *
  * Shared by get_metrics and by list_metrics' describe mode, so the two accept
  * exactly the same ids and a model that has learned one has learned both.
  */
 bool
-ParseMetricSelectors(const jt::Json& args, const char* key,
-                     const AvailableMetrics&                      catalogue,
+ParseMetricSelectors(const jt::Json& args, const char* key, const WorkloadInfo& workload,
                      std::vector<MetricsRequestParams::MetricID>& out,
                      std::string&                                 error_out)
 {
@@ -615,9 +589,8 @@ ParseMetricSelectors(const jt::Json& args, const char* key,
     if(!mutable_args.contains(key) || !mutable_args[key].isArray())
     {
         error_out = std::string(key) +
-                    " must be an array of dotted ids from list_metrics, for "
-                    "example [\"2.1\"] for a whole table or [\"2.1.4\"] for one "
-                    "entry.";
+                    " must be an array of metric ids or table names, as "
+                    "list_metrics prints them.";
         return false;
     }
 
@@ -630,7 +603,7 @@ ParseMetricSelectors(const jt::Json& args, const char* key,
     {
         error_out = std::string(key) + " has too many entries. Use at most " +
                     std::to_string(ASSISTANT_COMPUTE_MAX_SELECTORS) +
-                    ", and prefer a whole table id over listing its entries.";
+                    ", and prefer a whole table over listing its metrics.";
         return false;
     }
 
@@ -639,39 +612,30 @@ ParseMetricSelectors(const jt::Json& args, const char* key,
         if(!entry.isString())
         {
             error_out = std::string("Every entry of ") + key +
-                        " must be a dotted id string from list_metrics, such as "
-                        "\"2.1.4\".";
+                        " must be a string: a metric id or a table name from "
+                        "list_metrics.";
             return false;
         }
 
-        const std::string              text = Core::String::trim_copy(entry.getString());
-        MetricsRequestParams::MetricID selector{};
-        if(!ParseDottedMetricId(text, selector))
+        const std::string text = Core::String::trim_copy(entry.getString());
+        if(!AddNamedSelectors(workload, text, out))
         {
             error_out = "\"" + text +
-                        "\" is not a metric id. Use the dotted ids list_metrics "
-                        "printed, such as \"2.1\" or \"2.1.4\".";
+                        "\" is not a metric id or table name in this workload's "
+                        "catalogue. Call list_metrics for the ones it does have, "
+                        "and copy them whole.";
             return false;
         }
-        if(!SelectorInCatalogue(catalogue, selector))
-        {
-            error_out = "\"" + text +
-                        "\" is not in this workload's metric catalogue. Call "
-                        "list_metrics for the ids it does have.";
-            return false;
-        }
-        out.push_back(selector);
     }
 
     if(out.empty())
     {
-        error_out = std::string(key) + " was empty. Pass at least one id from "
-                                       "list_metrics.";
+        error_out = std::string(key) + " was empty. Pass at least one id or table "
+                                       "name from list_metrics.";
         return false;
     }
     return true;
 }
-
 // Whether one catalogue entry falls under a selector. A selector with no table
 // covers a whole category, one with no entry a whole table.
 bool
@@ -699,8 +663,12 @@ void
 AppendCatalogueEntry(std::ostringstream& out, const AvailableMetrics::Entry& entry,
                      bool with_description)
 {
-    out << "  " << entry.category_id << "." << entry.table_id << "." << entry.id << "  "
-        << entry.name;
+    out << "  " << entry.metric_id << "  ";
+    if(!entry.library_id.empty() && entry.library_id != entry.metric_id)
+    {
+        out << "(" << entry.library_id << ")  ";
+    }
+    out << entry.name;
     if(!entry.unit.empty())
     {
         out << "  [" << entry.unit << "]";
@@ -1019,7 +987,7 @@ ToolListMetrics(const AssistantToolContext& context, const jt::Json& args,
 
     std::ostringstream out;
     out << "workload_id: " << workload->id << "\n";
-    out << "metric_id_format: category.table.entry\n";
+    out << "metric_id_format: opaque string, copy it whole\n";
 
     // Descriptions, for ids the model already has. Asked for by name because
     // they are the expensive half of the catalogue and are rarely needed: a
@@ -1027,7 +995,7 @@ ToolListMetrics(const AssistantToolContext& context, const jt::Json& args,
     if(HasArg(args, "describe"))
     {
         std::vector<MetricsRequestParams::MetricID> selectors;
-        if(!ParseMetricSelectors(args, "describe", metrics, selectors, error))
+        if(!ParseMetricSelectors(args, "describe", *workload, selectors, error))
         {
             return DoneResult(error, "Bad describe");
         }
@@ -1111,7 +1079,7 @@ ToolListMetrics(const AssistantToolContext& context, const jt::Json& args,
     }
 
     // The default, and the cheap one: which tables exist, not what is in them.
-    // A full catalogue is hundreds of entries and the model needs a table id to
+    // A full catalogue is hundreds of entries and the model needs a table to
     // fetch, so listing every entry up front spends a lot of context on rows it
     // will not use. It narrows with search or fetches a whole table from here.
     out << "tables:\n";
@@ -1127,8 +1095,8 @@ ToolListMetrics(const AssistantToolContext& context, const jt::Json& args,
             {
                 continue;
             }
-            out << "  " << category->id << "." << table->id << "  " << category->name
-                << " / " << table->name << "  (" << table->ordered_entries.size()
+            out << "  " << TableTitle(*category, *table) << "  ("
+                << table->ordered_entries.size()
                 << " metrics)";
             if(!table->value_names.empty())
             {
@@ -1143,7 +1111,7 @@ ToolListMetrics(const AssistantToolContext& context, const jt::Json& args,
     }
     out << "total_metrics: " << metrics.list.size() << "\n";
     out << "note: this is the shape of the catalogue, not its contents. Pass a "
-           "table id to get_metrics to read all of it, call again with search to "
+           "table's name to get_metrics to read all of it, call again with search to "
            "find one metric by word, or with describe to see what given ids "
            "measure. A metric that is not in this workload does not exist in this "
            "trace, whatever the architecture usually records.\n";
@@ -1264,7 +1232,7 @@ CollectTriageSelectors(const WorkloadInfo&                          workload,
                 continue;
             }
             const std::vector<std::string>::const_iterator match = std::find(
-                wanted.begin(), wanted.end(), Core::String::to_lower_copy(table->name));
+                wanted.begin(), wanted.end(), TriageTableKey(table->name));
             if(match == wanted.end())
             {
                 continue;
@@ -1416,7 +1384,7 @@ ToolGetMetrics(const AssistantToolContext& context, const jt::Json& args,
     }
 
     std::vector<MetricsRequestParams::MetricID> selectors;
-    if(!ParseMetricSelectors(args, "metrics", workload->available_metrics, selectors,
+    if(!ParseMetricSelectors(args, "metrics", *workload, selectors,
                              error))
     {
         return DoneResult(error, "Bad metrics");
@@ -2274,8 +2242,7 @@ FinishAssistantComputeFetch(const AssistantToolContext& context,
 
                 table_has_rows = true;
                 ++printed;
-                table_out << "    " << category->id << "." << table->id << "."
-                          << entry->id << "  " << entry->name;
+                table_out << "    " << entry->metric_id << "  " << entry->name;
                 if(!entry->unit.empty())
                 {
                     table_out << " [" << entry->unit << "]";
@@ -2310,13 +2277,13 @@ FinishAssistantComputeFetch(const AssistantToolContext& context,
 
             if(table_has_rows)
             {
-                tables << "  " << category->name << " / " << table->name << "\n";
+                tables << "  " << TableTitle(*category, *table) << "\n";
                 tables << table_out.str();
             }
             if(fetch.compute_triage)
             {
                 (table_has_rows ? printed_tables : empty_tables)
-                    .push_back(Core::String::to_lower_copy(table->name));
+                    .push_back(TriageTableKey(table->name));
             }
         }
     }

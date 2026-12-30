@@ -35,6 +35,7 @@ public:
 private:
     struct Metric 
     {
+        uint64_t uuid;
         size_t id_idx;
         size_t name_idx;
         rocprofvis_controller_metric_source_type_t source_type;

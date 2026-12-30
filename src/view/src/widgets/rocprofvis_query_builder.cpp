@@ -65,21 +65,21 @@ QueryBuilder::Render()
         ImGui::SameLine();
 
         if(m_selections[LEVEL_CATEGORY])
-            ImGui::Text("%s", m_selections[LEVEL_CATEGORY]->id_str.c_str());
+            ImGui::Text("%s", m_selections[LEVEL_CATEGORY]->label.c_str());
         else
             ImGui::TextDisabled("Category");
         ImGui::SameLine();
 
-        ImGui::Text(".");
+        ImGui::Text(" / ");
         ImGui::SameLine();
 
         if(m_selections[LEVEL_TABLE])
-            ImGui::Text("%s", m_selections[LEVEL_TABLE]->id_str.c_str());
+            ImGui::Text("%s", m_selections[LEVEL_TABLE]->label.c_str());
         else
             ImGui::TextDisabled("Table");
         ImGui::SameLine();
 
-        ImGui::Text(".");
+        ImGui::Text(" / ");
         ImGui::SameLine();
 
         if(m_selections[LEVEL_ENTRY])
@@ -188,7 +188,7 @@ QueryBuilder::GetItems() const
     if(m_level == LEVEL_CATEGORY)
     {
         for(const auto* cat : workload.available_metrics.ordered_categories)
-            items.push_back({ cat->id, std::to_string(cat->id), cat->name });
+            items.push_back({ cat->id, "", cat->name });
         return items;
     }
 
@@ -201,7 +201,7 @@ QueryBuilder::GetItems() const
     if(m_level == LEVEL_TABLE)
     {
         for(const auto* tbl : category.ordered_tables)
-            items.push_back({ tbl->id, std::to_string(tbl->id), tbl->name });
+            items.push_back({ tbl->id, "", tbl->name });
         return items;
     }
 
@@ -214,14 +214,14 @@ QueryBuilder::GetItems() const
     if(m_level == LEVEL_ENTRY)
     {
         for(const auto* entry : table.ordered_entries)
-            items.push_back({ entry->id, std::to_string(entry->id), entry->name });
+            items.push_back({ entry->id, entry->metric_id, entry->name });
         return items;
     }
 
     if(m_level == LEVEL_VALUE_NAME)
     {
         for(uint32_t i = 0; i < table.value_names.size(); i++)
-            items.push_back({ i, std::to_string(i), table.value_names[i] });
+            items.push_back({ i, "", table.value_names[i] });
     }
 
     return items;
@@ -254,15 +254,16 @@ QueryBuilder::ClearFrom(int level)
 std::string
 QueryBuilder::GetQueryString() const
 {
-    std::string result;
-    if(m_selections[LEVEL_CATEGORY])
-        result = std::to_string(m_selections[LEVEL_CATEGORY]->id);
-    if(m_selections[LEVEL_TABLE])
-        result += "." + std::to_string(m_selections[LEVEL_TABLE]->id);
-    if(m_selections[LEVEL_ENTRY])
-        result += "." + std::to_string(m_selections[LEVEL_ENTRY]->id);
+    const AvailableMetrics::Entry* entry = GetSelectedMetricInfo();
+    if(!entry)
+    {
+        return "";
+    }
+    std::string result = std::to_string(entry->metric_uuid);
     if(!m_value_name.empty())
+    {
         result += ":" + m_value_name;
+    }
     return result;
 }
 

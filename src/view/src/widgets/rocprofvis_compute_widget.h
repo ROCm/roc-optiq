@@ -18,8 +18,8 @@ namespace RocProfVis
 namespace View
 {
 inline constexpr float TABLE_TOOLTIP_MAX_WIDTH = 400.0f;
-inline constexpr uint32_t METRIC_CAT_SOL       = 2;
-inline constexpr uint32_t METRIC_TABLE_SOL     = 1;
+// Row keys of metrics only B has carry this bit so they cannot collide with A's.
+inline constexpr uint32_t COMPARE_B_ONLY_ENTRY_BIT = 1u << 31;
 
 class DataProvider;
 class ComputeSelection;
@@ -59,8 +59,8 @@ struct MetricCompareOptions
 const AvailableMetrics::Table*
 FindMetricTable(const WorkloadInfo* workload, uint32_t category_id, uint32_t table_id);
 
-// `table`'s counterpart of another workload's `entry`: the same id with the same
-// name, else the same name (ids can shift between GPU architectures); null when
+// `table`'s counterpart of another workload's `entry`: the same metric, else the
+// one of the same name (ids can shift between GPU architectures); null when
 // there is none.
 const AvailableMetrics::Entry*
 MatchMetricEntry(const AvailableMetrics::Table* table, const AvailableMetrics::Entry& entry);
@@ -71,6 +71,12 @@ MatchMetricEntry(const AvailableMetrics::Table* table, const AvailableMetrics::E
 MetricId
 SwappedComparePinKey(const MetricId& key, const WorkloadInfo* a_workload,
                      const WorkloadInfo* b_workload);
+
+// The row key of a metric only B has, whether a key is one, and the metric a key
+// stands for.
+MetricId BOnlyRowKey(const MetricId& metric_id);
+bool     IsBOnlyRowKey(const MetricId& key);
+MetricId RowKeyMetricId(const MetricId& key);
 
 class MetricTableBase : public RocWidget
 {
@@ -88,8 +94,8 @@ public:
         // A metric found on only one side of a comparison.
         bool                         unmatched = false;
     };
-    // Metric id order, with a comparison's metric only B has right after A's of
-    // the same id.
+    // Listing order, with a comparison's metric only B has right after A's of
+    // the same key.
     struct RowOrder
     {
         bool operator()(const MetricId& lhs, const MetricId& rhs) const;
@@ -99,9 +105,9 @@ public:
     explicit MetricTableBase(std::string event_source_id = {});
     virtual ~MetricTableBase() = default;
     void Render() override;
-    // Pins and pin callbacks use the row's key: the metric's id, or for a row
-    // only B has, its id with the B-only bit, so it stays apart from A's metric
-    // of the same id.
+    // Pins and pin callbacks use the row's key: the metric's handles, or for a
+    // row only B has, those with the B-only bit, so it stays apart from A's
+    // metric.
     void ChangePinState(const MetricId& metric_id);
     bool IsMetricPinned(MetricId metric_id);
     void SetPinMetricCallback(std::function<void(MetricId)> callback);
@@ -217,8 +223,7 @@ public:
                   const MetricValueLookup&       get_value);
     // One table compared across two kernels: `a_table` from A's workload and
     // `b_table` from B's (either may be null when only one workload has it).
-    // Metrics pair up by id, else by name; B-only metrics are listed by id
-    // among A's.
+    // Metrics pair up as MatchMetricEntry has it.
     void PopulateComparison(uint32_t category_id, const AvailableMetrics::Table* a_table,
                             const AvailableMetrics::Table* b_table,
                             const MetricValueLookup& get_a, const MetricValueLookup& get_b,

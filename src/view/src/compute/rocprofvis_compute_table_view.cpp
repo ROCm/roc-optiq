@@ -4,16 +4,18 @@
 #include "rocprofvis_compute_table_view.h"
 #include "icons/rocprovfis_icon_defines.h"
 #include "model/compute/rocprofvis_compute_data_model.h"
+#include "rocprofvis_compute_saved_metric.h"
 #include "rocprofvis_compute_selection.h"
 #include "rocprofvis_requests.h"
 #include "rocprofvis_settings_manager.h"
 #include "rocprofvis_utils.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
-#include <limits>
 #include <utility>
 
 namespace RocProfVis
@@ -22,7 +24,6 @@ namespace View
 {
 
 constexpr const char* JSON_KEY_PINNED_METRICS    = "pins";
-constexpr const char* JSON_KEY_PINNED_METRICS_ID = "id";
 constexpr const char* JSON_KEY_SHOWN_TABLES      = "tables";
 constexpr const char* JSON_KEY_COMPARE_COLUMNS   = "compare_columns";
 constexpr const char* JSON_KEY_COMPARE_UNMATCHED = "compare_unmatched";
@@ -49,20 +50,6 @@ constexpr float MIN_TABLE_HEIGHT_FRAMES = 5.0f;
 constexpr float METRIC_TABLES_PANE_MIN_WIDTH_FRAMES         = 18.0f;
 constexpr float METRIC_TABLES_PANE_COMPARE_MIN_WIDTH_FRAMES = 25.0f;
 
-// Shown until the user picks otherwise: System Speed-of-Light, the headline
-// per-kernel table.
-constexpr uint64_t DEFAULT_SHOWN_TABLE =
-    MetricId::GetTableKey(METRIC_CAT_SOL, METRIC_TABLE_SOL);
-
-// "2.1  System Speed-of-Light": the dotted prefix matches the metric ids shown
-// in the table's rows.
-static std::string
-TableLabel(uint32_t category_id, const AvailableMetrics::Table& table)
-{
-    return std::to_string(category_id) + "." + std::to_string(table.id) + "  " +
-           table.name;
-}
-
 static float
 MinTableHeight()
 {
@@ -82,7 +69,8 @@ ComputeTableView::ComputeTableView(DataProvider&                     data_provid
 , m_compare_kernel_id(ComputeSelection::INVALID_SELECTION_ID)
 , m_compare_client_id(IdGenerator::GetInstance().GenerateId())
 {
-    m_enabled_tables.insert(DEFAULT_SHOWN_TABLE);
+    m_default_table = m_data_provider.ComputeModel().GetSpeedOfLightTableKey();
+    m_enabled_tables.insert(m_default_table);
     m_pinned_metric_table.SetEmbedded(true);
     m_pinned_metric_table.SetPinMetricCallback([this](MetricId metric_id) {
         m_pinned_metrics.erase(metric_id);
@@ -462,8 +450,7 @@ ComputeTableView::RenderTablePicker(const std::vector<ListedTable>& listed)
         for(const ListedTable& table : listed)
         {
             if(contains_ignore_case(*table.category_name, m_picker_filter) ||
-               contains_ignore_case(TableLabel(table.category_id, table.Named()),
-                                    m_picker_filter))
+               contains_ignore_case(table.Named().name, m_picker_filter))
             {
                 matches.push_back(&table);
             }
@@ -494,14 +481,12 @@ ComputeTableView::RenderTablePicker(const std::vector<ListedTable>& listed)
                 on_count += m_enabled_tables.count(matches[end]->Key());
             }
             int state = on_count == 0 ? 0 : (on_count == end - first ? ALL_ON : SOME_ON);
-            const std::string category_label =
-                std::to_string(matches[first]->category_id) + "  " + *category;
             if(first > 0)
             {
                 ImGui::Spacing();
             }
             ImGui::PushID(static_cast<int>(first));
-            if(ImGui::CheckboxFlags(category_label.c_str(), &state, ALL_ON))
+            if(ImGui::CheckboxFlags(category->c_str(), &state, ALL_ON))
             {
                 for(size_t i = first; i < end; ++i)
                 {
@@ -523,7 +508,11 @@ ComputeTableView::RenderTablePicker(const std::vector<ListedTable>& listed)
                 const ListedTable& table = *matches[i];
                 const uint64_t     key   = table.Key();
                 bool               on    = m_enabled_tables.count(key) > 0;
-                if(ImGui::Checkbox(TableLabel(table.category_id, table.Named()).c_str(), &on))
+                // Tables of different categories may share a name.
+                ImGui::PushID(static_cast<int>(i));
+                const bool toggled = ImGui::Checkbox(table.Named().name.c_str(), &on);
+                ImGui::PopID();
+                if(toggled)
                 {
                     if(on)
                     {
@@ -669,7 +658,7 @@ ComputeTableView::RenderTables(const std::vector<ListedTable>& listed)
         any_shown = true;
 
         // "###" keeps the header's open state keyed by table, not by label.
-        std::string label = TableLabel(table.category_id, table.Named());
+        std::string label = table.Named().name;
         if(m_compare_active && (!table.a || !table.b))
         {
             label += table.a ? "  (A only)" : "  (B only)";
@@ -830,12 +819,21 @@ ComputeTableView::Preset::ToJson(jt::Json& json)
     // Saved even when empty: a missing list would leave the current one on load.
     jt::Json& pins = json[JSON_KEY_PINNED_METRICS];
     pins.setArray();
-    int pin_index = 0;
-    for(const MetricId& id : m_widget.m_pinned_metrics)
+    const ComputeDataModel& model       = m_widget.m_data_provider.ComputeModel();
+    const uint32_t          workload_id = m_widget.m_compute_selection->GetSelectedWorkload();
+    int                     pin_index   = 0;
+    for(const MetricId& key : m_widget.m_pinned_metrics)
     {
-        pins[pin_index][JSON_KEY_PINNED_METRICS_ID][0] = id.category_id;
-        pins[pin_index][JSON_KEY_PINNED_METRICS_ID][1] = id.table_id;
-        pins[pin_index][JSON_KEY_PINNED_METRICS_ID][2] = id.entry_id;
+        const MetricId      metric_id = RowKeyMetricId(key);
+        const WorkloadInfo* workload  = model.FindWorkloadWithMetric(workload_id, metric_id);
+        if(!workload)
+        {
+            continue;
+        }
+        SavedMetric saved =
+            MakeSavedMetric(*workload, *ComputeDataModel::GetMetricInfo(*workload, metric_id));
+        saved.only_in_b = IsBOnlyRowKey(key);
+        WriteSavedMetric(saved, pins[pin_index]);
         pin_index++;
     }
     jt::Json& tables = json[JSON_KEY_SHOWN_TABLES];
@@ -843,9 +841,20 @@ ComputeTableView::Preset::ToJson(jt::Json& json)
     int table_index = 0;
     for(uint64_t key : m_widget.m_enabled_tables)
     {
-        tables[table_index][0] = MetricId::ExtractCategoryId(key);
-        tables[table_index][1] = MetricId::ExtractTableId(key);
-        table_index++;
+        for(const WorkloadInfo* workload : model.GetWorkloadList())
+        {
+            const uint32_t                 category_id = MetricId::ExtractCategoryId(key);
+            const AvailableMetrics::Table* table =
+                FindMetricTable(workload, category_id, MetricId::ExtractTableId(key));
+            if(table)
+            {
+                WriteSavedTable(
+                    { workload->available_metrics.tree.at(category_id).name, table->name, {} },
+                    tables[table_index]);
+                table_index++;
+                break;
+            }
+        }
     }
     const MetricCompareOptions& compare = m_widget.m_compare_options;
     jt::Json&                   columns = json[JSON_KEY_COMPARE_COLUMNS];
@@ -866,19 +875,9 @@ ComputeTableView::Preset::FromJson(jt::Json& json)
         return false;
     }
 
-    auto read_uint32 = [](const jt::Json& value, uint32_t& out) -> bool {
-        if(!value.isLong())
-        {
-            return false;
-        }
-        const long long raw = value.getLong();
-        if(raw < 0 || raw > static_cast<long long>(std::numeric_limits<uint32_t>::max()))
-        {
-            return false;
-        }
-        out = static_cast<uint32_t>(raw);
-        return true;
-    };
+    // What this trace lacks is left out.
+    const ComputeDataModel& model       = m_widget.m_data_provider.ComputeModel();
+    const uint32_t          workload_id = m_widget.m_compute_selection->GetSelectedWorkload();
 
     bool               has_pins = false;
     std::set<MetricId> parsed_pins;
@@ -891,22 +890,20 @@ ComputeTableView::Preset::FromJson(jt::Json& json)
         }
         for(jt::Json& obj : pins.getArray())
         {
-            if(!obj.isObject() || !obj.contains(JSON_KEY_PINNED_METRICS_ID) ||
-               !obj[JSON_KEY_PINNED_METRICS_ID].isArray() ||
-               obj[JSON_KEY_PINNED_METRICS_ID].getArray().size() != 3)
+            SavedMetric saved;
+            if(!ReadSavedMetric(obj, saved))
             {
                 return false;
             }
-            const std::vector<jt::Json>& parts =
-                obj[JSON_KEY_PINNED_METRICS_ID].getArray();
-            MetricId id;
-            if(!read_uint32(parts[0], id.category_id) ||
-               !read_uint32(parts[1], id.table_id) ||
-               !read_uint32(parts[2], id.entry_id))
+            const AvailableMetrics::Entry* entry = FindSavedMetric(model, workload_id, saved);
+            if(!entry)
             {
-                return false;
+                spdlog::warn("Preset: no metric {} {} to pin in this trace", saved.id,
+                             saved.name);
+                continue;
             }
-            parsed_pins.insert(id);
+            const MetricId metric_id{ entry->category_id, entry->table_id, entry->id };
+            parsed_pins.insert(saved.only_in_b ? BOnlyRowKey(metric_id) : metric_id);
         }
         has_pins = true;
     }
@@ -922,18 +919,19 @@ ComputeTableView::Preset::FromJson(jt::Json& json)
         }
         for(jt::Json& obj : tables.getArray())
         {
-            if(!obj.isArray() || obj.getArray().size() != 2)
+            SavedTable saved;
+            if(!ReadSavedTable(obj, saved))
             {
                 return false;
             }
-            const std::vector<jt::Json>& parts       = obj.getArray();
-            uint32_t                     category_id = 0;
-            uint32_t                     table_id    = 0;
-            if(!read_uint32(parts[0], category_id) || !read_uint32(parts[1], table_id))
+            const std::optional<uint64_t> key = FindSavedTable(model, workload_id, saved);
+            if(!key)
             {
-                return false;
+                spdlog::warn("Preset: no metric table {}{} in this trace",
+                             saved.legacy_table_prefix, saved.table);
+                continue;
             }
-            parsed_tables.insert(MetricId::GetTableKey(category_id, table_id));
+            parsed_tables.insert(*key);
         }
         has_tables = true;
     }
@@ -1004,7 +1002,7 @@ ComputeTableView::Preset::FromJson(jt::Json& json)
         m_widget.m_pinned_metrics  = std::move(parsed_pins);
         m_widget.m_enabled_tables  = has_tables
                                          ? std::move(parsed_tables)
-                                         : std::set<uint64_t>{ DEFAULT_SHOWN_TABLE };
+                                         : std::set<uint64_t>{ m_widget.m_default_table };
         m_widget.m_compare_options = compare;
         m_widget.RebuildTableDataCache();
         m_widget.RefreshPins();
@@ -1029,7 +1027,7 @@ void
 ComputeTableView::Preset::Reset()
 {
     m_widget.m_pinned_metrics.clear();
-    m_widget.m_enabled_tables  = { DEFAULT_SHOWN_TABLE };
+    m_widget.m_enabled_tables  = { m_widget.m_default_table };
     m_widget.m_compare_options = MetricCompareOptions();
     m_widget.RebuildTableDataCache();
     m_widget.RefreshPins();

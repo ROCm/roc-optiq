@@ -27,6 +27,8 @@ public:
 
     void SetWorkload(const WorkloadInfo* workload);
 
+    // The kernel table query for the picked metric, "metric_uuid:value_name";
+    // empty until one is picked.
     std::string GetQueryString() const;
     std::string GetMetricName() const;
     std::string GetValueName() const;
@@ -43,7 +45,7 @@ private:
     struct LevelItem
     {
         uint32_t    id;
-        std::string id_str;
+        std::string id_str;  // A metric's id; empty at the other levels.
         std::string label;
     };
 

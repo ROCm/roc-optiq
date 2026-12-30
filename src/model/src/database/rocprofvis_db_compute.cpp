@@ -16,8 +16,6 @@ namespace DataModel
 		{kRPVComputeFetchWorkloadKernelsList, "Fetch list of kernels in a workload" },
 		{kRPVComputeFetchWorkloadMetricsDefinition, "Fetch list of metrics in a workload" },
 		{kRPVComputeFetchKernelRooflineIntensities, "Fetch roofline intensities of a kernel" },
-		{kRPVComputeFetchKernelMetricCategoriesList, "Fetch list of metric categories in a kernel" },
-		{kRPVComputeFetchMetricCategoryTablesList, "Fetch list of tables in a category" },
 		{kRPVComputeFetchMetricValues, "Fetch kernel aggregated values of metrics"},
 		{kRPVComputeFetchKernelMetricsMatrix, "Fetch kernel metrics matrix with pivoted metric columns"},
 		{kRPVComputeFetchWorkloadMetricValueNames, "Fetch distinct value names per metric in a workload"},
@@ -64,12 +62,11 @@ namespace DataModel
 		{"device_memory_data", kRPVComputeColumnRooflineDeviceMemoryData},
 		{"lds_cache_data", kRPVComputeColumnRooflineLDSCacheData},
 		{"l0_cache_data", kRPVComputeColumnRooflineL0CacheData},
-		{"table_id", kRPVComputeColumnTableId},
-		{"sub_table_id", kRPVComputeColumnSubTableId},
-		{"entry_id", kRPVComputeColumnEntryId},
 		{"table_name", kRPVComputeColumnMetricTableName},
 		{"sub_table_name", kRPVComputeColumnMetricSubTableName},
 		{"metric_id", kRPVComputeColumnMetricId},
+		{"metric_uuid", kRPVComputeColumnMetricUuid},
+		{"metric_library_id", kRPVComputeColumnMetricLibraryId},
 		{"metric_name", kRPVComputeColumnMetricName},
 		{"metric_description", kRPVComputeColumnMetricDescription},
 		{"value_name", kRPVComputeColumnMetricValueName},
@@ -271,15 +268,19 @@ namespace DataModel
 				query_out += "workload_id, ";
 				query_out += "name as metric_name, ";
 				query_out += "description as metric_description, ";
-				query_out += "substr(metric_id, 0, instr(metric_id, '.')) as table_id, ";
-				query_out += "metric_id as sub_table_id, "; //parsed in callback method
-				query_out += "metric_id as entry_id, "; //parsed in callback method
+				query_out += "metric_uuid, ";
+				query_out += "COALESCE(metric_id, '') as metric_id, ";
+				query_out += (m_db != nullptr && m_db->m_has_metric_library_id)
+					? "COALESCE(metric_library_id, '') as metric_library_id, "
+					: "'' as metric_library_id, ";
 				query_out += "table_name, ";
 				query_out += "sub_table_name, ";
 				query_out += "unit ";
 				query_out += "FROM compute_metric_definition ";
 				query_out += "WHERE workload_id = ";
 				query_out += params[0].param_str;
+				// The order the profiler wrote the metrics in, table by table.
+				query_out += " ORDER BY metric_uuid";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}
@@ -291,32 +292,23 @@ namespace DataModel
 		if (IsVersionGreaterOrEqual("1.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			if (num == 2 && params != nullptr &&
-				params[0].param_type == kRPVComputeParamWorkloadId &&
-				params[1].param_type == kRPVComputeParamMetricId)
+			if (num >= 2 && params != nullptr &&
+				params[0].param_type == kRPVComputeParamWorkloadId)
 			{
-				query_out = "SELECT DISTINCT value_name FROM ";
-				query_out += IsVersionGreaterOrEqual("1.3.0") ? "compute_workload_metric_value " : "compute_metric_value ";
-				std::string in_query;
-				auto metric_lookup_it = m_db->m_metric_uuid_lookup.find(
-					std::atol(params[0].param_str));
-				if (metric_lookup_it != m_db->m_metric_uuid_lookup.end())
+				std::set<uint32_t> metric_uuids;
+				const uint32_t workload_id = std::atol(params[0].param_str);
+				for (uint32_t i = 1; i < num; i++)
 				{
-					for (const auto& [metric_id, metric_uuid] : metric_lookup_it->second)
+					if (!ParseMetricParam(params[i], workload_id, metric_uuids))
 					{
-						if (metric_id.find(params[1].param_str) == 0)
-						{
-							if (!in_query.empty())
-							{
-								in_query += ",";
-							}
-							in_query += std::to_string(metric_uuid);
-						}
+						return kRocProfVisDmResultInvalidParameter;
 					}
 				}
-				query_out += in_query.empty()
+				query_out = "SELECT DISTINCT value_name FROM ";
+				query_out += IsVersionGreaterOrEqual("1.3.0") ? "compute_workload_metric_value " : "compute_metric_value ";
+				query_out += metric_uuids.empty()
 					? "WHERE 0"
-					: "WHERE metric_uuid IN(" + in_query + ")";
+					: "WHERE metric_uuid IN(" + JoinMetricUuids(metric_uuids) + ")";
 				result = kRocProfVisDmResultSuccess;
 			}
 		}
@@ -859,87 +851,6 @@ namespace DataModel
 		return kRocProfVisDmResultSuccess;
 	}
 
-	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelMetricCategoriesList(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
-		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
-		if (IsVersionGreaterOrEqual("1.2.0"))
-		{
-			result = kRocProfVisDmResultInvalidParameter;
-			uint64_t kernel_id = 0;
-			if (num == 1 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
-			    read_compute_id(params[0].param_str, kernel_id))
-			{
-				query_out = "SELECT ";
-				query_out += "substr(metric_id, 0, instr(metric_id, '.')) as table_id, ";
-				query_out += "table_name ";
-				if (IsVersionGreaterOrEqual("1.3.0"))
-				{
-					query_out += " FROM compute_kernel_metric_view ";
-				}
-				else
-				{
-					query_out += " FROM compute_metric_view ";
-				}
-				query_out += "WHERE kernel_uuid = ";
-				query_out += std::to_string(kernel_id);
-				query_out += " GROUP BY table_name";
-				result = kRocProfVisDmResultSuccess;
-			}
-		}
-		return result;
-	}
-
-	rocprofvis_dm_result_t ComputeQueryFactory::GetComputeMetricCategoryTablesList(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out) {
-		rocprofvis_dm_result_t result = kRocProfVisDmResultNotSupported;
-		if (IsVersionGreaterOrEqual("1.2.0"))
-		{
-			result = kRocProfVisDmResultInvalidParameter;
-			uint64_t kernel_id = 0;
-			if (num == 2 && params != nullptr && params[0].param_type == kRPVComputeParamKernelId &&
-			    params[1].param_type == kRPVComputeParamMetricId &&
-			    read_compute_id(params[0].param_str, kernel_id))
-			{
-				query_out = "SELECT ";
-				query_out += "metric_id as sub_table_id, "; //parsed in callback method
-				query_out += "sub_table_name ";
-				if (IsVersionGreaterOrEqual("1.3.0"))
-				{
-					query_out += " FROM compute_kernel_metric_view ";
-				}
-                else
-				{
-					query_out += " FROM compute_metric_view ";
-				}
-				query_out += "WHERE kernel_uuid = ";
-				query_out += std::to_string(kernel_id);
-				query_out += " AND metric_id LIKE '";
-				query_out += params[1].param_str;
-				query_out += "%' GROUP BY table_name";
-				result = kRocProfVisDmResultSuccess;
-			}
-		}
-		return result;
-	}
-
-	MetricIdFormat ComputeQueryFactory::ClassifyMetricIdFormat(const std::string& s) {
-		size_t first = s.find('.');
-		if (first == std::string::npos) return MetricIdFormat::Other;
-
-		size_t second = s.find('.', first + 1);
-
-		if (second == std::string::npos) {
-			if (first > 0 && first < s.size() - 1)
-				return MetricIdFormat::XY;
-		} else {
-			if (first > 0 &&
-				second > first + 1 &&
-				second < s.size() - 1 &&
-				s.find('.', second + 1) == std::string::npos)
-				return MetricIdFormat::XYZ;
-		}
-
-		return MetricIdFormat::Other;
-	}
-
 	std::string ComputeQueryFactory::SanitizeMetricValueName(const std::string& name) {
 		std::string temp;
 		temp.reserve(name.length() + 10);
@@ -980,7 +891,7 @@ rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelMetricsMatrix(
 		int         sort_column_index = 2;
 		std::string sort_order        = "DESC";
 
-		std::vector<std::pair<std::string,std::string>> metric_selectors;
+		std::vector<std::pair<uint32_t,std::string>> metric_selectors;
 		std::unordered_map<size_t,std::string> column_filters;
 
 		size_t last_filter_column_index = 0;
@@ -1001,14 +912,19 @@ rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelMetricsMatrix(
 				size_t colon_pos = selector.find(':');
 				if(colon_pos != std::string::npos)
 				{
-					std::string metric_id  = selector.substr(0, colon_pos);
+					uint64_t metric_uuid = 0;
+					if(!read_compute_id(selector.substr(0, colon_pos).c_str(), metric_uuid) ||
+						metric_uuid > UINT32_MAX)
+					{
+						return kRocProfVisDmResultInvalidParameter;
+					}
 					std::string value_name = selector.substr(colon_pos + 1);
 
 					std::transform(value_name.begin(), value_name.end(),
 						value_name.begin(),
 						[](unsigned char c) -> char { return static_cast<char>(std::tolower(c)); });
 
-					metric_selectors.emplace_back(metric_id, value_name);
+					metric_selectors.emplace_back(static_cast<uint32_t>(metric_uuid), value_name);
 				}
 			}
 			else if(params[i].param_type == kRPVComputeParamSortColumnIndex)
@@ -1045,15 +961,12 @@ rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelMetricsMatrix(
 				};
 
 
-			for(const auto& [metric_id,value_name] : metric_selectors)
+			for(const auto& [metric_uuid,value_name] : metric_selectors)
 			{
-				std::string metric_alias = metric_id;
-				std::replace(metric_alias.begin(), metric_alias.end(), '.', '_');
-
 				std::string sanitized_value_name = SanitizeMetricValueName(value_name);
 
 				std::string column_name =
-					"metric_" + metric_alias + "_" + sanitized_value_name;
+					"metric_" + std::to_string(metric_uuid) + "_" + sanitized_value_name;
 
 				column_names.push_back({ column_name, kRPVDataTypeDouble});
 			}
@@ -1073,13 +986,13 @@ rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelMetricsMatrix(
 			jt::Json metrics;
 			metrics.setArray();
 
-			for(const auto& [metric_id,value_name] : metric_selectors)
+			for(const auto& [metric_uuid,value_name] : metric_selectors)
 			{
 				jt::Json m;
 				m.setObject();
 
-				m["metric_id"]  = metric_id;
-				m["value_name"] = value_name;
+				m["metric_uuid"] = metric_uuid;
+				m["value_name"]  = value_name;
 
 				metrics.getArray().push_back(std::move(m));
 			}
@@ -1125,36 +1038,61 @@ rocprofvis_dm_result_t ComputeQueryFactory::GetComputeKernelMetricsMatrix(
 	return result;
 }
 
-void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t workload_id, std::set<uint32_t>& metric_ids)
+bool ComputeQueryFactory::ParseMetricParam(const rocprofvis_db_compute_param_t& param, uint32_t workload_id, std::set<uint32_t>& metric_uuids)
 {
-	auto metric_lookup_it = m_db->m_metric_uuid_lookup.find(workload_id);
-	if (metric_lookup_it == m_db->m_metric_uuid_lookup.end())
+	if (param.param_str == nullptr)
 	{
-		return;
+		return false;
 	}
 
-	//x.x.x format
-	if (2 == std::count(metric_str.begin(), metric_str.end(), '.'))
-	{
-		for (const auto& metric : metric_lookup_it->second)
-		{
+	const auto workload_it = m_db->m_metric_id_lookup.find(workload_id);
+	const bool has_metrics = workload_it != m_db->m_metric_id_lookup.end();
 
-			if (metric.first == metric_str)
-			{
-				metric_ids.insert(metric.second);
-			}
-		}
-	}
-	else
+	if (param.param_type == kRPVComputeParamMetricUuid)
 	{
-		for (const auto& metric : metric_lookup_it->second)
+		uint64_t metric_uuid = 0;
+		if (!read_compute_id(param.param_str, metric_uuid) || metric_uuid > UINT32_MAX)
 		{
-			if (metric.first.find(metric_str+".") == 0)
+			return false;
+		}
+		const uint32_t uuid = static_cast<uint32_t>(metric_uuid);
+		if (has_metrics && workload_it->second.count(uuid) > 0)
+		{
+			metric_uuids.insert(uuid);
+		}
+		return true;
+	}
+
+	if (param.param_type == kRPVComputeParamMetricId)
+	{
+		if (has_metrics)
+		{
+			for (const auto& [uuid, metric_id] : workload_it->second)
 			{
-				metric_ids.insert(metric.second);
+				if (metric_id == param.param_str)
+				{
+					metric_uuids.insert(uuid);
+				}
 			}
 		}
+		return true;
 	}
+
+	return false;
+}
+
+std::string ComputeQueryFactory::JoinMetricUuids(const std::set<uint32_t>& metric_uuids)
+{
+	std::string joined;
+	for (const uint32_t metric_uuid : metric_uuids)
+	{
+		if (!joined.empty())
+		{
+			joined += ",";
+		}
+		joined += std::to_string(metric_uuid);
+	}
+	return joined;
 }
 
     rocprofvis_dm_result_t ComputeQueryFactory::GetComputeMetricValues(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query) {
@@ -1162,7 +1100,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		if (IsVersionGreaterOrEqual("1.2.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			std::set<uint32_t> metric_ids;
+			std::set<uint32_t> metric_uuids;
 			std::set<std::string> kernel_ids;
 			uint32_t workload_id = 0;
 			bool workload_detected = false;
@@ -1192,41 +1130,33 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 						workload_detected = true;
 					}
 				} else
-				if (params[i].param_type == kRPVComputeParamMetricId && workload_detected)
+				if (IsMetricParam(params[i]) && workload_detected)
 				{
 					metric_requested = true;
-					ParseMetricParam(params[i].param_str, workload_id, metric_ids);
+					if (!ParseMetricParam(params[i], workload_id, metric_uuids))
+					{
+						return kRocProfVisDmResultInvalidParameter;
+					}
 				}
 			}
 			if (metric_requested && kernel_ids.size() > 0 && workload_detected)
 			{
-				query = "SELECT metric_id, metric_name, kernel_uuid, value_name, value from ";
+				query = "SELECT metric_uuid, metric_id, metric_name, kernel_uuid, value_name, value from ";
 				query += (IsVersionGreaterOrEqual("1.3.0")) ? "compute_kernel_metric_view " : "compute_metric_view ";
-				auto metric_lookup_it = m_db->m_metric_uuid_lookup.find(workload_id);
-				if (metric_ids.empty() ||
-					metric_lookup_it == m_db->m_metric_uuid_lookup.end())
+				auto metric_lookup_it = m_db->m_metric_id_lookup.find(workload_id);
+				if (metric_uuids.empty() ||
+					metric_lookup_it == m_db->m_metric_id_lookup.end())
 				{
 					query += "WHERE 0";
 					return kRocProfVisDmResultSuccess;
 				}
 				query += "WHERE ";
-				int count = 0;
-				if (metric_ids.size() < metric_lookup_it->second.size())
+				if (metric_uuids.size() < metric_lookup_it->second.size())
 				{
-					query += "metric_uuid IN(";
-					for (auto metric_id : metric_ids)
-					{
-						if (count > 0)
-						{
-							query += ",";
-						}
-						query += std::to_string(metric_id);
-						count++;
-					}
-					query += ") AND ";
+					query += "metric_uuid IN(" + JoinMetricUuids(metric_uuids) + ") AND ";
 				}
 
-				count = 0;
+				int count = 0;
 				query += "kernel_uuid IN (";
 				for (auto kernel_id : kernel_ids)
 				{
@@ -1249,7 +1179,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		if (IsVersionGreaterOrEqual("1.3.0"))
 		{
 			result = kRocProfVisDmResultInvalidParameter;
-			std::set<uint32_t> metric_ids;
+			std::set<uint32_t> metric_uuids;
 			std::set<std::string> workload_ids;
 			uint32_t workload_id = 0;
 			bool workload_detected = false;
@@ -1260,44 +1190,35 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 				{				
 					workload_id = std::atol(params[i].param_str);
 					workload_detected =
-						m_db->m_metric_uuid_lookup.count(workload_id) > 0 ||
+						m_db->m_metric_id_lookup.count(workload_id) > 0 ||
 						m_db->m_workload_id_set.count(workload_id) > 0;
 				} else
-					if (params[i].param_type == kRPVComputeParamMetricId && workload_detected)
+					if (IsMetricParam(params[i]) && workload_detected)
 					{
 						metric_requested = true;
-						ParseMetricParam(params[i].param_str, workload_id, metric_ids);
+						if (!ParseMetricParam(params[i], workload_id, metric_uuids))
+						{
+							return kRocProfVisDmResultInvalidParameter;
+						}
 					}
 			}
 			if (metric_requested && workload_detected)
 			{
-				query = "SELECT metric_id, metric_name, workload_id, workload_name, value_name, value from ";
+				query = "SELECT metric_uuid, metric_id, metric_name, workload_id, workload_name, value_name, value from ";
 				query += "compute_workload_metric_view ";
-				auto metric_lookup_it = m_db->m_metric_uuid_lookup.find(workload_id);
-				if (metric_ids.empty() ||
-					metric_lookup_it == m_db->m_metric_uuid_lookup.end())
+				auto metric_lookup_it = m_db->m_metric_id_lookup.find(workload_id);
+				if (metric_uuids.empty() ||
+					metric_lookup_it == m_db->m_metric_id_lookup.end())
 				{
 					query += "WHERE 0";
 					return kRocProfVisDmResultSuccess;
 				}
 				query += "WHERE ";
-				int count = 0;
-				if (metric_ids.size() < metric_lookup_it->second.size())
+				if (metric_uuids.size() < metric_lookup_it->second.size())
 				{
-					query += "metric_uuid IN(";
-					for (auto metric_id : metric_ids)
-					{
-						if (count > 0)
-						{
-							query += ",";
-						}
-						query += std::to_string(metric_id);
-						count++;
-					}
-					query += ") AND ";
+					query += "metric_uuid IN(" + JoinMetricUuids(metric_uuids) + ") AND ";
 				}
 
-				count = 0;
 				query += "workload_id = ";
 				query += std::to_string(workload_id);
 				result = kRocProfVisDmResultSuccess;
@@ -1362,6 +1283,9 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			// Best-effort detection of the optional memory_chart_extdata column so
 			// the workload query includes it only when present.
 			ExecuteSQLQuery(future, &tmp_db_instance, "SELECT name FROM pragma_table_info('compute_workload') WHERE name = 'memory_chart_layout_extdata';", &CallbackDetectMemoryChartColumn);
+			// Older schemas have no metric library id.
+			m_has_metric_library_id = false;
+			ExecuteSQLQuery(future, &tmp_db_instance, "SELECT name FROM pragma_table_info('compute_metric_definition') WHERE name = 'metric_library_id';", &CallbackDetectMetricLibraryIdColumn);
             m_has_pc_wave_occupancy_percent = false;
             m_has_pc_active_thread_percent  = false;
             m_has_pc_source_line_uuid       = false;
@@ -1375,7 +1299,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			TraceProperties()->metadata_loaded=true;
 			ShowProgress(100-future->Progress(), "Trace metadata successfully loaded", kRPVDbSuccess, future );
 			
-			std::string store_metrics_lookup_table_query = "SELECT workload_id, metric_uuid, metric_id FROM compute_metric_definition";
+			std::string store_metrics_lookup_table_query = "SELECT workload_id, metric_uuid, COALESCE(metric_id, '') FROM compute_metric_definition";
 			if (kRocProfVisDmResultSuccess != ExecuteSQLQuery(future, &tmp_db_instance, store_metrics_lookup_table_query.c_str(), CallbackStoreMetricsLookupTable)) break;
 
 			std::string store_kernels_lookup_table_query = "SELECT kernel_uuid, workload_id FROM compute_kernel";
@@ -1418,12 +1342,6 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			break;
 		case kRPVComputeFetchKernelRooflineIntensities:
 			result = m_query_factory.GetComputeKernelRooflineIntensities(num, params, query);
-			break;
-		case kRPVComputeFetchKernelMetricCategoriesList: // Unused
-			result = m_query_factory.GetComputeKernelMetricCategoriesList(num, params, query);
-			break;
-		case kRPVComputeFetchMetricCategoryTablesList: // Unused
-			result = m_query_factory.GetComputeMetricCategoryTablesList(num, params, query);
 			break;
 		case kRPVComputeFetchMetricValues:
 			result = m_query_factory.GetComputeMetricValues(num, params, query);
@@ -1554,8 +1472,6 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 				case kRPVComputeFetchWorkloadKernelsList:
 				case kRPVComputeFetchKernelRooflineIntensities:
 				case kRPVComputeFetchWorkloadMetricsDefinition:
-				case kRPVComputeFetchKernelMetricCategoriesList:
-				case kRPVComputeFetchMetricCategoryTablesList:
 				case kRPVComputeFetchMetricValues:
 				case kRPVComputeFetchMetricValuesByWorkload:
 				case kRPVComputeFetchWorkloadMetricValueNames:
@@ -1744,6 +1660,16 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		return 0;
 	}
 
+	int ComputeDatabase::CallbackDetectMetricLibraryIdColumn(void* data, int /*argc*/, sqlite3_stmt* /*stmt*/, char** /*azColName*/) {
+		ROCPROFVIS_ASSERT_MSG_RETURN(data, ERROR_SQL_QUERY_PARAMETERS_CANNOT_BE_NULL, 1);
+		rocprofvis_db_query_callback_parameters* callback_params = (rocprofvis_db_query_callback_parameters*)data;
+		ComputeDatabase* db = (ComputeDatabase*)callback_params->db;
+		// A returned row means the column exists in compute_metric_definition.
+		db->m_has_metric_library_id = true;
+		callback_params->future->CountThisRow();
+		return 0;
+	}
+
     int
     ComputeDatabase::CallbackDetectPcSampleStateColumns(void* data, int /*argc*/,
                                                         sqlite3_stmt* stmt,
@@ -1793,18 +1719,6 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			if (it != ColumnNameToEnum.end())
 			{
 				std::string column_text = db->Sqlite3ColumnText(func, stmt, azColName, i);
-				if (strcmp(azColName[i], "sub_table_id") == 0)
-				{
-					auto first = column_text.find('.');
-					auto second = column_text.find('.', first + 1);
-					column_text = column_text.substr(first + 1, second - first - 1);
-				}
-				else if (strcmp(azColName[i], "entry_id") == 0)
-				{
-					auto first = column_text.find('.');
-					auto second = column_text.find('.', first + 1);
-					column_text = (second == std::string::npos) ? "" : column_text.substr(second + 1);
-				}
 				if (kRocProfVisDmResultSuccess != db->BindObject()->FuncAddTableRowCell(row, column_text.c_str())) return 1;
 			}
 		}
@@ -1954,12 +1868,10 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 		ComputeDatabase* db = (ComputeDatabase*)callback_params->db;
 		void* func = (void*)&CallbackStoreMetricsLookupTable;
 		if (callback_params->future->Interrupted()) return 1;
-		MetricRow m;
 		uint32_t workload_id = db->Sqlite3ColumnInt(func, stmt, azColName, 0);
 		uint32_t metric_uuid = db->Sqlite3ColumnInt(func, stmt, azColName, 1);
 		std::string metric_id = db->Sqlite3ColumnText(func, stmt, azColName, 2);
 		db->m_metric_id_lookup[workload_id][metric_uuid] = metric_id;
-		db->m_metric_uuid_lookup[workload_id].push_back({metric_id, metric_uuid});
 		callback_params->future->CountThisRow();
 		return 0;
 	}
@@ -2087,8 +1999,6 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 
 		std::vector<column_data_t> columns;
 
-		uint32_t workload_id = static_cast<uint32_t>(plan["workload_id"].getLong());
-
 		if (plan.contains("column_names"))
 		{
 			auto& arr = plan["column_names"].getArray();
@@ -2137,7 +2047,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 			for (auto& s : arr)
 			{
 				MetricSelector sel;
-				sel.metric_id = s["metric_id"].getString();
+				sel.metric_uuid = static_cast<uint32_t>(s["metric_uuid"].getLong());
 				sel.value_name = s["value_name"].getString();
 
 				selectors.push_back(std::move(sel));
@@ -2170,7 +2080,7 @@ void ComputeQueryFactory::ParseMetricParam(std::string metric_str, uint32_t work
 
 			for (size_t i = 0; i < selectors.size(); ++i)
 			{
-				if (m_metric_id_lookup[workload_id][m.metric_uuid] == selectors[i].metric_id &&
+				if (m.metric_uuid == selectors[i].metric_uuid &&
 					m.value_name == selectors[i].value_name)
 				{
 					kernel_it->second.metrics[i] = m.value;

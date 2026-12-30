@@ -25,13 +25,23 @@ struct AvailableMetrics
 {
     struct Entry
     {
-        size_t      index;
-        uint32_t    category_id;
-        uint32_t    table_id;
-        uint32_t    id;
+        size_t      index = 0;
+        // Handles the controller numbers this trace's categories, tables and
+        // metrics by (see MetricId). They are not part of the metric's id.
+        uint32_t    category_id = 0;
+        uint32_t    table_id    = 0;
+        uint32_t    id          = 0;
         std::string name;
         std::string description;
         std::string unit;
+        // The database key of the metric, unique across its workloads.
+        uint64_t    metric_uuid = 0;
+        // The metric's id as the database has it, e.g. "11.2.3" or
+        // "compute.salu_util". Show and compare it whole; its form carries no
+        // meaning, and several metrics may share one.
+        std::string metric_id;
+        // Its metric library id; empty when the database has none.
+        std::string library_id;
     };
     struct Table
     {
@@ -51,7 +61,11 @@ struct AvailableMetrics
     std::vector<Entry>                     list;
     std::unordered_map<uint32_t, Category> tree;
     std::vector<const Category*>           ordered_categories;  // built from map values; never null
+    std::unordered_map<uint64_t, const Entry*> by_uuid;         // built from list; never null
 };
+
+// The headline metrics' category, looked up by name.
+constexpr const char* METRIC_CATEGORY_SPEED_OF_LIGHT = "System Speed-of-Light";
 
 struct Point
 {
@@ -292,16 +306,13 @@ struct MetricValue
     std::unordered_map<std::string, double> values;
 };
 
+// Handles of a metric in this trace's tables, for lookups while it is open. They
+// are not the metric's id and mean nothing in another trace, so do not show or
+// save them: use AvailableMetrics::Entry's metric_id and library_id instead.
 struct MetricId
 {
     static constexpr unsigned table_bits    = 32;
     static constexpr uint64_t table_mask  = (1ull << table_bits) - 1;
-
-    std::string ToString() const
-    {
-        return std::to_string(category_id) + "." + std::to_string(table_id) + "." +
-               std::to_string(entry_id);
-    }
 
     bool operator==(const MetricId& other) const noexcept
     {

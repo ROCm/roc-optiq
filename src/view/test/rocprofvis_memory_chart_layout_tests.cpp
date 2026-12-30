@@ -154,7 +154,7 @@ TEST_CASE("metric_name is parsed and optional", "[memory_chart]")
     CHECK(layout.arrows[1].metric.metric_name.empty());
 }
 
-TEST_CASE("Remap replaces category-3 ids by metric name", "[memory_chart]")
+TEST_CASE("Remap points refs at memory chart metrics by name", "[memory_chart]")
 {
     const std::string json = R"({
         "version": 1,
@@ -181,20 +181,22 @@ TEST_CASE("Remap replaces category-3 ids by metric name", "[memory_chart]")
     REQUIRE(MemChartLayout::ParseFromString(json, layout, &error));
 
     MemChartMetricNameIndex index;
-    index.Add("L2 Hit", 3, 1, 52);
-    index.Add("L2 Hit", 17, 1, 9);
-    index.Add("Shared", 2, 1, 21);
-    index.Add("Shared", 3, 1, 99);
-    index.Add("Dup", 3, 1, 1);
-    index.Add("Dup", 3, 1, 2);
+    index.Add("L2 Hit", METRIC_CATEGORY_MEMORY_CHART, "l2.hit_rate", 101);
+    index.Add("L2 Hit", "L2 Cache", "17.1.9", 102);
+    index.Add("Shared", "System Speed-of-Light", "2.1.21", 103);
+    index.Add("Shared", METRIC_CATEGORY_MEMORY_CHART, "3.1.99", 104);
+    index.Add("Dup", METRIC_CATEGORY_MEMORY_CHART, "3.1.1", 105);
+    index.Add("Dup", METRIC_CATEGORY_MEMORY_CHART, "3.1.2", 106);
 
     std::vector<MemChartRemapFailure> failures;
     layout.RemapMetricIds(index, failures);
 
     CHECK(layout.blocks[0].content[0].metric.valid);
-    CHECK(layout.blocks[0].content[0].metric.metric_id == "3.1.52");
+    CHECK(layout.blocks[0].content[0].metric.metric_id == "l2.hit_rate");
+    CHECK(layout.blocks[0].content[0].metric.metric_uuid == 101);
     CHECK(layout.blocks[0].content[1].metric.valid);
     CHECK(layout.blocks[0].content[1].metric.metric_id == "3.1.99");
+    CHECK(layout.blocks[0].content[1].metric.metric_uuid == 104);
     CHECK(layout.blocks[0].content[2].metric.valid);
     CHECK(layout.blocks[0].content[2].metric.metric_id == "3.1.5");
     CHECK_FALSE(layout.blocks[0].content[3].metric.valid);
@@ -202,7 +204,8 @@ TEST_CASE("Remap replaces category-3 ids by metric name", "[memory_chart]")
     CHECK_FALSE(layout.blocks[0].children[0].content[0].metric.valid);
     CHECK(layout.blocks[0].children[0].content[0].metric.metric_id == "3.1.7");
     CHECK(layout.arrows[0].metric.valid);
-    CHECK(layout.arrows[0].metric.metric_id == "3.1.52");
+    CHECK(layout.arrows[0].metric.metric_id == "l2.hit_rate");
+    CHECK(layout.arrows[0].metric.metric_uuid == 101);
 
     REQUIRE(failures.size() == 3);
     CHECK(failures[0].template_id == "3.1.5");

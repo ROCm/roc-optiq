@@ -5533,6 +5533,15 @@ DataProvider::LoadMetricList(WorkloadInfo& workload, rocprofvis_handle_t* worklo
         ROCPROFVIS_ASSERT(result == kRocProfVisResultSuccess);
         uint32_t entry_id = static_cast<uint32_t>(uint64_data);
         workload.available_metrics.list[j].id = entry_id;
+        result = rocprofvis_controller_get_uint64(
+            workload_handle, kRPVControllerWorkloadAvailableMetricUuidIndexed, j,
+            &uint64_data);
+        ROCPROFVIS_ASSERT(result == kRocProfVisResultSuccess);
+        workload.available_metrics.list[j].metric_uuid = uint64_data;
+        workload.available_metrics.list[j].metric_id   = GetString(
+            workload_handle, kRPVControllerWorkloadAvailableMetricIdIndexed, j);
+        workload.available_metrics.list[j].library_id = GetString(
+            workload_handle, kRPVControllerWorkloadAvailableMetricLibraryIdIndexed, j);
         table.entries.insert({ entry_id, workload.available_metrics.list[j] });
     }
 }
@@ -6287,6 +6296,8 @@ DataProvider::ProcessMetricsRequest(RequestInfo& req)
             rocprofvis_result_t result = rocprofvis_controller_get_uint64(
                 container, kRPVControllerMetricsContainerNumMetrics, 0, &num_metrics);
             ROCPROFVIS_ASSERT(result == kRocProfVisResultSuccess);
+            const WorkloadInfo* workload =
+                m_compute_model.GetWorkload(request_params->m_workload_id);
             for(uint64_t i = 0; i < num_metrics; i++)
             {
                 result = rocprofvis_controller_get_uint64(
@@ -6312,18 +6323,19 @@ DataProvider::ProcessMetricsRequest(RequestInfo& req)
                     result = kRocProfVisResultInvalidType;
                 }
                 ROCPROFVIS_ASSERT(result == kRocProfVisResultSuccess);
-                uint32_t source_id   = static_cast<uint32_t>(uint_data);
-                string_data          = GetString(container,
-                                                 kRPVControllerMetricsContainerMetricIdIndexed, i);
-                auto category_id_end = string_data.find('.');
-                auto table_id_end    = string_data.find('.', category_id_end + 1);
-                // Should be chunked by datamodel if separate components are desirable...
-                uint32_t category_id = static_cast<uint32_t>(
-                    std::stoll(string_data.substr(0, category_id_end)));
-                uint32_t table_id = static_cast<uint32_t>(
-                    std::stoll(string_data.substr(category_id_end + 1, table_id_end)));
-                uint32_t entry_id = static_cast<uint32_t>(
-                    std::stoll(string_data.substr(table_id_end + 1)));
+                uint32_t source_id = static_cast<uint32_t>(uint_data);
+                result = rocprofvis_controller_get_uint64(
+                    container, kRPVControllerMetricsContainerMetricUuidIndexed, i,
+                    &uint_data);
+                ROCPROFVIS_ASSERT(result == kRocProfVisResultSuccess);
+                const AvailableMetrics::Entry* entry =
+                    workload ? ComputeDataModel::FindMetricByUuid(*workload, uint_data)
+                             : nullptr;
+                if(!entry)
+                {
+                    spdlog::warn("Ignoring a value of unknown metric {}", uint_data);
+                    continue;
+                }
                 string_data = GetString(
                     container, kRPVControllerMetricsContainerMetricValueNameIndexed, i);
                 result = rocprofvis_controller_get_double(
@@ -6332,8 +6344,8 @@ DataProvider::ProcessMetricsRequest(RequestInfo& req)
                 ROCPROFVIS_ASSERT(result == kRocProfVisResultSuccess);
                 m_compute_model.AddMetricValue(request_params->m_client_id, metric_type,
                                                request_params->m_workload_id, source_id,
-                                               category_id, table_id, entry_id,
-                                               string_data, double_data);
+                                               entry->category_id, entry->table_id,
+                                               entry->id, string_data, double_data);
             }
             //call callback
             if(m_metrics_fetch_callback)

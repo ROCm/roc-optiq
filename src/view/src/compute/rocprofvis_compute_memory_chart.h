@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -43,7 +44,7 @@ public:
     void Render();
 
     // Load the layout for a workload. A temporary config-folder override wins.
-    // Otherwise a database blob is used as authored (dotted metric ids, no
+    // Otherwise a database blob is used as authored (its own metric ids, no
     // remap), or the embedded template for the workload's GPU architecture is
     // used and its metric ids are remapped. With neither, the chart is N/A.
     void LoadWorkloadLayout(uint32_t workload_id);
@@ -169,7 +170,7 @@ private:
     // per-item/arrow render strings. `workload_id` is
     // ComputeSelection::INVALID_SELECTION_ID when no workload is open.
     void OnLayoutLoaded(uint32_t workload_id, bool remap_metric_ids);
-    // Replace template ids in m_layout with the category-3 id for each
+    // Replace template ids in m_layout with the memory chart metric's for each
     // metric_name. A miss or an ambiguous name invalidates that ref. An empty
     // metric_name keeps the authored id. Failures are written to the log.
     void RemapMetricIds(uint32_t workload_id);
@@ -249,11 +250,18 @@ private:
 
     // Metric resolution (by id or name) against the fetched table.
     const MetricValue* ResolveMetric(const MemChartMetricRef& ref) const;
-    // This chart's value of another chart's `metric` (its value of `ref`),
-    // matched by name as ids can shift between workloads; null when it has none.
-    const MetricValue* ResolveCounterpart(const MemChartMetricRef& ref,
-                                          const MetricValue&       metric) const;
-    // Definition for a valid dotted id, or nullptr when that id is not in the
+    const MetricValue* FindFetchedMetric(uint64_t metric_uuid) const;
+    // This chart's value of another chart's `metric`, matched as
+    // MatchMetricEntry has it, as ids can shift between workloads; null when it
+    // has none.
+    const MetricValue* ResolveCounterpart(const MetricValue& metric) const;
+    // Adds the (category, table) `ref`'s metric is listed in, or those of every
+    // metric in `blocks`.
+    void CollectTable(const MemChartMetricRef&                 ref,
+                      std::set<std::pair<uint32_t, uint32_t>>& out) const;
+    void CollectTables(const std::vector<MemChartBlock>&        blocks,
+                       std::set<std::pair<uint32_t, uint32_t>>& out) const;
+    // Definition of the metric `ref` names, or nullptr when it is not in the
     // open workload. Does not consult fetched values.
     const AvailableMetrics::Entry*
     FindMetricDefinition(const MemChartMetricRef& ref) const;
@@ -338,9 +346,8 @@ private:
     int32_t               m_scope_row    = 0;
     float                 m_scope_band_h = 0.0f;
 
-    // Resolved after each fetch; keyed by the metric's full dotted id
-    // ("category.table.entry", e.g. "3.1.0").
-    std::unordered_map<std::string, const MetricValue*> m_ptr_by_metric_id;
+    // Resolved after each fetch; keyed by the metric's database key.
+    std::unordered_map<uint64_t, const MetricValue*> m_ptr_by_metric_uuid;
 
     // Every block (nested ones included) -> index of its top-level block in
     // m_layout.blocks. Rebuilt on layout load, after the blocks are sorted.

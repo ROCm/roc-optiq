@@ -22,6 +22,7 @@ Profiler launch, remote operations, and Ask Optiq graduate to Tech Preview and a
 - Added wave occupancy and active thread percentages to ISA View.
 - Added support for the L0 cache AI point on roofline plots.
 - Added scope bars and grouped arrows to the memory chart.
+- Added support for compute metric ids of any form, such as the metric library ids of compute schema 2.5.2. Metric table names no longer show a number before them.
 - Improved timeline rendering by skipping off-screen samples and hidden flame-chart levels.
 - Added an umbrella CMake option for in-development features: `ROCPROFVIS_ENABLE_EXPERIMENTAL`.
 - Added video tutorials.

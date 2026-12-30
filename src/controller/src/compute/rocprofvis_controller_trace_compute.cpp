@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocprofvis_controller_trace_compute.h"
+#include "rocprofvis_controller_metric_handles.h"
 #include "rocprofvis_controller_metrics_container.h"
 #include "rocprofvis_controller_arguments.h"
 #include "rocprofvis_controller_workload.h"
@@ -234,6 +235,7 @@ rocprofvis_result_t ComputeTrace::AsyncFetch(Arguments& args, Future& future, Me
     {
         std::shared_ptr<QueryArgumentStore> query_args = nullptr;
         rocprofvis_db_compute_use_case_enum_t use_case;
+        const Workload* workload = nullptr;
         if(kRocProfVisResultSuccess == args.GetUInt64(kRPVControllerMetricArgsNumKernels, 0, &num_entries) && num_entries > 0)
         {
             query_args = std::make_shared<QueryArgumentStore>();
@@ -243,6 +245,11 @@ rocprofvis_result_t ComputeTrace::AsyncFetch(Arguments& args, Future& future, Me
                 if(result == kRocProfVisResultSuccess)
                 {
                     query_args->emplace_back(kRPVComputeParamKernelId, std::to_string(uint64_data));
+                    if(!workload)
+                    {
+                        // The model only reads kernels of the first one's workload.
+                        workload = FindKernelWorkload(uint64_data);
+                    }
                 }
                 else
                 {
@@ -255,45 +262,61 @@ rocprofvis_result_t ComputeTrace::AsyncFetch(Arguments& args, Future& future, Me
         {
             query_args = std::make_shared<QueryArgumentStore>();
             query_args->emplace_back(kRPVComputeParamWorkloadId, std::to_string(uint64_data));
+            workload = FindWorkload(uint64_data);
             use_case = kRPVComputeFetchMetricValuesByWorkload;
         }
         if(query_args)
         {
             std::shared_ptr<QueryDataStore> query_out = std::make_shared<QueryDataStore>();
+            // The workload has none of the metrics: a valid request with no values.
+            bool nothing_to_fetch = false;
             result = args.GetUInt64(kRPVControllerMetricArgsNumMetrics, 0, &num_entries);
             if(result == kRocProfVisResultSuccess)
             {
+                std::set<uint64_t> metric_uuids;
                 for(uint64_t i = 0; i < num_entries; i++)
                 {
                     result = args.GetUInt64(kRPVControllerMetricArgsMetricCategoryIdIndexed, i, &uint64_data);
                     if(result == kRocProfVisResultSuccess)
                     {
-                        MetricID metric_id((uint32_t)uint64_data);
-                        result = args.GetUInt64(kRPVControllerMetricArgsMetricTableIdIndexed, i, &uint64_data);
-                        if(result == kRocProfVisResultSuccess)
+                        const uint32_t category_id = static_cast<uint32_t>(uint64_data);
+                        std::optional<uint32_t> table_id;
+                        std::optional<uint32_t> entry_id;
+                        if(args.GetUInt64(kRPVControllerMetricArgsMetricTableIdIndexed, i, &uint64_data) == kRocProfVisResultSuccess)
                         {
-                            metric_id.SetTableID((uint32_t)uint64_data);
-                            result = args.GetUInt64(kRPVControllerMetricArgsMetricEntryIdIndexed, i, &uint64_data);
-                            if(result == kRocProfVisResultSuccess)
+                            table_id = static_cast<uint32_t>(uint64_data);
+                            if(args.GetUInt64(kRPVControllerMetricArgsMetricEntryIdIndexed, i, &uint64_data) == kRocProfVisResultSuccess)
                             {
-                                metric_id.SetEntryID((uint32_t)uint64_data);
+                                entry_id = static_cast<uint32_t>(uint64_data);
                             }
                         }
-                        query_args->emplace_back(kRPVComputeParamMetricId, metric_id.ToString());
-                        result = kRocProfVisResultSuccess;
+                        if(workload)
+                        {
+                            workload->CollectMetricUuids(category_id, table_id, entry_id, metric_uuids);
+                        }
                     }
                     else
                     {
                         break;
                     }
                 }
+                for(const uint64_t metric_uuid : metric_uuids)
+                {
+                    query_args->emplace_back(kRPVComputeParamMetricUuid, std::to_string(metric_uuid));
+                }
+                nothing_to_fetch = workload && num_entries > 0 && metric_uuids.empty();
             }
             if(result == kRocProfVisResultSuccess)
             {
-                future.Set(JobSystem::Get().IssueJob([this, use_case, &output, query_args, query_out](Future* future) -> rocprofvis_result_t {
+                future.Set(JobSystem::Get().IssueJob([this, use_case, &output, query_args, query_out, nothing_to_fetch](Future* future) -> rocprofvis_result_t {
+                    if(nothing_to_fetch)
+                    {
+                        return kRocProfVisResultSuccess;
+                    }
                     rocprofvis_result_t result = kRocProfVisResultUnknownError;
                     *query_out = {
                         {
+                            { kRPVComputeColumnMetricUuid, std::nullopt },
                             { kRPVComputeColumnMetricId, std::nullopt },
                             { kRPVComputeColumnMetricName, std::nullopt },
                             { kRPVComputeColumnMetricValueName, std::nullopt },
@@ -310,11 +333,11 @@ rocprofvis_result_t ComputeTrace::AsyncFetch(Arguments& args, Future& future, Me
                         std::optional<int> kernel_id_column_idx = data_store.columns.count(kRPVComputeColumnKernelUUID) > 0 ? data_store.columns.at(kRPVComputeColumnKernelUUID) : std::nullopt;
                         for(size_t i = 0; i < data_store.rows.size(); i++)
                         {
-                            const char* metric_id = data_store.rows[i][data_store.columns.at(kRPVComputeColumnMetricId).value()];
+                            const char* metric_uuid = data_store.rows[i][data_store.columns.at(kRPVComputeColumnMetricUuid).value()];
                             const char* workload_id = workload_id_column_idx ? data_store.rows[i][workload_id_column_idx.value()] : "";
                             const char* kernel_id = kernel_id_column_idx ? data_store.rows[i][kernel_id_column_idx.value()] : "";
                             const char* value = data_store.rows[i][data_store.columns.at(kRPVComputeColumnMetricValue).value()];
-                            if((strlen(kernel_id) || strlen(workload_id)) && strlen(metric_id) && strlen(value))
+                            if((strlen(kernel_id) || strlen(workload_id)) && strlen(metric_uuid) && strlen(value))
                             {
                                 output.SetUInt64(kRPVControllerMetricsContainerNumMetrics, 0, valid_results + 1);
                                 for(const std::pair<const rocprofvis_db_compute_column_enum_t, std::optional<int>>& column : data_store.columns)
@@ -1190,6 +1213,7 @@ rocprofvis_result_t ComputeTrace::LoadRocpd(Future* future)
                             std::optional<double> roofline_max_intensity_x;
                             std::optional<double> roofline_min_intensity_x;
                             uint64_t uint_data;
+                            MetricHandleAssigner metric_handles;
                             for(Workload* workload : m_workloads)
                             {
                                 uint_data = 0;
@@ -1203,9 +1227,9 @@ rocprofvis_result_t ComputeTrace::LoadRocpd(Future* future)
                                             { kRPVComputeColumnWorkloadId, std::nullopt },
                                             { kRPVComputeColumnMetricName, std::nullopt },
                                             { kRPVComputeColumnMetricDescription, std::nullopt },
-                                            { kRPVComputeColumnTableId, std::nullopt },
-                                            { kRPVComputeColumnSubTableId, std::nullopt },
-                                            { kRPVComputeColumnEntryId, std::nullopt },
+                                            { kRPVComputeColumnMetricUuid, std::nullopt },
+                                            { kRPVComputeColumnMetricId, std::nullopt },
+                                            { kRPVComputeColumnMetricLibraryId, std::nullopt },
                                             { kRPVComputeColumnMetricTableName, std::nullopt },
                                             { kRPVComputeColumnMetricSubTableName, std::nullopt },
                                             { kRPVComputeColumnMetricUnit, std::nullopt },
@@ -1213,8 +1237,9 @@ rocprofvis_result_t ComputeTrace::LoadRocpd(Future* future)
                                         {}
                                     };
                                     std::set<std::pair<uint32_t, uint32_t>> unique_tables;
+                                    metric_handles.BeginWorkload();
                                     future->ResetProgress();
-                                    dm_result = ExecuteQuery(db, m_dm_handle, object2wait, nullptr, kRPVComputeFetchWorkloadMetricsDefinition, query_arguments, query_output, [this, &workload, &unique_tables](const QueryDataStore& data_store){
+                                    dm_result = ExecuteQuery(db, m_dm_handle, object2wait, nullptr, kRPVComputeFetchWorkloadMetricsDefinition, query_arguments, query_output, [this, &workload, &unique_tables, &metric_handles](const QueryDataStore& data_store){
                                         workload->SetUInt64(kRPVControllerWorkloadNumAvailableMetrics, 0, data_store.rows.size());
                                         rocprofvis_property_t property;
                                         rocprofvis_controller_primitive_type_t type;
@@ -1227,12 +1252,17 @@ rocprofvis_result_t ComputeTrace::LoadRocpd(Future* future)
                                                     SetObjectProperty((rocprofvis_handle_t*)workload, property, i, data_store.rows[i][column.second.value()], type);
                                                 }
                                             }
-                                            const char* cat_str = data_store.rows[i][data_store.columns.at(kRPVComputeColumnTableId).value()];
-                                            const char* tbl_str = data_store.rows[i][data_store.columns.at(kRPVComputeColumnSubTableId).value()];
-                                            if(strlen(cat_str) && strlen(tbl_str))
-                                            {
-                                                unique_tables.insert({static_cast<uint32_t>(std::stoul(cat_str)), static_cast<uint32_t>(std::stoul(tbl_str))});
-                                            }
+                                            const std::vector<const char*>& row = data_store.rows[i];
+                                            const MetricHandleAssigner::Handles handles = metric_handles.Assign(
+                                                row[data_store.columns.at(kRPVComputeColumnMetricTableName).value()],
+                                                row[data_store.columns.at(kRPVComputeColumnMetricSubTableName).value()],
+                                                row[data_store.columns.at(kRPVComputeColumnMetricId).value()],
+                                                row[data_store.columns.at(kRPVComputeColumnMetricName).value()]);
+                                            workload->SetUInt64(kRPVControllerWorkloadAvailableMetricCategoryIdIndexed, i, handles.category_id);
+                                            workload->SetUInt64(kRPVControllerWorkloadAvailableMetricTableIdIndexed, i, handles.table_id);
+                                            workload->SetUInt64(kRPVControllerWorkloadAvailableMetricEntryIdIndexed, i, handles.entry_id);
+                                            workload->SetString(kRPVControllerWorkloadAvailableMetricTableNameIndexed, i, handles.table_name.c_str());
+                                            unique_tables.insert({handles.category_id, handles.table_id});
                                         }
                                     });
                                     if(dm_result == kRocProfVisDmResultSuccess)
@@ -1244,11 +1274,13 @@ rocprofvis_result_t ComputeTrace::LoadRocpd(Future* future)
                                             auto cat_id = p.first;
                                             auto tbl_id = p.second;
 
-                                            std::string prefix = std::to_string(cat_id) + "." + std::to_string(tbl_id);
-                                            query_arguments = {
-                                                {kRPVComputeParamWorkloadId, workload_id_str},
-                                                {kRPVComputeParamMetricId, prefix}
-                                            };
+                                            std::set<uint64_t> metric_uuids;
+                                            workload->CollectMetricUuids(cat_id, tbl_id, std::nullopt, metric_uuids);
+                                            query_arguments = { {kRPVComputeParamWorkloadId, workload_id_str} };
+                                            for(const uint64_t metric_uuid : metric_uuids)
+                                            {
+                                                query_arguments.emplace_back(kRPVComputeParamMetricUuid, std::to_string(metric_uuid));
+                                            }
                                             query_output = {
                                                 { { kRPVComputeColumnMetricValueName, std::nullopt } },
                                                 {}
@@ -1728,36 +1760,6 @@ bool ComputeTrace::ParseUInt64(const char* value, uint64_t& result)
         }
     }
     return current == end;
-}
-
-ComputeTrace::MetricID::MetricID(uint32_t cateory_id)
-: m_category_id(cateory_id)
-, m_table_id(std::nullopt)
-, m_entry_id(std::nullopt)
-{}
-
-void ComputeTrace::MetricID::SetTableID(uint32_t table_id)
-{
-    m_table_id = table_id;
-}
-
-void ComputeTrace::MetricID::SetEntryID(uint32_t entry_id)
-{
-    m_entry_id = entry_id;
-}
-
-std::string ComputeTrace::MetricID::ToString() const
-{
-    std::string result = std::to_string(m_category_id);
-    if(m_table_id)
-    {
-        result += "." + std::to_string(m_table_id.value());
-    }
-    if(m_entry_id)
-    {
-        result += "." + std::to_string(m_entry_id.value());
-    }
-    return result;
 }
 
 }  // namespace Controller

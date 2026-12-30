@@ -29,8 +29,6 @@ namespace View
 // table's own borders take.
 constexpr float STICKY_BORDER_INSET = 1.0f;
 
-// Row keys of metrics only B has carry this bit so they cannot collide with A's.
-constexpr uint32_t COMPARE_B_ONLY_ENTRY_BIT = 1u << 31;
 constexpr const char* COMPARE_ONLY_IN_B_TOOLTIP = "Only in B";
 // Faintest shading of a changed value, so small changes still show.
 constexpr float  COMPARE_HIGHLIGHT_MIN_ALPHA = 0.1f;
@@ -89,21 +87,20 @@ FindMetricEntry(const AvailableMetrics::Table* table, uint32_t entry_id)
     return it != table->entries.end() ? &it->second : nullptr;
 }
 
-static MetricId
+MetricId
 BOnlyRowKey(const MetricId& metric_id)
 {
     return { metric_id.category_id, metric_id.table_id,
              metric_id.entry_id | COMPARE_B_ONLY_ENTRY_BIT };
 }
 
-static bool
+bool
 IsBOnlyRowKey(const MetricId& key)
 {
     return (key.entry_id & COMPARE_B_ONLY_ENTRY_BIT) != 0;
 }
 
-// The metric a row key stands for.
-static MetricId
+MetricId
 RowKeyMetricId(const MetricId& key)
 {
     return { key.category_id, key.table_id, key.entry_id & ~COMPARE_B_ONLY_ENTRY_BIT };
@@ -1072,11 +1069,9 @@ MetricTable::PopulateComparison(uint32_t category_id, const AvailableMetrics::Ta
             Row            row;
             const MetricId metric_id{ entry->category_id, entry->table_id, entry->id };
             FillEntryCells(*entry, row);
-            if(b_entry && b_entry->id != entry->id)
+            if(b_entry && b_entry->metric_id != entry->metric_id)
             {
-                row.values[1].tooltip =
-                    "B: " + MetricId{ b_entry->category_id, b_entry->table_id, b_entry->id }
-                                .ToString();
+                row.values[1].tooltip = "B: " + b_entry->metric_id;
             }
             row.unmatched = b_entry == nullptr;
 
@@ -1113,8 +1108,7 @@ MetricTable::PopulateComparison(uint32_t category_id, const AvailableMetrics::Ta
 void
 MetricTable::FillEntryCells(const AvailableMetrics::Entry& entry, Row& row)
 {
-    row.values[1].value =
-        MetricId{ entry.category_id, entry.table_id, entry.id }.ToString();
+    row.values[1].value          = entry.metric_id;
     row.values[2].value          = entry.name;
     row.values[2].tooltip        = entry.description;
     row.values[LAST_INDEX].value = entry.unit.empty() ? "N/A" : entry.unit;
@@ -1233,7 +1227,7 @@ PinnedMetricTable::FillMandatoryColumns(const MetricId&                metric_id
 {
     if(auto entrie = table.entries.find(metric_id.entry_id); entrie != table.entries.end())
     {
-        row.values[1].value = metric_id.ToString();
+        row.values[1].value = entrie->second.metric_id;
 
         row.values[2].value = entrie->second.name;
         row.values[2].tooltip = entrie->second.description;
@@ -1405,7 +1399,19 @@ PinnedMetricTable::FillUnavailableRow(const MetricId& key,
 {
     Row row;
     row.pinned = true;
-    row.values[1].value = RowKeyMetricId(key).ToString();
+    const MetricId          metric_id = RowKeyMetricId(key);
+    const ComputeDataModel& model     = m_data_provider.ComputeModel();
+    const WorkloadInfo*     workload  = model.FindWorkloadWithMetric(
+        m_compute_selection->GetSelectedWorkload(), metric_id);
+    if(workload)
+    {
+        // Named from a workload that has it; it has no values here.
+        const AvailableMetrics::Entry* entry =
+            ComputeDataModel::GetMetricInfo(*workload, metric_id);
+        row.values[1].value   = entry->metric_id;
+        row.values[2].value   = entry->name;
+        row.values[2].tooltip = entry->description;
+    }
     row.values[LAST_INDEX].value = "";
     rows[key] = std::move(row);
 }

@@ -127,10 +127,58 @@ ComputeDataModel::OrderWorkloads()
               [](const WorkloadInfo* a, const WorkloadInfo* b) { return a->id < b->id; });
 }
 
+// Whether `a` is listed before `b`: in the order the database lists them, by
+// handle when that is unknown.
+static bool
+IsListedBefore(const AvailableMetrics::Entry& a, const AvailableMetrics::Entry& b)
+{
+    if(a.index != b.index)
+    {
+        return a.index < b.index;
+    }
+    return a.id < b.id;
+}
+
+// A table or category is listed where its first metric is.
+static bool
+IsTableListedBefore(const AvailableMetrics::Table* a, const AvailableMetrics::Table* b)
+{
+    if(!a->ordered_entries.empty() && !b->ordered_entries.empty() &&
+       a->ordered_entries.front()->index != b->ordered_entries.front()->index)
+    {
+        return a->ordered_entries.front()->index < b->ordered_entries.front()->index;
+    }
+    return a->id < b->id;
+}
+
+static bool
+IsCategoryListedBefore(const AvailableMetrics::Category* a,
+                       const AvailableMetrics::Category* b)
+{
+    if(!a->ordered_tables.empty() && !b->ordered_tables.empty())
+    {
+        const AvailableMetrics::Table* a_table = a->ordered_tables.front();
+        const AvailableMetrics::Table* b_table = b->ordered_tables.front();
+        if(!a_table->ordered_entries.empty() && !b_table->ordered_entries.empty() &&
+           a_table->ordered_entries.front()->index != b_table->ordered_entries.front()->index)
+        {
+            return a_table->ordered_entries.front()->index <
+                   b_table->ordered_entries.front()->index;
+        }
+    }
+    return a->id < b->id;
+}
+
 void
 ComputeDataModel::OrderAvailableMetrics(WorkloadInfo& workload)
 {
     AvailableMetrics& available_metrics = workload.available_metrics;
+    available_metrics.by_uuid.clear();
+    available_metrics.by_uuid.reserve(available_metrics.list.size());
+    for(const AvailableMetrics::Entry& entry : available_metrics.list)
+    {
+        available_metrics.by_uuid.emplace(entry.metric_uuid, &entry);
+    }
     available_metrics.ordered_categories.clear();
     available_metrics.ordered_categories.reserve(available_metrics.tree.size());
     for(std::pair<const uint32_t, AvailableMetrics::Category>& tree_category :
@@ -154,19 +202,14 @@ ComputeDataModel::OrderAvailableMetrics(WorkloadInfo& workload)
             }
             std::sort(table.ordered_entries.begin(), table.ordered_entries.end(),
                       [](const AvailableMetrics::Entry* a,
-                         const AvailableMetrics::Entry* b) { return a->id < b->id; });
+                         const AvailableMetrics::Entry* b) { return IsListedBefore(*a, *b); });
         }
         std::sort(category.ordered_tables.begin(), category.ordered_tables.end(),
-                  [](const AvailableMetrics::Table* a, const AvailableMetrics::Table* b) {
-                      return a->id < b->id;
-                  });
+                  IsTableListedBefore);
     }
     std::sort(available_metrics.ordered_categories.begin(),
-              available_metrics.ordered_categories.end(),
-              [](const AvailableMetrics::Category* a,
-                 const AvailableMetrics::Category* b) { return a->id < b->id; });
+              available_metrics.ordered_categories.end(), IsCategoryListedBefore);
 }
-
 bool
 ComputeDataModel::AddMetricValue(uint64_t                                   store_id,
                                  rocprofvis_controller_metric_source_type_t source_type,
@@ -530,45 +573,121 @@ ComputeDataModel::GetKernelSelectionTable()
     return m_kernel_selection_table;
 }
 
-bool
-ComputeDataModel::MetricIdFromString(const std::string& text, MetricId& out)
+const AvailableMetrics::Entry*
+ComputeDataModel::FindMetricByUuid(const WorkloadInfo& workload, uint64_t metric_uuid)
 {
-    auto parse = [](const std::string& s, size_t begin, size_t end,
-                    uint32_t& value) -> bool {
-        bool     ok = end > begin;
-        uint32_t n  = 0;
-        for(size_t i = begin; ok && i < end; ++i)
-        {
-            char c = s[i];
-            ok     = c >= '0' && c <= '9';
-            if(ok)
-            {
-                n = n * 10u + static_cast<uint32_t>(c - '0');
-            }
-        }
-        if(ok)
-        {
-            value = n;
-        }
-        return ok;
-    };
-
-    size_t first  = text.find('.');
-    size_t second = first == std::string::npos ? first : text.find('.', first + 1);
-    size_t third  = second == std::string::npos ? second : text.find('.', second + 1);
-
-    MetricId id;
-    bool     parsed = first != 0 && first != std::string::npos && second != first + 1 &&
-                      second != std::string::npos && third == std::string::npos &&
-                      parse(text, 0, first, id.category_id) &&
-                      parse(text, first + 1, second, id.table_id) &&
-                      parse(text, second + 1, text.size(), id.entry_id);
-    if(parsed)
-    {
-        out = id;
-    }
-    return parsed;
+    std::unordered_map<uint64_t, const AvailableMetrics::Entry*>::const_iterator it =
+        workload.available_metrics.by_uuid.find(metric_uuid);
+    return it != workload.available_metrics.by_uuid.end() ? it->second : nullptr;
 }
 
+std::vector<const AvailableMetrics::Entry*>
+ComputeDataModel::FindMetrics(const WorkloadInfo& workload, const std::string& id)
+{
+    std::vector<const AvailableMetrics::Entry*> matches;
+    if(id.empty())
+    {
+        return matches;
+    }
+    std::vector<const AvailableMetrics::Entry*> library_matches;
+    for(const AvailableMetrics::Entry& entry : workload.available_metrics.list)
+    {
+        if(entry.metric_id == id)
+        {
+            matches.push_back(&entry);
+        }
+        else if(entry.library_id == id)
+        {
+            library_matches.push_back(&entry);
+        }
+    }
+    return matches.empty() ? library_matches : matches;
+}
+
+const AvailableMetrics::Category*
+ComputeDataModel::FindCategory(const WorkloadInfo& workload, const std::string& name)
+{
+    for(const AvailableMetrics::Category* category :
+        workload.available_metrics.ordered_categories)
+    {
+        if(category->name == name)
+        {
+            return category;
+        }
+    }
+    return nullptr;
+}
+
+const AvailableMetrics::Table*
+ComputeDataModel::FindTable(const AvailableMetrics::Category& category,
+                            const std::string&                name)
+{
+    for(const AvailableMetrics::Table* table : category.ordered_tables)
+    {
+        if(table->name == name)
+        {
+            return table;
+        }
+    }
+    return nullptr;
+}
+
+const AvailableMetrics::Category*
+ComputeDataModel::CategoryOf(const WorkloadInfo&            workload,
+                             const AvailableMetrics::Entry& entry)
+{
+    std::unordered_map<uint32_t, AvailableMetrics::Category>::const_iterator it =
+        workload.available_metrics.tree.find(entry.category_id);
+    return it != workload.available_metrics.tree.end() ? &it->second : nullptr;
+}
+
+const AvailableMetrics::Table*
+ComputeDataModel::TableOf(const WorkloadInfo&            workload,
+                          const AvailableMetrics::Entry& entry)
+{
+    const AvailableMetrics::Category* category = CategoryOf(workload, entry);
+    if(!category)
+    {
+        return nullptr;
+    }
+    std::unordered_map<uint32_t, AvailableMetrics::Table>::const_iterator it =
+        category->tables.find(entry.table_id);
+    return it != category->tables.end() ? &it->second : nullptr;
+}
+
+const WorkloadInfo*
+ComputeDataModel::FindWorkloadWithMetric(uint32_t        preferred_workload_id,
+                                         const MetricId& id) const
+{
+    const WorkloadInfo* preferred = GetWorkload(preferred_workload_id);
+    if(preferred && GetMetricInfo(*preferred, id))
+    {
+        return preferred;
+    }
+    for(const WorkloadInfo* workload : m_ordered_workloads)
+    {
+        if(GetMetricInfo(*workload, id))
+        {
+            return workload;
+        }
+    }
+    return nullptr;
+}
+
+uint64_t
+ComputeDataModel::GetSpeedOfLightTableKey() const
+{
+    for(const WorkloadInfo* workload : m_ordered_workloads)
+    {
+        const AvailableMetrics::Category* category =
+            FindCategory(*workload, METRIC_CATEGORY_SPEED_OF_LIGHT);
+        if(category && !category->ordered_tables.empty())
+        {
+            return MetricId::GetTableKey(category->id, category->ordered_tables.front()->id);
+        }
+    }
+    // The controller's handles start at 1.
+    return MetricId::GetTableKey(0, 0);
+}
 }  // namespace View
 }  // namespace RocProfVis

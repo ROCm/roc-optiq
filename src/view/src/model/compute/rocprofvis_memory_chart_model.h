@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -16,8 +17,8 @@ namespace View
 // Relational memory-chart layout ("nodes + edges"), mirroring the shape stored
 // in the compute_workload table: a set of block rows and arrow (relation) rows.
 // Blocks are keyed by a unique string id (e.g. "l2", "data_fabric"), arrows name
-// their endpoints by those ids, and both reference metrics by their full dotted
-// id ("category.table.entry").
+// their endpoints by those ids, and both reference metrics by their id (see
+// MemChartMetricRef).
 
 // Direction of an arrow relative to its declared (from -> to) endpoints.
 enum class MemChartArrowDir : uint8_t
@@ -41,36 +42,39 @@ enum class MemChartColorKind : uint8_t
     kStall,
 };
 
-// Memory-chart metrics are category 3, so their dotted ids are "3.x.x".
-constexpr uint32_t kMemChartMetricCategoryId = 3;
+// The memory chart metrics' category, looked up by name.
+constexpr const char* METRIC_CATEGORY_MEMORY_CHART = "Memory Chart";
 
 // First layout version whose `scope` lists column ranges. Earlier versions
 // split one list of labels at block ids.
 constexpr int32_t kMemChartColumnScopeVersion = 2;
 
-// A reference to a metric by its full dotted id ("category.table.entry", e.g.
-// "3.1.0"), held in `metric_id` when `valid` is true. `metric_name` is the
-// database name used to find the real category-3 id when remapping is enabled.
+// A reference to a metric by its id or metric library id (e.g. "3.1.0" or
+// "vl1d.hit_rate"), held in `metric_id` when `valid` is true. `metric_name` is
+// the database name used to find the real metric when remapping is enabled.
 struct MemChartMetricRef
 {
     bool        valid = false;
     std::string metric_id;
     std::string metric_name;
+    // The database key of the metric the ref names in the open workload; none
+    // until it is looked up, or when the workload lacks it.
+    std::optional<uint64_t> metric_uuid;
 };
 
 // Result of looking up one template metric by name.
 enum class MemChartRemapStatus : uint8_t
 {
-    kReplaced = 0,  // `metric_id` was replaced with the category-3 id.
+    kReplaced = 0,  // `metric_id` was replaced with the matching metric's.
     kEmptyName,     // The template metric has no metric_name.
-    kNoMatch,       // No category-3 metric has that name.
-    kAmbiguous,     // More than one category-3 metric has that name.
+    kNoMatch,       // No memory chart metric has that name.
+    kAmbiguous,     // More than one memory chart metric has that name.
 };
 
-// A template metric that was not remapped. `template_id` is the dotted id read
+// A template metric that was not remapped. `template_id` is the id read
 // from the template. A miss or an ambiguous name also clears the ref's `valid`
 // flag; an empty metric_name leaves that id valid. `match_ids` lists the
-// category-3 ids when ambiguous.
+// matching ids when ambiguous.
 struct MemChartRemapFailure
 {
     std::string              template_id;
@@ -79,22 +83,28 @@ struct MemChartRemapFailure
     std::vector<std::string> match_ids;
 };
 
-// Category-3 metric names from the open workload. Entries in other categories
-// are ignored, so a name that also exists outside category 3 still resolves to
-// the single "3.x.x" row.
+// Metric names of the open workload's "Memory Chart" category. Entries in other
+// categories are ignored, so a name that also exists outside it still resolves
+// to the single memory chart row.
 class MemChartMetricNameIndex
 {
 public:
-    void Add(const std::string& name, uint32_t category_id, uint32_t table_id,
-             uint32_t entry_id);
+    struct Metric
+    {
+        std::string metric_id;
+        uint64_t    metric_uuid = 0;
+    };
 
-    // Clears `dotted_id` and `match_ids`. Returns kReplaced, kNoMatch, or
+    void Add(const std::string& name, const std::string& category_name,
+             const std::string& metric_id, uint64_t metric_uuid);
+
+    // Clears `metric` and `match_ids`. Returns kReplaced, kNoMatch, or
     // kAmbiguous. An empty name is the caller's concern (kEmptyName).
-    MemChartRemapStatus Lookup(const std::string& metric_name, std::string& dotted_id,
+    MemChartRemapStatus Lookup(const std::string& metric_name, Metric& metric,
                                std::vector<std::string>& match_ids) const;
 
 private:
-    std::unordered_map<std::string, std::vector<std::string>> m_by_name;
+    std::unordered_map<std::string, std::vector<Metric>> m_by_name;
 };
 
 // One line inside a block. All fields optional: `title` overrides the metric's
@@ -206,8 +216,7 @@ struct MemChartLayout
     MemChartBlock*       FindBlock(const std::string& id);
     const MemChartBlock* FindBlock(const std::string& id) const;
 
-    // Replace each metric's dotted id with the category-3 id for its
-    // metric_name. Refs with no metric are skipped. A miss or an ambiguous name
+    // Point each metric at the memory chart metric of its metric_name. Refs with no metric are skipped. A miss or an ambiguous name
     // invalidates the ref so a reused template id cannot resolve. An empty
     // metric_name keeps the authored id. Every unsuccessful lookup is appended
     // to `failures`.

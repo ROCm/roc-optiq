@@ -78,7 +78,7 @@ private:
     DisplayStrings                    m_display_names;
     QueryBuilder                      m_query_builder;
 
-    char m_value_names_input[64] = "3.1.2";
+    char m_value_names_input[64] = "";
 };
 
 }  // namespace View

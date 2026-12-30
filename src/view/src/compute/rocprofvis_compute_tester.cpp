@@ -4,6 +4,7 @@
 #include "rocprofvis_compute_tester.h"
 #include "rocprofvis_event_manager.h"
 #include "rocprofvis_settings_manager.h"
+#include "widgets/rocprofvis_compute_widget.h"
 #include "widgets/rocprofvis_gui_helpers.h"
 #include "implot/implot.h"
 #include "spdlog/spdlog.h"
@@ -177,15 +178,11 @@ ComputeTester::Render()
         for(const auto* cat : workload.available_metrics.ordered_categories)
         {
             ImGui::PushID(static_cast<int>(cat->id));
-            if(ImGui::TreeNodeEx(std::string("[" + std::to_string(cat->id) +
-                                             "] " + cat->name)
-                                     .c_str()))
+            if(ImGui::TreeNodeEx(cat->name.c_str()))
             {
                 for(const auto* tbl : cat->ordered_tables)
                 {
                     ImGui::PushID(static_cast<int>(tbl->id));
-                    std::string partial_metric_id = std::to_string(cat->id) +
-                                                    "." + std::to_string(tbl->id);
                     bool table_selected =
                         m_selections.metric_ids.count(cat->id) > 0 &&
                         m_selections.metric_ids.at(cat->id).count(tbl->id) >
@@ -215,8 +212,7 @@ ComputeTester::Render()
                     ImGui::SameLine(0.0f);
                     ImGui::BeginDisabled(table_selected);
                     if(ImGui::TreeNodeEx(
-                           std::string("[" + partial_metric_id + "] " + tbl->name)
-                               .c_str(),
+                           tbl->name.c_str(),
                            ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_Bullet))
                     {
                         if(ImGui::BeginTable("", 5,
@@ -240,9 +236,8 @@ ComputeTester::Render()
                                             .at(tbl->id)
                                             .second.count(entry->id) > 0;
                                 if(ImGui::Selectable(
-                                       std::string("[" + partial_metric_id + "." +
-                                                   std::to_string(entry->id) +
-                                                   "] " + entry->name)
+                                       std::string("[" + entry->metric_id + "] " +
+                                                   entry->name)
                                            .c_str(),
                                        entry_selected))
                                 {
@@ -397,7 +392,9 @@ ComputeTester::Render()
                         {
                             ImGui::TableNextRow();
                             ImGui::TableNextColumn();
-                            ImGui::Text("%u.%u", category.first, table.first);
+                            const AvailableMetrics::Table* shown =
+                                FindMetricTable(&workload, category.first, table.first);
+                            ImGui::TextUnformatted(shown ? shown->name.c_str() : "?");
                         }
                         else
                         {
@@ -405,8 +402,11 @@ ComputeTester::Render()
                             {
                                 ImGui::TableNextRow();
                                 ImGui::TableNextColumn();
-                                ImGui::Text("%u.%u.%u", category.first, table.first,
-                                            entry);
+                                const AvailableMetrics::Entry* shown =
+                                    ComputeDataModel::GetMetricInfo(
+                                        workload, category.first, table.first, entry);
+                                ImGui::TextUnformatted(shown ? shown->metric_id.c_str()
+                                                             : "?");
                             }
                         }
                     }
@@ -567,8 +567,7 @@ ComputeTester::Render()
                             {
                                 ImGui::TableNextRow();
                                 ImGui::TableNextColumn();
-                                ImGui::Text("%u.%u.%u", metric->entry->category_id,
-                                            metric->entry->table_id, metric->entry->id);
+                                ImGui::TextUnformatted(metric->entry->metric_id.c_str());
                                 ImGui::TableNextColumn();
                                 ImGui::TextUnformatted(metric->entry->name.c_str());
                                 ImGui::TableNextColumn();
@@ -621,8 +620,7 @@ ComputeTester::Render()
                     {
                         ImGui::TableNextRow();
                         ImGui::TableNextColumn();
-                        ImGui::Text("%u.%u.%u", metric->entry->category_id,
-                                    metric->entry->table_id, metric->entry->id);
+                        ImGui::TextUnformatted(metric->entry->metric_id.c_str());
                         ImGui::TableNextColumn();
                         ImGui::TextUnformatted(metric->entry->name.c_str());
                         ImGui::TableNextColumn();
@@ -932,7 +930,7 @@ ComputeTester::Render()
         ImGui::BeginChild("value_names_lookup", ImVec2(0, 0),
                           ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
         ImGui::Text("Value Names Lookup");
-        ImGui::InputText("Metric ID (e.g. 3.1.2)", m_value_names_input,
+        ImGui::InputText("Metric ID or library ID", m_value_names_input,
                          sizeof(m_value_names_input));
 
         ImGui::Text("Workload: %s (metrics: %zu, categories: %zu)",
@@ -940,66 +938,31 @@ ComputeTester::Render()
                     workload.available_metrics.list.size(),
                     workload.available_metrics.tree.size());
 
-        std::string input(m_value_names_input);
-        auto        dot1 = input.find('.');
-        auto        dot2 = (dot1 != std::string::npos) ? input.find('.', dot1 + 1)
-                                                        : std::string::npos;
-        if(dot1 != std::string::npos && dot2 != std::string::npos &&
-           dot2 + 1 < input.size())
+        const std::string input(m_value_names_input);
+        const std::vector<const AvailableMetrics::Entry*> matches =
+            ComputeDataModel::FindMetrics(workload, input);
+        if(!input.empty() && matches.empty())
         {
-            uint32_t cat_id   = static_cast<uint32_t>(std::stoul(input.substr(0, dot1)));
-            uint32_t tbl_id   = static_cast<uint32_t>(
-                std::stoul(input.substr(dot1 + 1, dot2 - dot1 - 1)));
-            uint32_t entry_id = static_cast<uint32_t>(
-                std::stoul(input.substr(dot2 + 1)));
-
-            ImGui::Text("Looking up: cat=%u, table=%u, entry=%u", cat_id, tbl_id, entry_id);
-
-            if(workload.available_metrics.tree.count(cat_id))
-            {
-                const auto& cat = workload.available_metrics.tree.at(cat_id);
-                if(cat.tables.count(tbl_id))
-                {
-                    const auto& tbl = cat.tables.at(tbl_id);
-                    if(tbl.entries.count(entry_id))
-                    {
-                        const AvailableMetrics::Entry& entry = tbl.entries.at(entry_id);
-                        ImGui::Text("Metric: [%u.%u.%u] %s",
-                                    entry.category_id, entry.table_id, entry.id,
-                                    entry.name.c_str());
-                    }
-                    else
-                    {
-                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(SettingsManager::GetInstance().GetColor(Colors::kTextError)),
-                                           "Entry %u not found in table %u (table has %zu entries)",
-                                           entry_id, tbl_id, tbl.entries.size());
-                    }
-                    if(tbl.value_names.empty())
-                    {
-                        ImGui::TextDisabled("No value names found for table %u", tbl_id);
-                    }
-                    else
-                    {
-                        ImGui::Text("Value Names (%zu):", tbl.value_names.size());
-                        for(const std::string& vn : tbl.value_names)
-                        {
-                            ImGui::BulletText("%s", vn.c_str());
-                        }
-                    }
-                }
-                else
-                {
-                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(SettingsManager::GetInstance().GetColor(Colors::kTextError)),
-                                       "Table %u not found in category %u", tbl_id, cat_id);
-                }
-            }
-            else
-            {
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(SettingsManager::GetInstance().GetColor(Colors::kTextError)),
-                                   "Category %u not found", cat_id);
-            }
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(
+                                   SettingsManager::GetInstance().GetColor(Colors::kTextError)),
+                               "No metric \"%s\"", input.c_str());
         }
-        ImGui::EndChild();
+        for(const AvailableMetrics::Entry* entry : matches)
+        {
+            const AvailableMetrics::Table* table =
+                ComputeDataModel::TableOf(workload, *entry);
+            ImGui::Text("Metric: [%s] %s (%s)", entry->metric_id.c_str(),
+                        entry->name.c_str(), table ? table->name.c_str() : "?");
+            if(!table || table->value_names.empty())
+            {
+                ImGui::TextDisabled("No value names found for its table");
+                continue;
+            }
+            for(const std::string& value_name : table->value_names)
+            {
+                ImGui::BulletText("%s", value_name.c_str());
+            }
+        }        ImGui::EndChild();
         ImGui::EndChild();
         m_selections.init = false;
     }

@@ -14,12 +14,6 @@ namespace RocProfVis
 namespace DataModel
 {
 
-    enum class MetricIdFormat {
-        XY,
-        XYZ,
-        Other
-    };
-
     class ComputeDatabase;
 
     class ComputeQueryFactory : public DatabaseVersion
@@ -31,10 +25,8 @@ namespace DataModel
         rocprofvis_dm_result_t GetComputeWorkloadTopKernels(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeWorkloadKernelsList(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeKernelRooflineIntensities(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
-        rocprofvis_dm_result_t GetComputeKernelMetricCategoriesList(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeWorkloadMetricsDefinition(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeWorkloadMetricValueNames(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
-        rocprofvis_dm_result_t GetComputeMetricCategoryTablesList(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeMetricValues(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeMetricValuesByWorkload(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeKernelMetricsMatrix(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
@@ -56,9 +48,17 @@ namespace DataModel
         rocprofvis_dm_result_t GetComputeKernelInstructionSampleLookups(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
         rocprofvis_dm_result_t GetComputeMetadata(rocprofvis_db_num_of_params_t num, rocprofvis_db_compute_params_t params, rocprofvis_dm_string_t& query_out);
     private:
-        MetricIdFormat ClassifyMetricIdFormat(const std::string& s);
         std::string SanitizeMetricValueName(const std::string& name);
-        void ParseMetricParam(std::string metric_str, uint32_t workload_id, std::set<uint32_t>& metric_ids);
+        static bool IsMetricParam(const rocprofvis_db_compute_param_t& param)
+        {
+            return param.param_type == kRPVComputeParamMetricUuid ||
+                   param.param_type == kRPVComputeParamMetricId;
+        }
+        // Adds the workload's metrics that a metric uuid or metric id parameter
+        // names. False when the parameter is malformed; naming no metric is not
+        // an error.
+        bool ParseMetricParam(const rocprofvis_db_compute_param_t& param, uint32_t workload_id, std::set<uint32_t>& metric_uuids);
+        static std::string JoinMetricUuids(const std::set<uint32_t>& metric_uuids);
         // True when compute_pc_sample_state rows can be owned by a source line
         // (schema 2.5.0 and the source_line_uuid column is present). A factory
         // without a database trusts the schema version alone.
@@ -83,7 +83,7 @@ namespace DataModel
     };
 
     struct MetricSelector {
-        std::string metric_id;
+        uint32_t metric_uuid;
         std::string value_name;
     };
 
@@ -169,14 +169,16 @@ namespace DataModel
         // True when the compute_workload table has the optional
         // memory_chart_layout_extdata column (detected once at metadata load).
         bool m_has_memory_chart_layout_extdata = false;
+        // True when compute_metric_definition has a metric_library_id column.
+        bool m_has_metric_library_id = false;
         bool                                      m_has_pc_wave_occupancy_percent = false;
         bool                                      m_has_pc_active_thread_percent  = false;
         bool                                      m_has_pc_source_line_uuid       = false;
         std::unordered_map<uint32_t, KernelStats> m_kernel_stats;
         std::vector<MetricRow> m_metric_rows;
         std::mutex m_mutex;
+        // Workload id -> metric uuid -> metric id.
         std::map<uint32_t, std::map<uint32_t, std::string>> m_metric_id_lookup;
-        std::map<uint32_t, std::vector<std::pair<std::string, uint32_t>>> m_metric_uuid_lookup;
         std::map<uint32_t, uint32_t> m_kernel_workload_lookup;
         std::unordered_set<uint32_t> m_workload_id_set;
         uint32_t m_last_matrix_workload_id;
@@ -189,6 +191,7 @@ namespace DataModel
         static int CallbackGetComputeKernelMetricsMatrix(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackParseMetadata(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackDetectMemoryChartColumn(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
+        static int CallbackDetectMetricLibraryIdColumn(void* data, int argc, sqlite3_stmt* stmt, char** azColName);
         static int CallbackDetectPcSampleStateColumns(void* data, int argc,
                                                       sqlite3_stmt* stmt,
                                                       char**        azColName);

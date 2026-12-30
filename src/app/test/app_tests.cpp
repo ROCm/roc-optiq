@@ -38,6 +38,7 @@
 #include "model/rocprofvis_trace_data_model.h"
 #include "model/rocprofvis_timeline_model.h"
 #include "compute/rocprofvis_compute_view.h"
+#include "compute/rocprofvis_compute_saved_metric.h"
 #include "compute/rocprofvis_compute_selection.h"
 #include "model/compute/rocprofvis_compute_data_model.h"
 #include "widgets/rocprofvis_tab_container.h"
@@ -1881,19 +1882,24 @@ void RegisterAppTests(ImGuiTestEngine* e)
         if (table_win == nullptr) return;
 
         // Each metric row starts with an empty-label pin Checkbox("") in column 0,
-        // followed by the metric-id cell (label like "0.1.3:Duration"). So the pin
-        // control is the empty-label item just before a cell whose label starts with
-        // a digit and contains a dot.
+        // followed by the metric-id cell. So the pin control is the empty-label item
+        // just before a cell whose label starts with one of the table's metric ids.
+        auto starts_with_metric_id = [&](const char* label)
+        {
+            for (const AvailableMetrics::Entry* entry :
+                 first_category->ordered_tables[0]->ordered_entries)
+                if (strncmp(label, entry->metric_id.c_str(), entry->metric_id.size()) == 0)
+                    return true;
+            return false;
+        };
         SetRefWindow(ctx, table_win);
         ImGuiTestItemList items;
         ctx->GatherItems(&items, "");
         ImGuiID pin_checkbox = 0;
         for (int i = 1; i < items.GetSize(); i++)
         {
-            const char* lbl = items[i]->DebugLabel;
-            const bool looks_like_id =
-                lbl[0] >= '0' && lbl[0] <= '9' && strchr(lbl, '.') != nullptr;
-            if (looks_like_id && items[i - 1]->DebugLabel[0] == '\0')
+            if (starts_with_metric_id(items[i]->DebugLabel) &&
+                items[i - 1]->DebugLabel[0] == '\0')
             {
                 pin_checkbox = items[i - 1]->ID;
                 break;
@@ -2873,8 +2879,8 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // is a different metric.
         WorkloadInfo workload;
         AvailableMetrics& metrics = workload.available_metrics;
-        metrics.list = { { 0, 2, 1, 7, "VALU FLOPs", "", "" },
-                         { 1, 2, 1, 3, "LDS Bandwidth", "", "" } };
+        metrics.list = { { 0, 2, 1, 7, "VALU FLOPs", "", "", 70, "compute.valu_flops", "" },
+                         { 1, 2, 1, 3, "LDS Bandwidth", "", "", 30, "lds.bandwidth", "" } };
         AvailableMetrics::Table table;
         table.id          = 1;
         table.value_names = { "Avg" };
@@ -2891,15 +2897,15 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // Picked elsewhere: VALU FLOPs as id 3, a metric this workload lacks, and
         // LDS Bandwidth, whose id matches.
         const std::vector<std::pair<AvailableMetrics::Entry, std::string>> picks = {
-            { { 0, 2, 1, 3, "VALU FLOPs", "", "" }, "Avg" },
-            { { 0, 2, 1, 9, "Missing Metric", "", "" }, "Avg" },
-            { { 0, 2, 1, 3, "LDS Bandwidth", "", "" }, "Avg" },
+            { { 0, 2, 1, 3, "VALU FLOPs", "", "", 30, "2.1.3", "" }, "Avg" },
+            { { 0, 2, 1, 9, "Missing Metric", "", "", 90, "2.1.9", "" }, "Avg" },
+            { { 0, 2, 1, 3, "LDS Bandwidth", "", "", 30, "lds.bandwidth", "" }, "Avg" },
         };
         KernelMetricTableTestPeer peer{*kmt};
         std::vector<std::string> query;
         std::vector<bool>        present;
         IM_CHECK(peer.WorkloadQuery(workload, picks, -1, query, present));
-        IM_CHECK(query == std::vector<std::string>({ "2.1.7:Avg", "2.1.3:Avg" }));
+        IM_CHECK(query == std::vector<std::string>({ "70:Avg", "30:Avg" }));
         IM_CHECK(present == std::vector<bool>({ true, false, true }));
 
         // A filter on the metric it lacks: none of its kernels can match.
@@ -2909,18 +2915,88 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // Added on another workload, then matched to this one's: the stored query
         // still has the other's id, which here is a different metric.
         const std::vector<std::pair<AvailableMetrics::Entry, std::string>> remapped = {
-            { { 0, 2, 1, 7, "VALU FLOPs", "", "" }, "Avg" },
+            { { 0, 2, 1, 7, "VALU FLOPs", "", "", 70, "compute.valu_flops", "" }, "Avg" },
         };
-        const std::vector<std::string> stored = { "2.1.3:Avg" };
+        const std::vector<std::string> stored = { "30:Avg" };
         query.clear();
         IM_CHECK(peer.WorkloadQuery(workload, remapped, -1, query, present, &stored));
-        IM_CHECK(query == std::vector<std::string>({ "2.1.7:Avg" }));
+        IM_CHECK(query == std::vector<std::string>({ "70:Avg" }));
 
         // The same metric sent from a workload where it has another id is a
         // duplicate; another value of it is not.
-        IM_CHECK(peer.HasMetric(remapped, { 0, 2, 1, 3, "VALU FLOPs", "", "" }, "Avg"));
-        IM_CHECK(!peer.HasMetric(remapped, { 0, 2, 1, 3, "VALU FLOPs", "", "" }, "Max"));
-        IM_CHECK(!peer.HasMetric(remapped, { 0, 2, 1, 7, "LDS Bandwidth", "", "" }, "Avg"));
+        IM_CHECK(peer.HasMetric(remapped, { 0, 2, 1, 3, "VALU FLOPs", "", "", 30, "2.1.3", "" }, "Avg"));
+        IM_CHECK(!peer.HasMetric(remapped, { 0, 2, 1, 3, "VALU FLOPs", "", "", 30, "2.1.3", "" }, "Max"));
+        IM_CHECK(!peer.HasMetric(remapped, { 0, 2, 1, 7, "LDS Bandwidth", "", "", 70, "lds.bandwidth", "" }, "Avg"));
+    };
+
+    // Ids are matched whole whatever their form, and a shared one finds all its metrics.
+    t = IM_REGISTER_TEST(e, "app", "compute_metric_lookup_by_id");
+    t->TestFunc = [](ImGuiTestContext*)
+    {
+        WorkloadInfo workload;
+        workload.available_metrics.list = {
+            { 0, 1, 1, 1, "Channel 0", "", "", 10, "18.3.0", "l2.requests" },
+            { 1, 1, 1, 2, "Channel 1", "", "", 11, "18.3.1", "l2.requests" },
+            { 2, 1, 1, 3, "SALU", "", "", 12, "compute.salu_util", "" },
+            { 3, 1, 1, 4, "Plain", "", "", 13, "plain", "" },
+        };
+        auto uuids = [&](const char* id) {
+            std::vector<uint64_t> found;
+            for (const AvailableMetrics::Entry* entry :
+                 ComputeDataModel::FindMetrics(workload, id))
+                found.push_back(entry->metric_uuid);
+            return found;
+        };
+        IM_CHECK(uuids("18.3.1") == std::vector<uint64_t>({ 11 }));
+        IM_CHECK(uuids("l2.requests") == std::vector<uint64_t>({ 10, 11 }));
+        IM_CHECK(uuids("compute.salu_util") == std::vector<uint64_t>({ 12 }));
+        IM_CHECK(uuids("plain") == std::vector<uint64_t>({ 13 }));
+        IM_CHECK(uuids("18.3").empty());
+        IM_CHECK(uuids("").empty());
+    };
+
+    // Every metric and table of the open trace is found again from what presets save.
+    t = IM_REGISTER_TEST(e, "app", "compute_saved_metrics_round_trip");
+    t->TestFunc = [](ImGuiTestContext* ctx)
+    {
+        ComputeView* cv = GetComputeViewOrSkip(ctx);
+        if (!cv) return;
+        const ComputeDataModel& model = cv->GetDataProvider()->ComputeModel();
+        IM_CHECK(!model.GetWorkloadList().empty());
+        size_t lost = 0;
+        for (const WorkloadInfo* workload : model.GetWorkloadList())
+        {
+            for (const AvailableMetrics::Entry& entry : workload->available_metrics.list)
+            {
+                jt::Json json;
+                WriteSavedMetric(MakeSavedMetric(*workload, entry), json);
+                SavedMetric saved;
+                const AvailableMetrics::Entry* found =
+                    ReadSavedMetric(json, saved)
+                        ? FindSavedMetric(model, workload->id, saved)
+                        : nullptr;
+                if (found != &entry) lost++;
+
+                jt::Json table_json;
+                WriteSavedTable({ saved.category, saved.table, "" }, table_json);
+                SavedTable table;
+                if (!ReadSavedTable(table_json, table) ||
+                    FindSavedTable(model, workload->id, table) !=
+                        MetricId::GetTableKey(entry.category_id, entry.table_id))
+                    lost++;
+            }
+        }
+        IM_CHECK_EQ(lost, (size_t) 0);
+
+        // The older form, numbers, reads as the same id.
+        jt::Json legacy;
+        legacy["id"][0] = 11;
+        legacy["id"][1] = 2;
+        legacy["id"][2] = 3;
+        SavedMetric saved;
+        IM_CHECK(ReadSavedMetric(legacy, saved));
+        IM_CHECK(saved.id == "11.2.3");
+        IM_CHECK(!saved.only_in_b);
     };
 
     t = IM_REGISTER_TEST(e, "app", "compute_kernel_table_loads_sorted");

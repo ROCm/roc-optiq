@@ -17,35 +17,18 @@ You can run the ROCm profilers (ROCm Systems Profiler, ROCm Compute Profiler, an
 Prerequisites
 =============
 
-
-To launch a profiler tool on a remote host, you need an SSH connection. Skip this section for a local run.
-
-1. Select **File** > **Launch Profiler...**.
-2. Under **Where to run**, select **Remote (SSH)** for **Run on**.
-3. Click the button next to **Connection**. The button is labeled **Configure** until you select a connection. The **Remote Settings** dialog opens.
-4. Enter the **Host**, the **Port** (the default is 22), and the **User**. Optionally, enter a **Name** for the connection.
-5. Optional: Under **Authentication**, enter a **Password**, or the path of an **SSH key** and its **Passphrase**.
-
-   If you leave these fields blank, ROCm Optiq tries ssh-agent and the keys in ``~/.ssh``, and prompts for a password when the server requires one.
-
-6. Optional: Click **Test connection**.
-7. Click **Save**.
-
-The first time you connect to a host, the **SSH Host Key** dialog shows the host and its key fingerprint. Verify the fingerprint, and then click **Trust and connect** to add the key to ``~/.ssh/known_hosts``. If the dialog reports that the key is different from last time and you were not expecting a change, click **Cancel**.
-
-ROCm Optiq saves passwords and passphrases in the operating system credential store (Windows Credential Manager, macOS Keychain, or the Secret Service on Linux), not in its settings files. If no credential store is available, ROCm Optiq prompts for them each time you connect.
-
-Saved connections are also available from **File** > **Open Remote...** for opening remote trace files; see :ref:`open-remote-trace`.
 - The ROCm profiler tools that you want to use are installed on the computer where the profiler runs.
 - For a remote run, you have SSH access to a host that provides a POSIX shell, with a user account that can run the profiler and the program to profile.
 
 Open the Launch Profiler window
+===============================
 
 In ROCm Optiq, select **File** > **Launch Profiler...**. The steps in the following sections use this window.
 
 .. _ssh-connection:
 
 Set up an SSH connection
+========================
 
 Skip this section for a local run.
 

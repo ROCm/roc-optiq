@@ -8,7 +8,7 @@
 Ask questions and change the view with Ask Optiq
 ************************************************
 
-.. Note::
+.. note::
 
    Ask Optiq is in **Tech Preview**, and its functionality might change.
 
@@ -32,7 +32,7 @@ The conversation is preserved, and any response in progress continues uninterrup
 Set up Ask Optiq
 ================
 
-Ask Optiq requiress an endpoint that supportsthe OpenAI Chat Completions API and a model that supports tool calling.
+Ask Optiq requires an endpoint that supports the OpenAI Chat Completions API and a model that supports tool calling.
 
 To connect Ask Optiq to an endpoint:
 
@@ -66,17 +66,16 @@ Click **Stop** to end the answer and keep the conversation.
 
 The **Clear the conversation** icon next to the input box clears the conversation for the active trace. If a response is being generated for that trace, clicking the icon also stops response generation.
 
-In an empty conversation, click **Explain this view** for an overview of the trace. After a response is genearted, up to three suggested follow-up questions replace the button. Click one to submit it.
+In an empty conversation, click **Explain this view** for an overview of the trace. After a response is generated, up to three suggested follow-up questions replace the button. Click one to submit it.
 
 Follow an answer in progress
 ============================
 
-While a response is being genearted, a status line under the conversation shows the current step. The response appears in the conversation when generation is complete. If the trace is still loading, Ask Optiq waits for it to finish.
+While a response is being generated, a status line under the conversation shows the current step. The response appears in the conversation when generation is complete. If the trace is still loading, Ask Optiq waits for it to finish.
 
-If a request fails, the error message remians in the conversation. Resend the question to retry.
+If a request fails, the error message remains in the conversation. Resend the question to retry.
 
-Each open trace has its own conversation and token counts. Ask Optiq only geneartes one response at a time. While it geneartes a response for one trace, the input boxes for all other open trace displays 
-**Working on**, followed by that trace's name.
+Each open trace has its own conversation and token counts. Ask Optiq only generates one response at a time. While it generates a response for one trace, the input boxes for all other open traces display **Working on**, followed by that trace's name.
 
 What Ask Optiq can do
 =====================
@@ -84,7 +83,7 @@ What Ask Optiq can do
 Read a trace
 ------------
 
-On a ROCm Systems Profiler or ROCprofiler-SDK trace, Ask Optiq reads a trace and and answer questions on it. It can report:
+On a ROCm Systems Profiler or ROCprofiler-SDK trace, Ask Optiq reads a trace and answers questions on it. It can report:
 
 - An overview of the trace
 - Data in the :ref:`summary-view`, including summarized hardware counters
@@ -104,7 +103,7 @@ Change the view
 
 From the chat, Ask Optiq can jump to an event, show or hide panels, switch tabs, change the flow display mode (from **Chain** to **Fan** mode or vice versa), :ref:`add an annotation <annotation>`, set a bookmark, measure a range in **Measure** mode, and reset the view.
 
-When it cites an event, it selects the event and moves the :ref:`timeline` there. It can also turn flow arrows on. Annotations and bookmarks are preserved when you save the project. See :ref:`save-project`.
+When Ask Optiq cites an event, it selects the event and moves the :ref:`timeline` there. It can also turn flow arrows on. Annotations and bookmarks are preserved when you save the project. See :ref:`save-project`.
 
 Compare two runs
 ================
@@ -171,11 +170,11 @@ Click the model name to change the model, as described in :ref:`ask-optiq-setup`
 Saved settings and data
 =======================
 
-The endpoint URL and the model name are saved in your :ref:`Settings <change-settings>` for **Assistance**.
+The endpoint URL and the model name are saved in your :ref:`settings <change-settings>` for **Assistance**.
 
 The API key is saved in the OS credential store, or held in memory for the current session if no credential store is available. A key is sent only to the endpoint it was saved for. 
 Changing the endpoint URL removes the stored key.
 
 Links between runs are saved in the ROCm Optiq configuration. They reappear when you open both traces again.
 
-Conversations and token counts are retained throughout the session. Closing a trace discards its conversation and stops a response geneartion. Quitting ROCm Optiq discards all conversations.
+Conversations and token counts are retained throughout the session. Closing a trace discards its conversation and stops any response in progress. Quitting ROCm Optiq discards all conversations.

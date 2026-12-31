@@ -12,7 +12,7 @@ Launch a profiler from ROCm Optiq
 
    Launching a profiler from ROCm Optiq (on a remote host or on the local computer) is in **Tech Preview**, and its functionality might change.
 
-ROCm Optiq can launch ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK from the **Launch Profiler** window, on the computer where ROCm Optiq is installed (local run), or on a remote Linux host over SSH. ROCm Optiq shows the profiler output while the run is in progress and can open the resulting trace or analysis data file. For a remote run, ROCm Optiq downloads the file first.
+ROCm Optiq can launch a profiler (ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK) from the **Launch Profiler** window, on the computer where ROCm Optiq is installed (local run), or on a remote Linux host over SSH. ROCm Optiq shows the profiler output while the run is in progress and can open the resulting trace or analysis data file. For a remote run, ROCm Optiq downloads the file first.
 
 Prerequisites
 =============

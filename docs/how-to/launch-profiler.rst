@@ -70,15 +70,17 @@ Configure and launch a run
 ==========================
 
 1. Select **File** > **Launch Profiler...**.
-2. Under **Where to run**, select **This machine** or **Remote (SSH)** for **Run on**. For **Remote (SSH)**, make sure that a connection is selected. See :ref:`ssh-connection`.
+2. Under **Where to run**, select **This machine** or **Remote (SSH)** for **Run on**. For **Remote (SSH)**, ensure a connection is selected. See :ref:`ssh-connection`.
 3. In the toolbar, select the **Profiler** and the **Tool**. See the table that follows.
-4. Under **Target**, enter the **Program**, its **Arguments**, and the **Output folder**. Click **Browse** to select a path. The paths are on the machine that runs the profiler: the local computer for **This machine**, or the remote host for **Remote (SSH)**. For a local run, **Program** can also be the name of a program on your ``PATH``.
+4. Under **Target**, enter the **Program**, its **Arguments**, and the **Output folder**. Click **Browse** to select a path.
+
+   The paths are on the machine that runs the profiler: the local computer for **This machine**, or the remote host for **Remote (SSH)**. For a local run, **Program** can also be the name of a program on your ``PATH``.
 5. Under **Profiling Options**, set the collection options for the selected profiler.
 6. Optional: Under **Arguments & Environment**, add profiler command-line arguments and environment variables.
-7. Review the **Command Preview**, which shows the command that ROCm Optiq runs. Resolve any configuration errors that are listed at the bottom of the window.
+7. Under **Command Preview**, review the command that ROCm Optiq runs. Resolve any configuration errors that are listed at the bottom of the window.
 8. When the status shows **Ready to launch**, click **Launch Profiler**.
 
-To open the trace or analysis data when the run finishes, keep **Open the trace automatically when profiling finishes** selected. It is selected by default.
+To open the trace or analysis data when the run finishes, keep **Open the trace automatically when profiling finishes** selected (on by default).
 
 .. list-table::
    :header-rows: 1

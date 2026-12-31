@@ -66,10 +66,28 @@ public:
     // popups that would otherwise fight the browser for the SSH session.
     bool IsOpen() const { return m_show_remote_filesystem_popup; }
 
-    // Hands over the browser's connected session so the caller can reuse it
-    // instead of reconnecting. Call from inside on_pick; null when there is no
-    // session.
-    std::unique_ptr<RemoteTraceOrchestrator> TakeSession();
+    // Hands over the browser's orchestrator, with its connected session, so the
+    // caller can reuse it instead of reconnecting. Call from inside on_pick;
+    // null when there is no orchestrator.
+    std::unique_ptr<RemoteTraceOrchestrator> TakeOrchestrator();
+
+    /*
+     * Hands over the browser's authenticated session so another workflow can
+     * reuse its connection; the browser keeps its orchestrator. Call once the
+     * browser has closed. Returns null when there is no idle, authenticated
+     * session for the RemoteUri's connection.
+     */
+    std::unique_ptr<SshSession> TakeSession();
+
+    /*
+     * Gives the browser an authenticated session to list with, so the next
+     * Open() does not connect again. Returns false, and keeps nothing, while a
+     * listing is in flight or when session is null, busy, has not
+     * authenticated, is not reusable, or is for another connection than the
+     * RemoteUri's.
+     * @param session: an idle, authenticated session for the RemoteUri.
+     */
+    bool SetSession(std::unique_ptr<SshSession> session);
 
     // Turns the header's connection label into a button that closes the
     // browser and runs `action` (e.g. switch or edit the connection). Unset, the
@@ -95,6 +113,9 @@ private:
     void HandleBrowseFailure();
     void ActivateBrowserEntry(const RemoteDir::FileEntry& entry);
     void CommitPath(const std::string& path);
+    // Its session's prompts were drawn nested in this modal; once the browser
+    // closes they go back to the centralized path.
+    void HandBackAuthModal();
     // Closes the browser and runs the owner's connection action.
     void CloseForConnectionChange();
 

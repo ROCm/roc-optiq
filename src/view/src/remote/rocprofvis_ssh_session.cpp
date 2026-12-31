@@ -18,11 +18,29 @@ namespace RocProfVis
 namespace View
 {
 
+namespace
+{
+    // How long a connection may sit unused before a keepalive round trip. Short
+    // enough for common NAT and firewall idle timeouts, and well inside sshd's
+    // ClientAliveInterval * ClientAliveCountMax on hardened servers.
+    constexpr std::chrono::seconds KEEPALIVE_INTERVAL(30);
+    // How long a connection may sit unused before it is closed.
+    constexpr std::chrono::minutes IDLE_TIMEOUT(2);
+}  // namespace
+
     std::vector<SshSession*> SshSession::s_active_sessions;
 
     size_t SshSession::ActiveSessionCount()
     {
-        return s_active_sessions.size();
+        size_t count = 0;
+        for (SshSession* session : s_active_sessions)
+        {
+            if (session->IsConnectionOpen())
+            {
+                ++count;
+            }
+        }
+        return count;
     }
 
     const std::vector<SshSession*>& SshSession::ActiveSessions()
@@ -30,8 +48,17 @@ namespace View
         return s_active_sessions;
     }
 
+    void SshSession::UpdateIdleConnections()
+    {
+        for (SshSession* session : s_active_sessions)
+        {
+            session->UpdateIdleConnection();
+        }
+    }
+
     SshSession::SshSession(std::shared_ptr<RemoteUri> uri)
     : m_uri(std::move(uri))
+    , m_connection_config(m_uri ? m_uri->GetConnection() : SshConnectionConfig())
     , m_connection(nullptr)
     , m_active_operation(SshOperation::None)
     , m_active_operation_id(0)
@@ -42,7 +69,7 @@ namespace View
         s_active_sessions.push_back(this);
         if (m_uri)
         {
-            AllocateConnection(m_uri->GetRemoteHostString().c_str(), m_uri->GetRemotePortInt());
+            AllocateConnection(m_connection_config.HostTrimmed().c_str(), m_connection_config.PortInt());
         }
        
     }
@@ -53,6 +80,36 @@ namespace View
         if (it != s_active_sessions.end())
         {
             s_active_sessions.erase(it);
+        }
+        // A keepalive's or close's worker may still be using the connection, so
+        // the monitor takes over its future, cancels the job and frees the
+        // future once it has returned. A phase started during a keepalive only
+        // gets the connection once the keepalive has let go of it, so when one
+        // is in flight it outlives the keepalive and keeps the connection-free
+        // (below). Otherwise the background job takes it.
+        if (m_background_future)
+        {
+            bool const phase_in_flight =
+                m_active_operation_id != 0 &&
+                AppMonitor::GetInstance()->HasOperation(m_active_operation_id);
+            rocprofvis_controller_future_t* future     = m_background_future;
+            rocprofvis_handle_t*            connection = phase_in_flight ? nullptr : m_connection;
+            AppMonitor::GetInstance()->AddTeardownOp(
+                MonitorOperationType::SshConnection, future, nullptr,
+                [future, connection]()
+                {
+                    rocprofvis_controller_future_free(future);
+                    if (connection)
+                    {
+                        rocprofvis_controller_ssh_connection_free(connection);
+                    }
+                });
+            m_background_future = nullptr;
+            m_background_job    = BackgroundJob::None;
+            if (!phase_in_flight)
+            {
+                m_connection = nullptr;
+            }
         }
         // The last phase's worker may still be using the connection: while the
         // phase is in flight, and also after a failure, which is reported before
@@ -130,14 +187,15 @@ namespace View
             // touch. The emitted event captured the id by value, so resetting it
             // here does not affect the terminal event being built this frame.
             m_active_operation = SshOperation::None;
+            m_last_used        = std::chrono::steady_clock::now();
         }
         return remote_status;
     }
 
     bool SshSession::IsTerminalStatus(uint64_t status)
     {
-        return status == kRPVControllerSshCompleted || status == kRPVControllerSshFailed ||
-               status == kRPVControllerSshCancelled;
+        return status == kRPVControllerSshCompleted || status == kRPVControllerSshFailedRecoverable ||
+               status == kRPVControllerSshCancelled || status == kRPVControllerSshFailedUnrecoverable;
     }
 
     uint64_t SshSession::BeginOperation(SshOperation operation, MonitorOperationType monitor_type,
@@ -163,6 +221,15 @@ namespace View
             ROCPROFVIS_ASSERT_MSG(false, "SshSession: an operation is already in flight");
             return 0;
         }
+        // A close also holds the connection, and owners check IsIdle() before
+        // reusing a session, which covers it. A keepalive gives way instead:
+        // the phase's job waits for the claim it lets go of once cancelled.
+        if (m_background_job == BackgroundJob::Disconnect)
+        {
+            ROCPROFVIS_ASSERT_MSG(false, "SshSession: the connection is being closed");
+            return 0;
+        }
+        CancelKeepAlive();
 
         rocprofvis_controller_future_t* future = rocprofvis_controller_future_alloc();
         ROCPROFVIS_ASSERT(future);
@@ -181,6 +248,9 @@ namespace View
 
         m_active_operation = operation;
         m_last_result      = kRocProfVisResultPending;
+        // A quick phase can start and finish between two idle checks, so they
+        // would never see it in flight.
+        m_last_used        = std::chrono::steady_clock::now();
 
         // Holds the operation id captured by value into the event factory, so
         // emitted events carry the correct id even after Poll() clears the
@@ -287,8 +357,8 @@ namespace View
                     uint64_t status = kRPVControllerSshIdle;
                     if (rocprofvis_controller_get_uint64(connection, kRPVControllerRemoteStatus, 0, &status) ==
                             kRocProfVisResultSuccess &&
-                        (status == kRPVControllerSshCancelled || status == kRPVControllerSshFailed ||
-                         status == kRPVControllerSshIdle))
+                        (status == kRPVControllerSshCancelled || status == kRPVControllerSshFailedRecoverable ||
+                         status == kRPVControllerSshFailedUnrecoverable || status == kRPVControllerSshIdle))
                     {
                         // remove() only deletes a directory that is empty.
                         std::error_code ec;
@@ -408,7 +478,7 @@ namespace View
                 {
                     result = kRocProfVisResultSuccess;
                 }
-                else if (remote_status == kRPVControllerSshFailed)
+                else if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 }
@@ -422,10 +492,10 @@ namespace View
         if (m_connection && m_uri && future)
         {
             return StartAuthentication(
-                m_uri->GetRemoteUserString().c_str(),
-                m_uri->GetRemotePasswordString().c_str(),
-                m_uri->GetRemoteIdentityFileString().c_str(),
-                m_uri->GetPassphraseString().c_str(),
+                m_connection_config.UserTrimmed().c_str(),
+                m_connection_config.PasswordTrimmed().c_str(),
+                m_connection_config.IdentityFileTrimmed().c_str(),
+                m_connection_config.PassphraseTrimmed().c_str(),
                 future);
         }
         else
@@ -477,7 +547,7 @@ namespace View
             {
                 return kRocProfVisResultSuccess;
             }
-            else if (remote_status == kRPVControllerSshFailed)
+            else if (remote_status == kRPVControllerSshFailedRecoverable)
             {
                 return kRocProfVisResultFailedSshCommunication;
             } else
@@ -634,7 +704,7 @@ namespace View
                 {
                     result = kRocProfVisResultSuccess;
                 }
-                else if (remote_status == kRPVControllerSshFailed)
+                else if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 } else
@@ -716,7 +786,7 @@ namespace View
                     }
                     result = kRocProfVisResultSuccess;
                 }
-                else if (remote_status == kRPVControllerSshFailed)
+                else if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 }
@@ -795,7 +865,7 @@ namespace View
             rocprofvis_result_t remote_result = rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteStatus, 0, &remote_status);
             if (kRocProfVisResultSuccess == remote_result)
             {
-                if (remote_status == kRPVControllerSshFailed)
+                if (remote_status == kRPVControllerSshFailedRecoverable)
                 {
                     result = kRocProfVisResultFailedSshCommunication;
                 }
@@ -868,10 +938,118 @@ namespace View
         return m_connection != nullptr;
     }
 
+    bool SshSession::UsesConnection(const SshConnectionConfig& connection) const
+    {
+        return m_connection_config.HostTrimmed() == connection.HostTrimmed() &&
+               m_connection_config.PortTrimmed() == connection.PortTrimmed() &&
+               m_connection_config.UserTrimmed() == connection.UserTrimmed();
+    }
+
+    void SshSession::UpdateIdleConnection()
+    {
+        std::chrono::steady_clock::time_point const now = std::chrono::steady_clock::now();
+        if (m_background_future)
+        {
+            if (rocprofvis_controller_future_wait(m_background_future, 0) == kRocProfVisResultTimeout)
+            {
+                return;
+            }
+            // The job leaves its outcome in the connection's properties.
+            rocprofvis_controller_future_free(m_background_future);
+            m_background_future = nullptr;
+            m_background_job    = BackgroundJob::None;
+            m_last_active       = now;
+            return;
+        }
+
+        if (!IsConnectionOpen())
+        {
+            return;
+        }
+        if (!IsIdle() || IsConnectionBusy())
+        {
+            m_last_active = now;
+            m_last_used   = now;
+            return;
+        }
+
+        if (!IsReusable() || now - m_last_used >= IDLE_TIMEOUT)
+        {
+            StartBackgroundJob(BackgroundJob::Disconnect, rocprofvis_controller_remote_disconnect_async);
+        }
+        else if (m_authenticated && now - m_last_active >= KEEPALIVE_INTERVAL)
+        {
+            StartBackgroundJob(BackgroundJob::KeepAlive, rocprofvis_controller_remote_keepalive_async);
+        }
+    }
+
+    void SshSession::StartBackgroundJob(
+            BackgroundJob job,
+            rocprofvis_result_t (*start_fn)(rocprofvis_controller_future_t*,
+                                            rocprofvis_controller_connection_t*))
+    {
+        if (m_background_future)
+        {
+            ROCPROFVIS_ASSERT_MSG(false, "SshSession: a background job is already in flight");
+            return;
+        }
+        m_last_active       = std::chrono::steady_clock::now();
+        m_background_future = rocprofvis_controller_future_alloc();
+        if (m_background_future &&
+            start_fn(m_background_future, m_connection) != kRocProfVisResultSuccess)
+        {
+            rocprofvis_controller_future_free(m_background_future);
+            m_background_future = nullptr;
+        }
+        m_background_job = m_background_future ? job : BackgroundJob::None;
+    }
+
+    void SshSession::CancelKeepAlive() const
+    {
+        if (m_background_job == BackgroundJob::KeepAlive)
+        {
+            rocprofvis_controller_future_cancel(m_background_future);
+        }
+    }
+
+    rocprofvis_controller_connection_t* SshSession::GetConnectionHandle() const
+    {
+        m_last_used = std::chrono::steady_clock::now();
+        CancelKeepAlive();
+        return reinterpret_cast<rocprofvis_controller_connection_t*>(m_connection);
+    }
+
+    bool SshSession::IsConnectionBusy() const
+    {
+        uint64_t busy = 0;
+        return m_connection &&
+               rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteConnectionBusy, 0, &busy) ==
+                   kRocProfVisResultSuccess &&
+               busy != 0;
+    }
+
+    bool SshSession::IsConnectionOpen() const
+    {
+        uint64_t open = 0;
+        return m_connection &&
+               rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteConnectionOpen, 0, &open) ==
+                   kRocProfVisResultSuccess &&
+               open != 0;
+    }
+
+    bool SshSession::IsReusable() const
+    {
+        uint64_t reusable = 0;
+        return m_connection &&
+               rocprofvis_controller_get_uint64(m_connection, kRPVControllerRemoteConnectionReusable, 0, &reusable) ==
+                   kRocProfVisResultSuccess &&
+               reusable != 0;
+    }
+
     bool SshSession::IsIdle() const
     {
         // The monitor reaps an operation only once its future has resolved.
-        return m_active_operation == SshOperation::None &&
+        return m_background_job != BackgroundJob::Disconnect && m_active_operation == SshOperation::None &&
                (m_active_operation_id == 0 ||
                 !AppMonitor::GetInstance()->HasOperation(m_active_operation_id));
     }

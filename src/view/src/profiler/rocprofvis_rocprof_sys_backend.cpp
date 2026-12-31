@@ -916,14 +916,9 @@ void RocprofSysBackend::FlattenRunOrSample(
         argv_out.push_back("--preset=" + m_settings.rocprof_preset);
     }
 
-    // Perfetto tracing as CLI so it can override --preset precedence.
-    RocprofSysSettings defaults   = RocprofSysSettings::FromJson(jt::Json());
-    bool               has_preset = !m_settings.rocprof_preset.empty();
-    if (has_preset || m_settings.trace_backend != defaults.trace_backend)
-    {
-        argv_out.push_back(
-            std::string("--trace=") + (m_settings.trace_backend ? "true" : "false"));
-    }
+    // Set Perfetto explicitly so neither the preset nor the profiler's default
+    // overrides the toggle.
+    argv_out.push_back(m_settings.trace_backend ? "--trace=true" : "--trace=false");
 
     m_settings.extra_arguments.Argv(argv_out);
 

@@ -450,6 +450,7 @@ SshSettingsDialog::Render()
 
         if(close_popup)
         {
+            ClearConnectionTest();
             m_open = false;
             ImGui::CloseCurrentPopup();
         }

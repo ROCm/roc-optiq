@@ -7,6 +7,7 @@
 #include "rocprofvis_controller_reference.h"
 #include "rocprofvis_controller_string_table.h"
 #include "json.h"
+#include <algorithm>
 
 namespace RocProfVis
 {
@@ -32,6 +33,28 @@ Workload::~Workload()
     {
         delete m_roofline;
     }
+}
+
+uint64_t Workload::GetId() const
+{
+    return m_id;
+}
+
+void Workload::RebuildKernelIndex()
+{
+    m_kernel_indices.clear();
+    for(size_t index = 0; index < m_kernels.size(); ++index)
+    {
+        if(const Kernel* kernel = m_kernels[index])
+        {
+            m_kernel_indices.try_emplace(kernel->m_id, index);
+        }
+    }
+}
+
+WorkloadSourceSampling& Workload::GetSourceSampling()
+{
+    return m_source_sampling;
 }
 
 rocprofvis_controller_object_type_t Workload::GetType(void) 
@@ -66,7 +89,7 @@ rocprofvis_result_t Workload::GetUInt64(rocprofvis_property_t property, uint64_t
             }
             case kRPVControllerWorkloadId:
             {
-                *value = (uint64_t)m_id;
+                *value = GetId();
                 result = kRocProfVisResultSuccess;
                 break;
             }
@@ -320,23 +343,27 @@ rocprofvis_result_t Workload::GetObject(rocprofvis_property_t property, uint64_t
             }
             case kRPVControllerWorkloadKernelById:
             {
-                result = kRocProfVisResultOutOfRange;
-                for(Kernel* kernel : m_kernels)
+                const auto entry = m_kernel_indices.find(index);
+                if(entry != m_kernel_indices.end())
                 {
-                    uint64_t id = 0;
-                    if(kernel->GetUInt64(kRPVControllerKernelId, 0, &id) == kRocProfVisResultSuccess
-                       && id == index)
-                    {
-                        *value = (rocprofvis_handle_t*)kernel;
-                        result = kRocProfVisResultSuccess;
-                        break;
-                    }
+                    *value = reinterpret_cast<rocprofvis_handle_t*>(m_kernels[entry->second]);
+                    result = kRocProfVisResultSuccess;
+                }
+                else
+                {
+                    result = kRocProfVisResultOutOfRange;
                 }
                 break;
             }
             case kRPVControllerWorkloadRoofline:
             {
                 *value = (rocprofvis_handle_t*)m_roofline;
+                result = kRocProfVisResultSuccess;
+                break;
+            }
+            case kRPVControllerWorkloadSourceSampling:
+            {
+                *value = reinterpret_cast<rocprofvis_handle_t*>(&GetSourceSampling());
                 result = kRocProfVisResultSuccess;
                 break;
             }
@@ -454,7 +481,23 @@ rocprofvis_result_t Workload::SetUInt64(rocprofvis_property_t property, uint64_t
         }
         case kRPVControllerWorkloadNumKernels:
         {
+            const size_t previous_count = m_kernels.size();
+            for(uint64_t removed = value; removed < previous_count; ++removed)
+            {
+                if(Kernel* kernel = m_kernels[removed])
+                {
+                    kernel->m_workload = nullptr;
+                }
+            }
             m_kernels.resize(value);
+            if(value < previous_count)
+            {
+                RebuildKernelIndex();
+            }
+            else if(value > previous_count)
+            {
+                m_kernel_indices.reserve(m_kernels.size());
+            }
             result = kRocProfVisResultSuccess;
             break;
         }
@@ -479,7 +522,22 @@ rocprofvis_result_t Workload::SetObject(rocprofvis_property_t property, uint64_t
                 KernelRef ref(value);
                 if(ref.IsValid())
                 {
-                    m_kernels[index] = ref.Get();
+                    const size_t kernel_index = static_cast<size_t>(index);
+                    Kernel* kernel = ref.Get();
+                    Kernel* previous = m_kernels[kernel_index];
+                    m_kernels[kernel_index] = kernel;
+                    kernel->m_workload = this;
+                    if(previous && previous != kernel)
+                    {
+                        previous->m_workload = nullptr;
+                        RebuildKernelIndex();
+                    }
+                    else
+                    {
+                        // Duplicate IDs resolve to the first kernel in workload order.
+                        const auto entry = m_kernel_indices.try_emplace(kernel->m_id, kernel_index).first;
+                        entry->second = std::min(entry->second, kernel_index);
+                    }
                     result = kRocProfVisResultSuccess;
                 }
             }

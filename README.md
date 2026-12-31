@@ -67,7 +67,8 @@ sudo apt install ./roc-optiq-*.deb
 sudo dnf install ./roc-optiq-*.rpm
 ```
 
-On Windows, run the installer and launch `roc-optiq.exe`. On macOS, unzip the archive and drag `roc-optiq.app` into `Applications`.
+On Windows, run the installer and launch `roc-optiq.exe`. On macOS, open the
+`.dmg` and drag ROCm Optiq onto the `Applications` shortcut.
 
 For detailed steps and verification commands, see the
 [installation guide](https://rocm.docs.amd.com/projects/roc-optiq/en/latest/install/optiq-install.html).

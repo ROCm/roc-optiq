@@ -53,6 +53,7 @@ enum class RequestType
     kFetchMetricPivotTable,
     kFetchPcSampling,
     kExecuteScript,
+    kFetchWorkloadSourceSampling,
 };
 
 enum class RequestState
@@ -421,6 +422,16 @@ public:
     , m_generation(generation)
     , m_request_token(request_token)
     {}
+};
+
+class WorkloadSourceSamplingRequestParams : public RequestParamsBase
+{
+public:
+    explicit WorkloadSourceSamplingRequestParams(uint32_t workload_id)
+    : m_workload_id(workload_id)
+    {}
+
+    uint32_t m_workload_id;
 };
 
 class ComputeTableRequestParams : public RequestParamsBase

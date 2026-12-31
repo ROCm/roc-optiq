@@ -37,6 +37,24 @@ std::recursive_mutex& PcSampling::GetPropertyMutex(rocprofvis_property_t propert
     }
 }
 
+const PcSampling::SourceLines&
+PcSampling::GetSourceLines() const
+{
+    return m_cached_source_lines ? *m_cached_source_lines : m_source_lines;
+}
+
+PcSampling::SourceLines&
+PcSampling::EditSourceLines()
+{
+    if(m_cached_source_lines)
+    {
+        // Direct property writes are local to this kernel.
+        m_source_lines = *m_cached_source_lines;
+        m_cached_source_lines.reset();
+    }
+    return m_source_lines;
+}
+
 rocprofvis_controller_object_type_t PcSampling::GetType(void)
 {
     return kRPVControllerObjectTypePCSampling;
@@ -81,33 +99,33 @@ rocprofvis_result_t PcSampling::GetUInt64(rocprofvis_property_t property, uint64
             case kRPVControllerPCSamplingNumSourceLines:
             {
                 (void)index;
-                *value = m_source_lines.size();
+                *value = GetSourceLines().size();
                 result = kRocProfVisResultSuccess;
                 break;
             }
             case kRPVControllerPCSamplingSourceLineUuid:
             {
-                if(index < m_source_lines.size())
+                if(index < GetSourceLines().size())
                 {
-                    *value = m_source_lines[index].source_line_uuid;
+                    *value = GetSourceLines()[index].source_line_uuid;
                     result = kRocProfVisResultSuccess;
                 }
                 break;
             }
             case kRPVControllerPCSamplingSourceLineSourceFileUuid:
             {
-                if(index < m_source_lines.size())
+                if(index < GetSourceLines().size())
                 {
-                    *value = m_source_lines[index].source_file_uuid;
+                    *value = GetSourceLines()[index].source_file_uuid;
                     result = kRocProfVisResultSuccess;
                 }
                 break;
             }
             case kRPVControllerPCSamplingSourceLineNumber:
             {
-                if(index < m_source_lines.size())
+                if(index < GetSourceLines().size())
                 {
-                    *value = m_source_lines[index].line_number;
+                    *value = GetSourceLines()[index].line_number;
                     result = kRocProfVisResultSuccess;
                 }
                 break;
@@ -563,33 +581,33 @@ rocprofvis_result_t PcSampling::SetUInt64(rocprofvis_property_t property, uint64
         case kRPVControllerPCSamplingNumSourceLines:
         {
             (void)index;
-            m_source_lines.resize(value);
+            EditSourceLines().resize(value);
             result = kRocProfVisResultSuccess;
             break;
         }
         case kRPVControllerPCSamplingSourceLineUuid:
         {
-            if(index < m_source_lines.size())
+            if(index < GetSourceLines().size())
             {
-                m_source_lines[index].source_line_uuid = value;
+                EditSourceLines()[index].source_line_uuid = value;
                 result = kRocProfVisResultSuccess;
             }
             break;
         }
         case kRPVControllerPCSamplingSourceLineSourceFileUuid:
         {
-            if(index < m_source_lines.size())
+            if(index < GetSourceLines().size())
             {
-                m_source_lines[index].source_file_uuid = value;
+                EditSourceLines()[index].source_file_uuid = value;
                 result = kRocProfVisResultSuccess;
             }
             break;
         }
         case kRPVControllerPCSamplingSourceLineNumber:
         {
-            if(index < m_source_lines.size())
+            if(index < GetSourceLines().size())
             {
-                m_source_lines[index].line_number = value;
+                EditSourceLines()[index].line_number = value;
                 result = kRocProfVisResultSuccess;
             }
             break;
@@ -1094,9 +1112,9 @@ rocprofvis_result_t PcSampling::GetString(rocprofvis_property_t property, uint64
             }
             case kRPVControllerPCSamplingSourceLineContent:
             {
-                if(index < m_source_lines.size())
+                if(index < GetSourceLines().size())
                 {
-                    result = GetStdStringImpl(value, length, m_source_lines[index].content);
+                    result = GetStdStringImpl(value, length, GetSourceLines()[index].content);
                 }
                 break;
             }
@@ -1193,9 +1211,9 @@ rocprofvis_result_t PcSampling::SetString(rocprofvis_property_t property, uint64
         }
         case kRPVControllerPCSamplingSourceLineContent:
         {
-            if(index < m_source_lines.size())
+            if(index < GetSourceLines().size())
             {
-                m_source_lines[index].content = value;
+                EditSourceLines()[index].content = value;
                 result = kRocProfVisResultSuccess;
             }
             break;

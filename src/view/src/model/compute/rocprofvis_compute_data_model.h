@@ -43,6 +43,7 @@ public:
 
     const std::vector<const WorkloadInfo*>& GetWorkloadList() const;
     const WorkloadInfo* GetWorkload(uint32_t workload_id) const;
+    WorkloadInfo* GetWorkloadMutable(uint32_t workload_id);
 
     const AnalysisInfo& GetAnalysisInfo() const;
     void                SetAnalysisInfo(AnalysisInfo& analysis_info);

@@ -76,7 +76,7 @@ ProfilerLaunchOrchestrator::~ProfilerLaunchOrchestrator()
     }
 }
 
-bool ProfilerLaunchOrchestrator::Launch(const LaunchRequest& request)
+bool ProfilerLaunchOrchestrator::Launch(LaunchRequest& request)
 {
     // Fresh run: drop any prior remote session and reset normalized state /
     // output so stale data from a previous launch does not leak through.
@@ -122,7 +122,7 @@ bool ProfilerLaunchOrchestrator::LaunchLocal(const LaunchRequest& request)
 }
 
 #ifdef ROCPROFVIS_ENABLE_REMOTE
-bool ProfilerLaunchOrchestrator::LaunchRemote(const LaunchRequest& request)
+bool ProfilerLaunchOrchestrator::LaunchRemote(LaunchRequest& request)
 {
     if(!request.remote_uri)
     {
@@ -134,9 +134,12 @@ bool ProfilerLaunchOrchestrator::LaunchRemote(const LaunchRequest& request)
     // Spawn a RemoteProfilerSession that drives connect -> auth -> remote launch.
     // Auth prompts surface via the SSH popups rendered by the dialog. The trace
     // download is not part of the run: it goes through a downloader shared with
-    // the launcher's Open Trace, which takes over the run's connection.
+    // the launcher's Open Trace, which takes over the run's connection. A
+    // request session on the same connection skips connect -> auth; one for
+    // another connection is dropped.
     m_remote_session =
         std::make_unique<RemoteProfilerSession>(m_remote_uri, request.produces_trace);
+    m_remote_session->SetSession(std::move(request.session));
     m_download_orchestrator = std::make_shared<RemoteTraceOrchestrator>(
         m_remote_uri, [this](const std::string& local_path) {
             if(m_app_window && !local_path.empty())
@@ -167,29 +170,42 @@ bool ProfilerLaunchOrchestrator::LaunchRemote(const LaunchRequest& request)
 
 bool ProfilerLaunchOrchestrator::Cancel()
 {
+    bool result = false;
 #ifdef ROCPROFVIS_ENABLE_REMOTE
-    if(m_remote_session)
+    if(m_remote_session && m_remote_session->GetPhase() == RemoteProfilerSession::Phase::Profiling)
     {
-        // Tearing down the remote session cancels the in-flight phase (SSH or
-        // remote profiler) via the AppMonitor's deferred teardown.
+        // Stopping only the profiler keeps the authenticated session: Update()
+        // settles the run as cancelled and TakeSession() hands the session on
+        // once the worker lets go of it. NotSupported means the run finished
+        // first, which Update() reports.
+        rocprofvis_result_t const cancelled = m_remote_session->Cancel();
+        result = cancelled == kRocProfVisResultSuccess || cancelled == kRocProfVisResultNotSupported;
+    }
+    else if(m_remote_session)
+    {
+        // Tearing down the remote session cancels the in-flight connect or
+        // authenticate phase via the AppMonitor's deferred teardown.
         m_remote_session.reset();
         m_profiler_state = kRPVProfilerStateCancelled;
         m_is_running     = false;
-        return true;
+        result           = true;
     }
+    else
 #endif
-
-    rocprofvis_result_t const cancelled = m_profiler_session.Cancel();
-    if(cancelled == kRocProfVisResultSuccess)
     {
-        m_profiler_state = kRPVProfilerStateCancelled;
-        m_is_running     = false;
+        rocprofvis_result_t const cancelled = m_profiler_session.Cancel();
+        if(cancelled == kRocProfVisResultSuccess)
+        {
+            m_profiler_state = kRPVProfilerStateCancelled;
+            m_is_running     = false;
+        }
+        // NotSupported: the run finished between the click and the call, so
+        // there was nothing to stop. Reporting a failure there would be wrong,
+        // and forcing the state to Cancelled would overwrite the real outcome;
+        // Update() reports it on the next poll.
+        result = cancelled == kRocProfVisResultSuccess || cancelled == kRocProfVisResultNotSupported;
     }
-    // NotSupported: the run finished between the click and the call, so there
-    // was nothing to stop. Reporting a failure there would be wrong, and
-    // forcing the state to Cancelled would overwrite the real outcome; Update()
-    // reports it on the next poll.
-    return cancelled == kRocProfVisResultSuccess || cancelled == kRocProfVisResultNotSupported;
+    return result;
 }
 
 void ProfilerLaunchOrchestrator::Close()
@@ -230,12 +246,6 @@ void ProfilerLaunchOrchestrator::Update()
         else
         {
             m_is_running = false;
-            // Once profiling is done, the run's connection goes to the trace
-            // downloader; TakeSession() hands it over only once.
-            if(m_download_orchestrator)
-            {
-                m_download_orchestrator->SetSession(m_remote_session->TakeSession());
-            }
 
             if(remote_state == kRPVProfilerStateCompleted)
             {
@@ -253,6 +263,7 @@ void ProfilerLaunchOrchestrator::Update()
                         // has produced a file.
                         if(m_download_trace && m_download_orchestrator)
                         {
+                            m_download_orchestrator->SetSession(m_remote_session->TakeSession());
                             m_download_orchestrator->DownloadPath();
                         }
                     }
@@ -401,6 +412,22 @@ int32_t ProfilerLaunchOrchestrator::GetExitCode() const
 SshSession* ProfilerLaunchOrchestrator::GetRemoteSshSession() const
 {
     return m_remote_session ? m_remote_session->GetSession() : nullptr;
+}
+
+std::unique_ptr<SshSession> ProfilerLaunchOrchestrator::TakeSession()
+{
+    std::unique_ptr<SshSession> session;
+    if(m_download_orchestrator)
+    {
+        session = m_download_orchestrator->TakeSession();
+    }
+    // A finished run keeps its session unless auto-open passed it to the
+    // downloader.
+    if(!session && m_remote_session)
+    {
+        session = m_remote_session->TakeSession();
+    }
+    return session;
 }
 #endif  // ROCPROFVIS_ENABLE_REMOTE
 

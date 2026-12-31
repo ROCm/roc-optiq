@@ -92,6 +92,10 @@ bool SshProfilerExecutor::Start(const ProfilerConfig& config)
         int               remote_exit = -1;
         SshClient::Result result =
             SshClient::ExecuteCommand(connection, remote_cmd, future, &remote_exit);
+        // Leaves the SSH outcome on the connection, apart from the exit code, so
+        // the caller can tell an unrecoverable SSH failure from a failed
+        // profiler.
+        SshClient::ReportResult(connection, result);
 
         if (result == SshClient::Result::Success)
         {

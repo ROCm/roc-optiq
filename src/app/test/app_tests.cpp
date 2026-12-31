@@ -1207,6 +1207,11 @@ void RegisterAppTests(ImGuiTestEngine* e)
         if (sel == nullptr) return;
         const uint32_t workload    = sel->GetSelectedWorkload();
         const uint32_t auto_kernel = sel->GetSelectedKernel();
+        const WorkloadInfo* workload_info =
+            cv->GetDataProvider()->ComputeModel().GetWorkload(workload);
+        IM_CHECK(workload_info != nullptr);
+        if (workload_info == nullptr) return;
+        const WorkloadSourceSamplingData& workload_sampling = workload_info->source_sampling_data;
 
         tc->SetActiveTab(ComputeIsaView::TAB_ID);
         ctx->Yield(3);
@@ -1216,13 +1221,13 @@ void RegisterAppTests(ImGuiTestEngine* e)
         // Whether the source pane shows `scope` for the kernel's loaded data.
         // Each expectation is built apart from the widget's own rows.
         auto shows_scope = [&](const PcSamplingData& data, Scope scope) {
-            std::vector<IsaDataBuilder::SourceRow> kernel_lines =
-                IsaDataBuilder::BuildSourceLines(data, source.SourceFileUuid());
+            std::vector<IsaDataBuilder::SourceRow> kernel_lines = IsaDataBuilder::BuildSourceLines(
+                workload_sampling.source_files, source.SourceFileUuid());
             IsaDataBuilder::UpdateSourceSampling(
                 kernel_lines, data, source.SourceFileUuid(),
                 IsaDataBuilder::PrepareSampling(data), Scope::kKernel);
             std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
-            for (const PcSampleState& state : data.source_line_sample_states)
+            for (const PcSampleState& state : workload_sampling.source_line_sample_states)
                 stored_total_by_line[state.source_line_uuid] = state.total_count;
 
             const std::vector<IsaDataBuilder::SourceRow>& lines = source.Lines();
@@ -1244,12 +1249,12 @@ void RegisterAppTests(ImGuiTestEngine* e)
         };
         // Stored samples of the shown file that sit on a row without a line
         // number: what the unattributed-samples strip reports for the workload.
-        auto stored_unattributed = [&](const PcSamplingData& data) {
+        auto stored_unattributed = [&]() {
             std::unordered_map<uint64_t, uint64_t> stored_total_by_line;
-            for (const PcSampleState& state : data.source_line_sample_states)
+            for (const PcSampleState& state : workload_sampling.source_line_sample_states)
                 stored_total_by_line[state.source_line_uuid] = state.total_count;
             uint64_t total = 0;
-            for (const SourceFile& file : data.source_files)
+            for (const SourceFile& file : workload_sampling.source_files)
             {
                 if (file.source_file_uuid != source.SourceFileUuid()) continue;
                 for (const SourceLine& line : file.source_lines)
@@ -1302,6 +1307,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
                 ctx->Yield(2);
             IM_CHECK(peer.SamplingLoaded());
             if (!peer.SamplingLoaded()) break;
+            IM_CHECK(workload_sampling.state == PcSamplingLayerState::kRead);
             ctx->Yield(3);
 
             const KernelInfo* kernel =
@@ -1312,7 +1318,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
             // No instruction state may carry a source-line owner, and the reverse.
             for (const PcSampleState& state : data.pc_sample_states)
                 IM_CHECK_EQ(state.source_line_uuid, 0u);
-            for (const PcSampleState& state : data.source_line_sample_states)
+            for (const PcSampleState& state : workload_sampling.source_line_sample_states)
                 IM_CHECK_EQ(state.instruction_uuid, 0u);
             if (peer.SourceLoaded() && !peer.HasKernelSourceFiles())
             {
@@ -1348,12 +1354,12 @@ void RegisterAppTests(ImGuiTestEngine* e)
             // that only other kernels reach.
             IM_CHECK(peer.IsKernelSourceFile(source.SourceFileUuid()));
             files_listed = static_cast<int>(peer.SourceFileCount());
-            const bool stored = !data.source_line_sample_states.empty();
+            const bool stored = !workload_sampling.source_line_sample_states.empty();
             IM_CHECK(shows_scope(data, stored ? Scope::kWorkload : Scope::kKernel));
             if (!stored) continue;
             kernels_with_stored++;
 
-            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed());
 
 #ifdef ROCPROFVIS_DEVELOPER_MODE
             const uint64_t workload_unattributed = source.UnattributedSamples();
@@ -1396,7 +1402,7 @@ void RegisterAppTests(ImGuiTestEngine* e)
             ctx->Yield(3);
             IM_CHECK_EQ(source.SourceFileUuid(), other_file);
             IM_CHECK(shows_scope(data, Scope::kWorkload));
-            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed(data));
+            IM_CHECK_EQ(source.UnattributedSamples(), stored_unattributed());
             for (const IsaDataBuilder::SourceRow& line : source.Lines())
             {
                 if (line.sample_counts.total_count > 0) other_file_samples++;

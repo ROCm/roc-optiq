@@ -30,6 +30,7 @@
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 #define CLOSE_SOCKET(s) closesocket(s)
+#define SHUTDOWN_SOCKET(s) shutdown(s, SD_BOTH)
 
 #include <io.h>
 #include <fcntl.h>
@@ -50,6 +51,7 @@
 #include <pwd.h>
 #include <unistd.h>
 #define CLOSE_SOCKET(s) ::close(s)
+#define SHUTDOWN_SOCKET(s) ::shutdown(s, SHUT_RDWR)
 
 #define OPEN    open
 #define FDOPEN  fdopen
@@ -83,6 +85,50 @@ namespace Controller
     // carries no exit status (shell convention: 128 + signal; the signal number
     // itself is not reported by SSH, only its name).
     constexpr int EXIT_CODE_KILLED_BY_SIGNAL = 128;
+    // A job publishes its final status just before it lets go of the connection,
+    // so the UI can start the next job a moment early; that job waits this long
+    // for the claim before reporting the connection busy.
+    constexpr int CONNECTION_CLAIM_TIMEOUT_MS = 2000;
+    // How often a keepalive checks for cancel while waiting on the socket; well
+    // inside CONNECTION_CLAIM_TIMEOUT_MS, so a phase that cancels it gets the
+    // connection in time.
+    constexpr int KEEPALIVE_WAIT_SLICE_MS = 100;
+
+    // Holds the connection's claim for the duration of one SshClient call.
+    class ConnectionClaim
+    {
+    public:
+        // Waits up to timeout_ms for the claim. With report_busy set, a claim
+        // that cannot be taken saves an error on the bridge.
+        explicit ConnectionClaim(SshConnection* connection, int timeout_ms = CONNECTION_CLAIM_TIMEOUT_MS,
+                                 bool report_busy = true)
+            : m_bridge(connection->GetSshBridge())
+            , m_claimed(m_bridge->TryClaim(std::chrono::milliseconds(timeout_ms)))
+        {
+            if (!m_claimed && report_busy)
+            {
+                spdlog::error("[ssh] connection is busy with another operation");
+                m_bridge->SaveError("Connection is busy with another operation");
+            }
+        }
+
+        ~ConnectionClaim()
+        {
+            if (m_claimed)
+            {
+                m_bridge->ReleaseClaim();
+            }
+        }
+
+        bool IsClaimed() const { return m_claimed; }
+
+        ConnectionClaim(const ConnectionClaim&) = delete;
+        ConnectionClaim& operator=(const ConnectionClaim&) = delete;
+
+    private:
+        SshBridge* m_bridge;
+        bool       m_claimed;
+    };
 
     rocprofvis_controller_object_type_t SshConnection::GetType(void) 
     {
@@ -415,6 +461,13 @@ namespace Controller
             if (sock == kInvalidSocket)
                 continue;
 
+#ifdef SO_NOSIGPIPE
+            // libssh2 suppresses SIGPIPE with MSG_NOSIGNAL, which macOS lacks; a
+            // send on a reset or shut down socket would otherwise end the process.
+            int no_sigpipe = 1;
+            setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
+
             if (connect(sock, p->ai_addr, static_cast<socklen_t>(p->ai_addrlen)) == 0)
             {
                 break;
@@ -508,6 +561,18 @@ namespace Controller
         SshConnection* connection,
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        return ConnectSession(connection, future);
+    }
+
+    SshClient::Result SshClient::ConnectSession(
+        SshConnection* connection,
+        Future* future)
+    {
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshConnecting);
 
@@ -537,6 +602,7 @@ namespace Controller
             connection->Disconnect();
             return SshClient::Result::SessionError;
         }
+        connection->GetSshBridge()->MarkReusable();
 
         if (IsCancelRequested(connection, future))
         {
@@ -589,6 +655,12 @@ namespace Controller
         return SshClient::Result::Success;
     }
 
+    bool SshClient::Reconnect(SshConnection * connection, Future* future)
+    {
+        connection->Disconnect();
+        return ConnectSession(connection, future) == SshClient::Result::Success;
+    }
+
     //---------------------------------------------SSH CLIENT AUTHENTICATE-------------------------------------------//
 
     SshClient::Result SshClient::Authenticate(
@@ -599,6 +671,11 @@ namespace Controller
         const std::string& passphrase, 
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string err;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshAuthenticating);
         // ---- host key check ----
@@ -838,6 +915,11 @@ namespace Controller
 
     SshClient::Result SshClient::ExecuteCommand(SshConnection * connection, const std::string& command, Future* future, int* exit_code_out)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string output;
         int exit_code = -1;
         connection->GetSshBridge()->SetStatus(kRPVControllerSshExecuting);
@@ -851,7 +933,7 @@ namespace Controller
         if (!connection->IsConnected())
         {
             output = "Lost connection";
-            connection->GetSshBridge()->SaveError(output);
+            connection->GetSshBridge()->SaveUnrecoverableError(output);
             return Result::SessionError;
         }
 
@@ -874,14 +956,14 @@ namespace Controller
                 if (!WaitSocket(connection))
                 {
                     output = "Network failure while opening SSH channel";
-                    connection->GetSshBridge()->SaveError(output);
+                    connection->GetSshBridge()->SaveUnrecoverableError(output);
                     return Result::ChannelError;
                 }
             }
             else
             {
                 output = "Failed to open SSH channel";
-                connection->GetSshBridge()->SaveError(output);
+                SaveFailure(connection, output, libssh2_session_last_errno(connection->GetSession()));
                 return Result::ChannelError;
             }
         }
@@ -891,22 +973,22 @@ namespace Controller
         {
             if (IsCancelRequested(connection, future))
             {
-                libssh2_channel_free(channel);
+                FreeChannel(connection, channel, true);
                 return Result::Cancelled;
             }
             if (!WaitSocket(connection))
             {
                 output = "Network failure while starting remote command";
-                connection->GetSshBridge()->SaveError(output);
-                libssh2_channel_free(channel);
+                connection->GetSshBridge()->SaveUnrecoverableError(output);
+                FreeChannel(connection, channel, false);
                 return Result::ChannelError;
             }
         }
         if (exec_rc != 0)
         {
             output = "libssh2_channel_exec failed";
-            connection->GetSshBridge()->SaveError(output);
-            libssh2_channel_free(channel);
+            SaveFailure(connection, output, exec_rc);
+            FreeChannel(connection, channel, true);
             return Result::ChannelError;
         }
 
@@ -951,7 +1033,7 @@ namespace Controller
             if ((n1 < 0 && n1 != LIBSSH2_ERROR_EAGAIN) || (n2 < 0 && n2 != LIBSSH2_ERROR_EAGAIN))
             {
                 output = "Network failure while executing remote command";
-                connection->GetSshBridge()->SaveError(output);
+                connection->GetSshBridge()->SaveUnrecoverableError(output);
                 transport_failed = true;
                 break;
             }
@@ -976,14 +1058,14 @@ namespace Controller
                     if (keepalive_rc < 0 && keepalive_rc != LIBSSH2_ERROR_EAGAIN)
                     {
                         output = "Network failure while executing remote command";
-                        connection->GetSshBridge()->SaveError(output);
+                        connection->GetSshBridge()->SaveUnrecoverableError(output);
                         transport_failed = true;
                         break;
                     }
                     else if (std::chrono::steady_clock::now() - last_inbound >= std::chrono::seconds(EXEC_DEAD_PEER_TIMEOUT_S))
                     {
                         output = "No response from the remote host for " + std::to_string(EXEC_DEAD_PEER_TIMEOUT_S) + " seconds";
-                        connection->GetSshBridge()->SaveError(output);
+                        connection->GetSshBridge()->SaveUnrecoverableError(output);
                         transport_failed = true;
                         break;
                     }
@@ -997,7 +1079,7 @@ namespace Controller
                 else if (wait == WaitResult::Error)
                 {
                     output = "Network failure while executing remote command";
-                    connection->GetSshBridge()->SaveError(output);
+                    connection->GetSshBridge()->SaveUnrecoverableError(output);
                     transport_failed = true;
                     break;
                 }
@@ -1010,9 +1092,9 @@ namespace Controller
             }
         }
 
-        libssh2_channel_close(channel);
-
-        libssh2_channel_wait_closed(channel);
+        // Waiting for the remote's close also reads the exit status or signal
+        // that precedes it. A dead connection is not waited on.
+        CloseChannel(connection, channel, !transport_failed);
 
         if (transport_failed)
         {
@@ -1048,7 +1130,7 @@ namespace Controller
 
         connection->GetSshBridge()->AddStdOut(output.data(), output.size());
 
-        libssh2_channel_free(channel);
+        FreeChannel(connection, channel, !transport_failed);
 
         if (IsCancelRequested(connection, future))
         {
@@ -1063,6 +1145,30 @@ namespace Controller
         return Result::Success;
     }
  
+    // Bounds every blocking libssh2 call for the guard's lifetime, so a
+    // connection that drops silently fails with LIBSSH2_ERROR_TIMEOUT instead
+    // of blocking the worker forever.
+    class SessionTimeoutGuard
+    {
+    public:
+        SessionTimeoutGuard(LIBSSH2_SESSION* session, long timeout_ms)
+            : m_session(session)
+        {
+            libssh2_session_set_timeout(m_session, timeout_ms);
+        }
+
+        ~SessionTimeoutGuard()
+        {
+            libssh2_session_set_timeout(m_session, 0);
+        }
+
+        SessionTimeoutGuard(const SessionTimeoutGuard&) = delete;
+        SessionTimeoutGuard& operator=(const SessionTimeoutGuard&) = delete;
+
+    private:
+        LIBSSH2_SESSION* m_session;
+    };
+
     // Download a remote file via SCP/SFTP path handling and mirror it locally.
     // This routine intentionally performs end-to-end transfer orchestration in one place:
     // it validates local/remote state, executes the transfer, updates sidecar metadata,
@@ -1080,6 +1186,11 @@ namespace Controller
         const std::string& local_path,
         Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string err;
         connection->GetSshBridge()->Clear();
         connection->GetSshBridge()->SetStatus(kRPVControllerSshDownloading);
@@ -1093,7 +1204,7 @@ namespace Controller
         if (!connection->IsConnected())
         {
             err = "Lost connection";
-            connection->GetSshBridge()->SaveError(err);
+            connection->GetSshBridge()->SaveUnrecoverableError(err);
             return Result::SessionError;
         }
 
@@ -1102,6 +1213,7 @@ namespace Controller
         auto meta_path = std::filesystem::path(local_path).concat(".meta");
         LIBSSH2_SESSION* session = connection->GetSession();
         libssh2_session_set_blocking(session, 1);
+        SessionTimeoutGuard timeout_guard(session, WAIT_SOCKET_TIMEOUT_MS);
 
         if (IsCancelRequested(connection, future))
         {
@@ -1115,13 +1227,13 @@ namespace Controller
         if (!channel)
         {
             char* lib_msg = nullptr;
-            libssh2_session_last_error(session, &lib_msg, nullptr, 0);
+            int   lib_rc  = libssh2_session_last_error(session, &lib_msg, nullptr, 0);
 
             err = "scp recv failed: " + remote_path +
                 " msg=" + (lib_msg ? lib_msg : "");
             spdlog::error("[ssh] {}", err);
-            connection->GetSshBridge()->SaveError(err);
             connection->GetSshBridge()->SetFileStat(remote_path, 0, 0, 0);
+            SaveFailure(connection, err, lib_rc);
             return Result::SftpError;
         }
 
@@ -1142,7 +1254,7 @@ namespace Controller
                 spdlog::debug("[ssh] already up-to-date: {}", local_path);
 
                 connection->GetSshBridge()->SetFileStat(remote_path, fileinfo.st_size, fileinfo.st_mtime, fileinfo.st_size);
-                libssh2_channel_free(channel);
+                FreeChannel(connection, channel, true);
                 return Result::Success;
             }
         }
@@ -1157,7 +1269,7 @@ namespace Controller
             spdlog::error("[ssh] {}", err);
             connection->GetSshBridge()->SaveError(err);
 
-            libssh2_channel_free(channel);
+            FreeChannel(connection, channel, true);
             return Result::FileError;
         }
 
@@ -1171,7 +1283,7 @@ namespace Controller
             spdlog::error("[ssh] {}", err);
             connection->GetSshBridge()->SaveError(err);
 
-            libssh2_channel_free(channel);
+            FreeChannel(connection, channel, true);
             return Result::FileError;
         }
 
@@ -1212,7 +1324,7 @@ namespace Controller
                     fclose(file);
                     std::filesystem::remove(local_path, ec);
                     std::filesystem::remove(meta_path, ec);
-                    libssh2_channel_free(channel);
+                    FreeChannel(connection, channel, true);
                     return Result::WriteError;
                 }
 
@@ -1231,12 +1343,12 @@ namespace Controller
 
                 err = "scp read error: " + std::string(lib_msg ? lib_msg : "");
                 spdlog::error("[ssh] {}", err);
-                connection->GetSshBridge()->SaveError(err);
+                SaveFailure(connection, err, static_cast<int>(got));
 
                 fclose(file);
                 std::filesystem::remove(local_path, ec);
                 std::filesystem::remove(meta_path, ec);
-                libssh2_channel_free(channel);
+                FreeChannel(connection, channel, true);
                 return Result::ReadError;
 
             }
@@ -1262,10 +1374,21 @@ namespace Controller
             std::filesystem::remove(meta_path, ec);
         }
 
-        libssh2_channel_send_eof(channel);
-        libssh2_channel_wait_eof(channel);
-        libssh2_channel_wait_closed(channel);
-        libssh2_channel_free(channel);
+        // A timeout here means the link died, even when the transfer was cancelled.
+        int close_rc = libssh2_channel_send_eof(channel);
+        if (!IsConnectionError(close_rc))
+        {
+            close_rc = libssh2_channel_wait_eof(channel);
+        }
+        if (!IsConnectionError(close_rc))
+        {
+            close_rc = libssh2_channel_wait_closed(channel);
+        }
+        if (IsConnectionError(close_rc))
+        {
+            connection->GetSshBridge()->MarkUnreusable();
+        }
+        FreeChannel(connection, channel, true);
 
         if (cancelled)
         {
@@ -1296,14 +1419,10 @@ namespace Controller
 
         ~SftpSessionGuard()
         {
-            while (m_sftp != nullptr &&
-                   libssh2_sftp_shutdown(m_sftp) == LIBSSH2_ERROR_EAGAIN)
+            if (m_sftp != nullptr &&
+                SshClient::RetryWhileBlocked(m_connection, [this]() { return libssh2_sftp_shutdown(m_sftp); }, true) == LIBSSH2_ERROR_EAGAIN)
             {
-                if (!SshClient::WaitSocket(m_connection))
-                {
-                    spdlog::warn("[ssh] network failure while shutting down SFTP");
-                    break;
-                }
+                spdlog::warn("[ssh] network failure while shutting down SFTP");
             }
         }
 
@@ -1326,14 +1445,10 @@ namespace Controller
 
         ~SftpDirGuard()
         {
-            while (m_dir != nullptr &&
-                   libssh2_sftp_closedir(m_dir) == LIBSSH2_ERROR_EAGAIN)
+            if (m_dir != nullptr &&
+                SshClient::RetryWhileBlocked(m_connection, [this]() { return libssh2_sftp_closedir(m_dir); }, true) == LIBSSH2_ERROR_EAGAIN)
             {
-                if (!SshClient::WaitSocket(m_connection))
-                {
-                    spdlog::warn("[ssh] network failure while closing remote directory");
-                    break;
-                }
+                spdlog::warn("[ssh] network failure while closing remote directory");
             }
         }
 
@@ -1347,6 +1462,11 @@ namespace Controller
 
     SshClient::Result SshClient::BrowseRemoteDirectory(SshConnection * connection, const std::string& path, Future* future)
     {
+        ConnectionClaim claim(connection);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
         std::string output;
         connection->GetSshBridge()->Clear();
         connection->GetSshBridge()->SetStatus(kRPVControllerSshBrowsing);
@@ -1360,7 +1480,7 @@ namespace Controller
         if (!connection->IsConnected())
         {
             output = "Lost connection";
-            connection->GetSshBridge()->SaveError(output);
+            connection->GetSshBridge()->SaveUnrecoverableError(output);
             return Result::SessionError;
         }
 
@@ -1376,13 +1496,15 @@ namespace Controller
             if (err != LIBSSH2_ERROR_EAGAIN)
             {
                 output = "SFTP init failed: " + std::to_string(err);
-                connection->GetSshBridge()->SaveError(output);
+                // libssh2 reports a transport failure while opening the SFTP
+                // channel as LIBSSH2_ERROR_CHANNEL_FAILURE.
+                SaveFailure(connection, output, err == LIBSSH2_ERROR_CHANNEL_FAILURE ? LIBSSH2_ERROR_SOCKET_DISCONNECT : err);
                 return Result::SessionError;
             }
             if (!WaitSocket(connection))
             {
                 output = "Network failure while initializing SFTP";
-                connection->GetSshBridge()->SaveError(output);
+                connection->GetSshBridge()->SaveUnrecoverableError(output);
                 return Result::SessionError;
             }
             if (IsCancelRequested(connection, future))
@@ -1396,16 +1518,17 @@ namespace Controller
         LIBSSH2_SFTP_HANDLE* dir = nullptr;
         while ((dir = libssh2_sftp_opendir(sftp, path.c_str())) == nullptr)
         {
-            if (libssh2_session_last_errno(connection->GetSession()) != LIBSSH2_ERROR_EAGAIN)
+            int err = libssh2_session_last_errno(connection->GetSession());
+            if (err != LIBSSH2_ERROR_EAGAIN)
             {
                 output = "Unable to open directory " + path;
-                connection->GetSshBridge()->SaveError(output);
+                SaveFailure(connection, output, err);
                 return Result::SessionError;
             }
             if (!WaitSocket(connection))
             {
                 output = "Network failure while opening remote directory";
-                connection->GetSshBridge()->SaveError(output);
+                connection->GetSshBridge()->SaveUnrecoverableError(output);
                 return Result::SessionError;
             }
             if (IsCancelRequested(connection, future))
@@ -1460,7 +1583,7 @@ namespace Controller
                 if (rc == LIBSSH2_ERROR_EAGAIN && !WaitSocket(connection))
                 {
                     output = "Network failure while reading remote directory content";
-                    connection->GetSshBridge()->SaveError(output);
+                    connection->GetSshBridge()->SaveUnrecoverableError(output);
                     return Result::ReadError;
                 }
 
@@ -1473,7 +1596,7 @@ namespace Controller
             if (rc < 0)
             {
                 output = "Directory read error";
-                connection->GetSshBridge()->SaveError(output);
+                SaveFailure(connection, output, rc);
                 return Result::ReadError;
             }
 
@@ -1501,6 +1624,109 @@ namespace Controller
         return Result::Success;
     }
 
+    SshClient::Result SshClient::KeepAlive(SshConnection * connection, Future* future)
+    {
+        // A connection another job is using needs no keepalive, and must not be
+        // disturbed, so neither wait for it nor report it busy.
+        ConnectionClaim claim(connection, 0, false);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        SshBridge* bridge = connection->GetSshBridge();
+        if (!connection->IsValid() || !connection->IsConnected() || !bridge->IsReusable())
+        {
+            return Result::SessionError;
+        }
+
+        LIBSSH2_SESSION* session = connection->GetSession();
+        libssh2_session_set_blocking(session, 0);
+
+        // A phase that needs the connection cancels the keepalive and waits
+        // CONNECTION_CLAIM_TIMEOUT_MS for the claim, so the socket is waited on
+        // in short slices that check for cancel between them. Only the future's
+        // cancel is honoured: the bridge's cancel flag stays set after a
+        // cancelled operation until the next one resets it.
+        auto wait = [connection, bridge, future]() -> Result
+        {
+            std::chrono::steady_clock::time_point const deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(WAIT_SOCKET_TIMEOUT_MS);
+            while (!future->IsCancelled())
+            {
+                WaitResult waited = WaitSocketFor(connection, KEEPALIVE_WAIT_SLICE_MS);
+                if (waited == WaitResult::Ready)
+                {
+                    return Result::Success;
+                }
+                if (waited == WaitResult::Error || std::chrono::steady_clock::now() >= deadline)
+                {
+                    bridge->MarkUnreusable();
+                    return Result::ChannelError;
+                }
+            }
+            return Result::Cancelled;
+        };
+
+        // Leaving a channel half open or half freed on cancel is safe: libssh2
+        // resumes an unfinished open on the session's next open, and every
+        // caller opens a session channel; an unfreed channel is freed with the
+        // session.
+        LIBSSH2_CHANNEL* channel = nullptr;
+        while ((channel = libssh2_channel_open_session(session)) == nullptr)
+        {
+            int rc = libssh2_session_last_errno(session);
+            if (rc != LIBSSH2_ERROR_EAGAIN)
+            {
+                if (IsConnectionError(rc))
+                {
+                    bridge->MarkUnreusable();
+                    return Result::ChannelError;
+                }
+                // The server refused the channel, which still proves it is there.
+                return Result::Success;
+            }
+            Result waited = wait();
+            if (waited != Result::Success)
+            {
+                return waited;
+            }
+        }
+
+        int rc = 0;
+        while ((rc = libssh2_channel_free(channel)) == LIBSSH2_ERROR_EAGAIN)
+        {
+            Result waited = wait();
+            if (waited != Result::Success)
+            {
+                return waited;
+            }
+        }
+        if (rc != 0 && IsConnectionError(rc))
+        {
+            bridge->MarkUnreusable();
+            return Result::ChannelError;
+        }
+        return Result::Success;
+    }
+
+    SshClient::Result SshClient::Disconnect(SshConnection * connection)
+    {
+        ConnectionClaim claim(connection, 0, false);
+        if (!claim.IsClaimed())
+        {
+            return Result::Busy;
+        }
+        connection->GetSshBridge()->MarkUnreusable();
+        // Non-blocking, so a dead link cannot hold the worker: the disconnect
+        // message is sent only if the socket takes it at once.
+        if (LIBSSH2_SESSION* session = connection->GetSession())
+        {
+            libssh2_session_set_blocking(session, 0);
+        }
+        connection->Disconnect();
+        return Result::Success;
+    }
+
     bool SshClient::IsAlive(SshConnection * connection)
     {
         if (!connection->GetSession())
@@ -1508,6 +1734,93 @@ namespace Controller
 
         int Rc = libssh2_keepalive_send(connection->GetSession(), nullptr);
         return Rc == 0;
+    }
+
+    bool SshClient::IsConnectionError(int rc)
+    {
+        return rc == LIBSSH2_ERROR_SOCKET_NONE || rc == LIBSSH2_ERROR_SOCKET_SEND || rc == LIBSSH2_ERROR_SOCKET_RECV ||
+               rc == LIBSSH2_ERROR_SOCKET_DISCONNECT || rc == LIBSSH2_ERROR_SOCKET_TIMEOUT || rc == LIBSSH2_ERROR_TIMEOUT ||
+               rc == LIBSSH2_ERROR_BAD_SOCKET || rc == LIBSSH2_ERROR_DECRYPT;
+    }
+
+    int SshClient::RetryWhileBlocked(SshConnection * connection, const std::function<int()>& call, bool wait)
+    {
+        // On a dead link, a blocking session would sit out its timeout on every call.
+        bool const keep_waiting = wait && connection->GetSshBridge()->IsReusable();
+        if (!keep_waiting)
+        {
+            libssh2_session_set_blocking(connection->GetSession(), 0);
+        }
+        int rc = call();
+        while (rc == LIBSSH2_ERROR_EAGAIN && keep_waiting)
+        {
+            if (!WaitSocket(connection))
+            {
+                // No answer within a bounded wait: the link is presumed dead.
+                connection->GetSshBridge()->MarkUnreusable();
+                break;
+            }
+            rc = call();
+        }
+        if (IsConnectionError(rc))
+        {
+            connection->GetSshBridge()->MarkUnreusable();
+        }
+        return rc;
+    }
+
+    void SshClient::CloseChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait)
+    {
+        RetryWhileBlocked(connection, [channel]() { return libssh2_channel_close(channel); }, wait);
+    }
+
+    void SshClient::FreeChannel(SshConnection * connection, LIBSSH2_CHANNEL* channel, bool wait)
+    {
+        RetryWhileBlocked(connection, [channel]() { return libssh2_channel_free(channel); }, wait);
+    }
+
+    void SshClient::SaveFailure(SshConnection * connection, const std::string& err, int rc)
+    {
+        if (IsConnectionError(rc))
+        {
+            connection->GetSshBridge()->SaveUnrecoverableError(err);
+        }
+        else
+        {
+            connection->GetSshBridge()->SaveError(err);
+        }
+    }
+
+    rocprofvis_result_t SshClient::ReportResult(SshConnection * connection, Result result)
+    {
+        rocprofvis_controller_remote_status_t status = kRPVControllerSshFailedRecoverable;
+        rocprofvis_result_t code = kRocProfVisResultFailedSshCommunication;
+        switch (result)
+        {
+            case Result::Success:
+            {
+                status = kRPVControllerSshCompleted;
+                code   = kRocProfVisResultSuccess;
+                break;
+            }
+            case Result::Cancelled:
+            {
+                status = kRPVControllerSshCancelled;
+                code   = kRocProfVisResultCancelled;
+                break;
+            }
+            default:
+            {
+                // A failed operation whose connection failed with it.
+                if (!connection->GetSshBridge()->IsReusable())
+                {
+                    status = kRPVControllerSshFailedUnrecoverable;
+                }
+                break;
+            }
+        }
+        connection->GetSshBridge()->SetStatus(status);
+        return code;
     }
 
     void SshClient::SetKeepAlive(SshConnection * connection, int intervalSeconds)
@@ -1537,6 +1850,14 @@ namespace Controller
         if (m_session)
         {
             libssh2_session_disconnect(m_session, "Normal Shutdown");
+            // libssh2_session_free closes any channel still open first; on a
+            // non-blocking session that close can return EAGAIN and leave the
+            // session unfreed. Once the socket is shut down the close fails
+            // instead, which libssh2 ignores, so the free always completes.
+            if (m_socket != kInvalidSocket)
+            {
+                SHUTDOWN_SOCKET(m_socket);
+            }
             libssh2_session_free(m_session);
             m_session = nullptr;
         }
@@ -1554,6 +1875,15 @@ namespace Controller
         uint64_t index,
         uint64_t* value)
     {
+        if (property == kRPVControllerRemoteConnectionOpen)
+        {
+            if (value == nullptr)
+            {
+                return kRocProfVisResultInvalidArgument;
+            }
+            *value = m_connected ? 1 : 0;
+            return kRocProfVisResultSuccess;
+        }
         return m_net_bridge.GetUInt64(property, index, value);
     }
 

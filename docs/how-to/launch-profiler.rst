@@ -8,28 +8,28 @@
 Launch a profiler from ROCm Optiq
 *********************************
 
-You can run ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK from the **Launch Profiler** window, on the local computer, where ROCm Optiq is installed, or on a remote Linux host over SSH. A run on the local computer is a *local run*. ROCm Optiq shows the profiler output while the run is in progress, and it can open the resulting trace or analysis data file. For a remote run, ROCm Optiq downloads the file first.
-
 .. note::
 
-   Launching a profiler from ROCm Optiq, on a remote host or on the local computer, is in **Tech Preview**, and its functionality might change.
+   Launching a profiler from ROCm Optiq (on a remote host or on the local computer) is in **Tech Preview**, and its functionality might change.
+
+ROCm Optiq can launch ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK from the **Launch Profiler** window, on the computer where ROCm Optiq is installed (local run), or on a remote Linux host over SSH. ROCm Optiq shows the profiler output while the run is in progress and can open the resulting trace or analysis data file. For a remote run, ROCm Optiq downloads the file first.
 
 Prerequisites
 =============
 
-- The ROCm profiler tools that you want to use are installed on the computer where the profiler runs.
-- For a remote run, you have SSH access to a host that provides a POSIX shell, with a user account that can run the profiler and the program to profile.
+- The profiler tool you want to use (ROCm Systems Profiler, ROCm Compute Profiler, or ROCprofiler-SDK) is installed on the host where it will run.
+- For a remote run, you have SSH access to a POSIX host, with a user account that has permission to run the profiler tool and the target program.
 
 .. _ssh-connection:
 
-Set up an SSH connection
-========================
+Set up an SSH connection for remote profiling
+=============================================
 
-Skip this section for a local run.
+To launch a profiler tool on a remote host, you need an SSH connection. Skip this section for a local run.
 
 1. Select **File** > **Launch Profiler...**.
 2. Under **Where to run**, select **Remote (SSH)** for **Run on**.
-3. Click the button next to **Connection**. It shows **Configure** until you select a connection. The **Remote Settings** dialog opens.
+3. Click the button next to **Connection**. The button is labeled **Configure** until you select a connection. The **Remote Settings** dialog opens.
 4. Enter the **Host**, the **Port** (the default is 22), and the **User**. Optionally, enter a **Name** for the connection.
 5. Optional: Under **Authentication**, enter a **Password**, or the path of an **SSH key** and its **Passphrase**.
 
@@ -38,11 +38,11 @@ Skip this section for a local run.
 6. Optional: Click **Test connection**.
 7. Click **Save**.
 
-The first time you connect to a host, the **SSH Host Key** dialog shows the host and its key fingerprint. Verify the fingerprint, and then click **Trust and connect** to add the key to ``~/.ssh/known_hosts``. If the dialog reports that the key is different from last time and you did not expect a change, click **Cancel**.
+The first time you connect to a host, the **SSH Host Key** dialog shows the host and its key fingerprint. Verify the fingerprint, and then click **Trust and connect** to add the key to ``~/.ssh/known_hosts``. If the dialog reports that the key is different from last time and you were not expecting a change, click **Cancel**.
 
 ROCm Optiq saves passwords and passphrases in the operating system credential store (Windows Credential Manager, macOS Keychain, or the Secret Service on Linux), not in its settings files. If no credential store is available, ROCm Optiq prompts for them each time you connect.
 
-Saved connections are also available from **File** > **Open Remote...**. See :ref:`open-remote-trace`.
+Saved connections are also available from **File** > **Open Remote...** for opening remote trace files; see :ref:`open-remote-trace`.
 
 .. _profiler-tool-locations:
 
@@ -51,12 +51,12 @@ Set the profiler tool locations
 
 By default, ROCm Optiq finds the profiler tools as follows:
 
-- **Remote run**: ROCm Optiq runs the tool by its name, so the tool must be on the ``PATH`` of the SSH shell.
-- **This machine** (local run): ROCm Optiq searches the ``bin`` folder of the **Python Venv** (if set), then ``$ROCM_PATH/bin`` (``/opt/rocm/bin`` on Linux if ``ROCM_PATH`` isn't set), and then ``PATH``.
+- **Remote run**: ROCm Optiq invokes the tool by name, so the tool must be on the ``PATH`` of the SSH shell.
+- **This machine** (local run): ROCm Optiq searches the ``bin`` folder of the **Python Venv** (if set), then ``$ROCM_PATH/bin`` (``/opt/rocm/bin`` on Linux if ``$ROCM_PATH`` isn't set), and then ``PATH``.
 
-If the tool isn't in those locations, or if the profiler needs a Python virtual environment, set the locations manually:
+If the tool isn't in those locations, or if the profiler tool requires a Python virtual environment, set the locations manually:
 
-1. Under **Where to run**, click **Environment**.
+1. Select **File** > **Launch Profiler...** and under **Where to run**, click **Environment**.
 2. Set the following:
 
    - **Tools Directory**: The absolute path of the folder that contains the profiler executables, for example ``/opt/rocm/bin``. When you set it, ROCm Optiq looks for the tool only in this folder.
